@@ -1,0 +1,808 @@
+import { renderMarkdown } from "/static/markdown.js";
+
+const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
+
+const state = {
+  user: null,
+  topics: [],
+  activeTopicId: null,
+  activeTopic: null,
+  turns: [],
+  uploads: [],
+  artifacts: [],
+  artifactToken: "",
+  artifactOrigin: boot.artifactOrigin || "",
+  activePreviewPath: "",
+  pendingAttachments: [],
+  streaming: false,
+  dialogMode: "create",
+};
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  authView: $("auth-view"),
+  authError: $("auth-error"),
+  googleSlot: $("google-signin-slot"),
+  appShell: $("app-shell"),
+  workspace: document.querySelector(".workspace"),
+  sidebar: $("sidebar"),
+  drawerToggle: $("drawer-toggle"),
+  drawerClose: $("drawer-close"),
+  drawerScrim: $("drawer-scrim"),
+  activeTopicTitle: $("active-topic-title"),
+  userBadge: $("user-badge"),
+  adminUsageBtn: $("admin-usage-btn"),
+  logoutBtn: $("logout-btn"),
+  newTopicBtn: $("new-topic-btn"),
+  emptyNewTopicBtn: $("empty-new-topic-btn"),
+  topicList: $("topic-list"),
+  sidebarFilesSection: $("sidebar-files-section"),
+  sidebarUploadBtn: $("sidebar-upload-btn"),
+  uploadList: $("upload-list"),
+  topicBar: $("topic-bar"),
+  modelSelect: $("model-select"),
+  effortSelect: $("effort-select"),
+  renameTopicBtn: $("rename-topic-btn"),
+  deleteTopicBtn: $("delete-topic-btn"),
+  emptyState: $("empty-state"),
+  chatScroll: $("chat-scroll"),
+  starterCards: $("starter-cards"),
+  turnList: $("turn-list"),
+  composer: $("composer"),
+  pendingAttachments: $("pending-attachments"),
+  promptInput: $("prompt-input"),
+  cameraBtn: $("camera-btn"),
+  attachBtn: $("attach-btn"),
+  cameraInput: $("camera-input"),
+  fileInput: $("file-input"),
+  uploadStatus: $("upload-status"),
+  sendBtn: $("send-btn"),
+  stopBtn: $("stop-btn"),
+  artifactTabs: $("artifact-tabs"),
+  artifactReloadBtn: $("artifact-reload-btn"),
+  artifactOpenLink: $("artifact-open-link"),
+  artifactEmpty: $("artifact-empty"),
+  artifactFrame: $("artifact-frame"),
+  mobileArtifactCount: $("mobile-artifact-count"),
+  mobileFilesCount: $("mobile-files-count"),
+  topicDialog: $("topic-dialog"),
+  topicDialogTitle: $("topic-dialog-title"),
+  topicTitleInput: $("topic-title-input"),
+  topicDescInput: $("topic-desc-input"),
+  usageDialog: $("usage-dialog"),
+  usageTableWrap: $("usage-table-wrap"),
+};
+
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, dialog); });
+    dialog.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+  }
+}
+
+async function api(path, options = {}) {
+  const headers = { "X-Requested-With": "StudyStudio", ...(options.headers || {}) };
+  if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const resp = await fetch(path, { ...options, headers, credentials: "same-origin" });
+  if (!resp.ok) {
+    let msg = `Request failed (${resp.status})`;
+    try {
+      const data = await resp.json();
+      if (data.detail) msg = data.detail;
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  return resp.json();
+}
+
+function previewUrl(relPath) {
+  if (!state.artifactToken || !relPath) return "";
+  return `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;
+}
+
+function setMobileView(panel) {
+  els.workspace.dataset.mobileView = panel;
+  for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+    btn.classList.toggle("active", btn.dataset.mobilePanel === panel);
+  }
+}
+
+function setDrawerOpen(open) {
+  els.sidebar.classList.toggle("open", open);
+  els.drawerScrim.hidden = !open;
+  els.drawerToggle.setAttribute("aria-expanded", String(open));
+}
+
+function showAuthView(errorMsg = "") {
+  els.appShell.hidden = true;
+  els.authView.hidden = false;
+  if (errorMsg) {
+    els.authError.textContent = errorMsg;
+    els.authError.hidden = false;
+  } else {
+    els.authError.hidden = true;
+  }
+  initGoogleButton();
+}
+
+function initGoogleButton() {
+  if (!boot.googleClientId) {
+    els.authError.textContent = "GOOGLE_OAUTH_CLIENT_ID is not configured yet.";
+    els.authError.hidden = false;
+    return;
+  }
+  const render = () => {
+    if (!window.google?.accounts?.id) {
+      setTimeout(render, 200);
+      return;
+    }
+    window.google.accounts.id.initialize({
+      client_id: boot.googleClientId,
+      callback: async ({ credential }) => {
+        try {
+          els.authError.hidden = true;
+          await api("/api/auth/google", {
+            method: "POST",
+            body: JSON.stringify({ credential }),
+          });
+          await bootAuthenticated();
+        } catch (err) {
+          showAuthView(err.message);
+        }
+      },
+    });
+    els.googleSlot.replaceChildren();
+    window.google.accounts.id.renderButton(els.googleSlot, {
+      theme: "outline",
+      size: "large",
+      width: 280,
+    });
+  };
+  render();
+}
+
+function renderTopicList() {
+  els.topicList.replaceChildren();
+  for (const t of state.topics) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "topic-item" + (t.id === state.activeTopicId ? " active" : "");
+    btn.textContent = t.title;
+    const meta = document.createElement("span");
+    meta.className = "topic-meta";
+    meta.textContent = `${t.turn_count || 0} turns · ${t.upload_count || 0} files`;
+    btn.append(meta);
+    btn.addEventListener("click", () => {
+      setDrawerOpen(false);
+      setMobileView("chat");
+      selectTopic(t.id);
+    });
+    li.append(btn);
+    els.topicList.append(li);
+  }
+}
+
+function renderUploads() {
+  els.sidebarFilesSection.hidden = !state.activeTopicId;
+  els.uploadList.replaceChildren();
+  els.mobileFilesCount.textContent = String(state.uploads.length);
+  els.mobileFilesCount.hidden = state.uploads.length === 0;
+
+  for (const u of state.uploads) {
+    const li = document.createElement("li");
+    li.className = "upload-row";
+    const nameBtn = document.createElement("button");
+    nameBtn.type = "button";
+    nameBtn.className = "upload-name";
+    nameBtn.textContent = u.filename;
+    nameBtn.title = `${u.original_name} (${Math.round(u.size_bytes / 1024)} KB)`;
+    nameBtn.addEventListener("click", () => {
+      openPreview(`uploads/${u.filename}`, u.filename);
+      setDrawerOpen(false);
+      setMobileView("artifact");
+    });
+
+    const attachBtn = document.createElement("button");
+    attachBtn.type = "button";
+    attachBtn.className = "text-btn";
+    attachBtn.textContent = "+";
+    attachBtn.title = "Attach to next message";
+    attachBtn.addEventListener("click", () => {
+      if (!state.pendingAttachments.includes(u.filename)) {
+        state.pendingAttachments.push(u.filename);
+        renderPendingAttachments();
+      }
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "upload-del";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete file";
+    delBtn.addEventListener("click", async () => {
+      await api(`/api/topics/${state.activeTopicId}/uploads/${u.id}`, { method: "DELETE" });
+      state.uploads = state.uploads.filter((x) => x.id !== u.id);
+      state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
+      renderUploads();
+      renderPendingAttachments();
+    });
+
+    li.append(nameBtn, attachBtn, delBtn);
+    els.uploadList.append(li);
+  }
+}
+
+function renderPendingAttachments() {
+  els.pendingAttachments.replaceChildren();
+  els.pendingAttachments.hidden = state.pendingAttachments.length === 0;
+  for (const name of state.pendingAttachments) {
+    const chip = document.createElement("span");
+    chip.className = "file-chip";
+    chip.textContent = name;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "upload-del";
+    rm.textContent = "✕";
+    rm.setAttribute("aria-label", `Remove ${name}`);
+    rm.addEventListener("click", () => {
+      state.pendingAttachments = state.pendingAttachments.filter((n) => n !== name);
+      renderPendingAttachments();
+    });
+    chip.append(rm);
+    els.pendingAttachments.append(chip);
+  }
+}
+
+function renderArtifacts() {
+  els.artifactTabs.replaceChildren();
+  els.mobileArtifactCount.textContent = String(state.artifacts.length);
+  els.mobileArtifactCount.hidden = state.artifacts.length === 0;
+
+  for (const art of state.artifacts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "artifact-tab" + (state.activePreviewPath === art.path ? " active" : "");
+    btn.textContent = art.title;
+    btn.title = art.summary || art.title;
+    btn.addEventListener("click", () => openPreview(art.path, art.title));
+    els.artifactTabs.append(btn);
+  }
+
+  if (state.artifacts.length > 0 && !state.activePreviewPath) {
+    openPreview(state.artifacts[0].path, state.artifacts[0].title);
+  } else if (!state.activePreviewPath) {
+    els.artifactFrame.hidden = true;
+    els.artifactEmpty.hidden = false;
+    els.artifactReloadBtn.hidden = true;
+    els.artifactOpenLink.hidden = true;
+  }
+}
+
+function openPreview(relPath, label = "") {
+  state.activePreviewPath = relPath;
+  const url = previewUrl(relPath);
+  if (!url) return;
+  els.artifactEmpty.hidden = true;
+  els.artifactFrame.hidden = false;
+  els.artifactFrame.src = url;
+  els.artifactReloadBtn.hidden = false;
+  els.artifactOpenLink.hidden = false;
+  els.artifactOpenLink.href = url;
+  els.artifactOpenLink.title = label || relPath;
+  for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
+    tab.classList.toggle("active", tab.textContent === label);
+  }
+}
+
+function renderTurnElement(turn) {
+  const wrap = document.createElement("article");
+  wrap.className = "turn-block";
+  wrap.dataset.turnId = turn.id;
+
+  const userBubble = document.createElement("div");
+  userBubble.className = "user-bubble";
+  if (turn.attachments && turn.attachments.length) {
+    const filesRow = document.createElement("div");
+    filesRow.className = "bubble-files";
+    for (const f of turn.attachments) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "file-chip";
+      chip.textContent = `📎 ${f}`;
+      chip.addEventListener("click", () => {
+        openPreview(`uploads/${f}`, f);
+        setMobileView("artifact");
+      });
+      filesRow.append(chip);
+    }
+    userBubble.append(filesRow);
+  }
+  const promptText = document.createElement("div");
+  promptText.textContent = turn.user_prompt;
+  userBubble.append(promptText);
+  wrap.append(userBubble);
+
+  const card = document.createElement("div");
+  card.className = "assistant-card";
+
+  const details = document.createElement("details");
+  details.className = "steps-details";
+  const summary = document.createElement("summary");
+  const stepsList = document.createElement("ol");
+  stepsList.className = "steps-list";
+  details.append(summary, stepsList);
+
+  const renderSteps = (steps) => {
+    details.hidden = !steps || steps.length === 0;
+    summary.textContent = `Steps & tools (${steps.length})`;
+    stepsList.replaceChildren();
+    for (const st of steps) {
+      const li = document.createElement("li");
+      li.textContent = st.detail ? `${st.tool}: ${st.detail}` : st.tool;
+      stepsList.append(li);
+    }
+  };
+  renderSteps(turn.steps || []);
+  card.append(details);
+
+  const prose = document.createElement("div");
+  prose.className = "prose";
+  if (turn.error) {
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = turn.error;
+    prose.append(errP);
+  } else if (turn.response_md) {
+    renderMarkdown(prose, turn.response_md);
+  } else if (turn.status === "RUNNING") {
+    prose.textContent = "Thinking…";
+  }
+  card.append(prose);
+
+  const footer = document.createElement("div");
+  footer.className = "turn-footer";
+  const updateFooter = (t) => {
+    const parts = [];
+    if (t.duration_seconds) parts.push(`${Number(t.duration_seconds).toFixed(1)}s`);
+    const totalTok = (t.input_tokens || 0) + (t.output_tokens || 0);
+    if (totalTok) parts.push(`${totalTok.toLocaleString()} tokens`);
+    footer.textContent = parts.join(" · ");
+    footer.hidden = parts.length === 0;
+  };
+  updateFooter(turn);
+  card.append(footer);
+
+  wrap.append(card);
+  return { wrap, prose, renderSteps, updateFooter };
+}
+
+function renderTurns() {
+  els.turnList.replaceChildren();
+  els.starterCards.hidden = state.turns.length > 0;
+  for (const t of state.turns) {
+    els.turnList.append(renderTurnElement(t).wrap);
+  }
+  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+}
+
+async function selectTopic(topicId) {
+  state.activeTopicId = topicId;
+  state.activePreviewPath = "";
+  state.pendingAttachments = [];
+  const data = await api(`/api/topics/${topicId}`);
+  state.activeTopic = data.topic;
+  state.turns = data.turns;
+  state.uploads = data.uploads;
+  state.artifacts = data.artifacts;
+  state.artifactToken = data.artifact_token;
+  state.artifactOrigin = data.artifact_origin;
+
+  els.emptyState.hidden = true;
+  els.topicBar.hidden = false;
+  els.chatScroll.hidden = false;
+  els.composer.hidden = false;
+  els.activeTopicTitle.textContent = data.topic.title;
+  els.modelSelect.value = data.topic.model || "";
+  els.effortSelect.value = data.topic.effort || "high";
+
+  renderTopicList();
+  renderUploads();
+  renderPendingAttachments();
+  renderTurns();
+  renderArtifacts();
+}
+
+async function uploadFileList(fileList) {
+  if (!state.activeTopicId || !fileList || fileList.length === 0) return;
+  const fd = new FormData();
+  for (const file of fileList) {
+    fd.append("files", file, file.name || "photo.jpg");
+  }
+  els.uploadStatus.textContent = `Uploading ${fileList.length} file(s)…`;
+  try {
+    const res = await api(`/api/topics/${state.activeTopicId}/uploads`, { method: "POST", body: fd });
+    for (const u of res.uploads) {
+      state.uploads.unshift(u);
+      if (!state.pendingAttachments.includes(u.filename)) {
+        state.pendingAttachments.push(u.filename);
+      }
+    }
+    renderUploads();
+    renderPendingAttachments();
+    els.uploadStatus.textContent = `Attached ${res.uploads.length} file(s).`;
+    setTimeout(() => { els.uploadStatus.textContent = ""; }, 3000);
+  } catch (err) {
+    els.uploadStatus.textContent = err.message;
+  }
+}
+
+async function sendPrompt(promptText) {
+  if (!state.activeTopicId || state.streaming) return;
+  const prompt = promptText.trim();
+  if (!prompt) return;
+
+  state.streaming = true;
+  els.sendBtn.disabled = true;
+  els.stopBtn.hidden = false;
+  els.starterCards.hidden = true;
+
+  const attachments = [...state.pendingAttachments];
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+
+  const liveTurn = {
+    id: "live",
+    user_prompt: prompt,
+    attachments,
+    response_md: "",
+    steps: [],
+    status: "RUNNING",
+    error: "",
+  };
+  const ui = renderTurnElement(liveTurn);
+  els.turnList.append(ui.wrap);
+  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+
+  try {
+    const resp = await fetch(`/api/topics/${state.activeTopicId}/turns`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "StudyStudio",
+      },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        prompt,
+        attachments,
+        model: els.modelSelect.value,
+        effort: els.effortSelect.value,
+      }),
+    });
+
+    if (!resp.ok) {
+      let msg = `Error (${resp.status})`;
+      try { msg = (await resp.json()).detail || msg; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let currentEvent = "message";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+
+      for (const chunk of chunks) {
+        let evName = currentEvent;
+        let dataLine = "";
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine);
+
+        if (evName === "delta") {
+          liveTurn.response_md += payload.text || "";
+          renderMarkdown(ui.prose, liveTurn.response_md);
+          els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+        } else if (evName === "step") {
+          liveTurn.steps.push(payload.step);
+          ui.renderSteps(liveTurn.steps);
+        } else if (evName === "error") {
+          liveTurn.error = payload.error || "Agent error";
+          const errP = document.createElement("p");
+          errP.className = "error-banner";
+          errP.textContent = liveTurn.error;
+          ui.prose.append(errP);
+        } else if (evName === "done") {
+          liveTurn.id = payload.turn_id;
+          liveTurn.status = payload.status;
+          liveTurn.response_md = payload.response || liveTurn.response_md;
+          liveTurn.steps = payload.steps || liveTurn.steps;
+          liveTurn.error = payload.error || "";
+          liveTurn.duration_seconds = payload.duration_seconds || 0;
+          liveTurn.input_tokens = payload.usage?.input_tokens || 0;
+          liveTurn.output_tokens = payload.usage?.output_tokens || 0;
+
+          ui.renderSteps(liveTurn.steps);
+          if (liveTurn.error && !liveTurn.response_md) {
+            ui.prose.replaceChildren();
+            const errP = document.createElement("p");
+            errP.className = "error-banner";
+            errP.textContent = liveTurn.error;
+            ui.prose.append(errP);
+          } else {
+            renderMarkdown(ui.prose, liveTurn.response_md);
+          }
+          ui.updateFooter(liveTurn);
+
+          const prevCount = state.artifacts.length;
+          state.artifacts = payload.artifacts || [];
+          state.artifactToken = payload.artifact_token || state.artifactToken;
+          if (state.artifacts.length > 0) {
+            const newest = state.artifacts[0];
+            if (state.artifacts.length !== prevCount || !state.activePreviewPath) {
+              openPreview(newest.path, newest.title);
+            } else if (state.activePreviewPath.startsWith("artifacts/")) {
+              els.artifactFrame.src = previewUrl(state.activePreviewPath);
+            }
+          }
+          renderArtifacts();
+          state.turns.push(liveTurn);
+        }
+      }
+    }
+  } catch (err) {
+    ui.prose.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    ui.prose.append(errP);
+  } finally {
+    state.streaming = false;
+    els.sendBtn.disabled = false;
+    els.stopBtn.hidden = true;
+    const topicsRes = await api("/api/topics");
+    state.topics = topicsRes.topics;
+    renderTopicList();
+  }
+}
+
+function openTopicDialog(mode) {
+  state.dialogMode = mode;
+  els.topicDialogTitle.textContent = mode === "rename" ? "Rename Topic" : "New Topic";
+  els.topicTitleInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.title : "";
+  els.topicDescInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.description : "";
+  els.topicDialog.showModal();
+}
+
+els.topicDialog.addEventListener("close", async () => {
+  const action = els.topicDialog.returnValue;
+  els.topicDialog.returnValue = "";
+  if (action !== "save") return;
+  const title = els.topicTitleInput.value.trim();
+  const description = els.topicDescInput.value.trim();
+  if (!title) return;
+
+  if (state.dialogMode === "rename" && state.activeTopicId) {
+    const res = await api(`/api/topics/${state.activeTopicId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title, description }),
+    });
+    state.activeTopic = res.topic;
+    els.activeTopicTitle.textContent = res.topic.title;
+    const list = await api("/api/topics");
+    state.topics = list.topics;
+    renderTopicList();
+  } else {
+    const res = await api("/api/topics", {
+      method: "POST",
+      body: JSON.stringify({ title, description }),
+    });
+    const list = await api("/api/topics");
+    state.topics = list.topics;
+    await selectTopic(res.topic.id);
+  }
+});
+
+els.newTopicBtn.addEventListener("click", () => openTopicDialog("create"));
+els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
+els.renameTopicBtn.addEventListener("click", () => openTopicDialog("rename"));
+
+els.deleteTopicBtn.addEventListener("click", async () => {
+  if (!state.activeTopicId) return;
+  if (!confirm(`Delete topic "${state.activeTopic?.title}" and its files?`)) return;
+  await api(`/api/topics/${state.activeTopicId}`, { method: "DELETE" });
+  state.activeTopicId = null;
+  state.activeTopic = null;
+  const list = await api("/api/topics");
+  state.topics = list.topics;
+  renderTopicList();
+  if (state.topics.length > 0) {
+    await selectTopic(state.topics[0].id);
+  } else {
+    els.emptyState.hidden = false;
+    els.topicBar.hidden = true;
+    els.chatScroll.hidden = true;
+    els.composer.hidden = true;
+    els.sidebarFilesSection.hidden = true;
+    els.activeTopicTitle.textContent = "";
+    state.artifacts = [];
+    state.activePreviewPath = "";
+    renderArtifacts();
+  }
+});
+
+els.modelSelect.addEventListener("change", async () => {
+  if (!state.activeTopicId) return;
+  await api(`/api/topics/${state.activeTopicId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ model: els.modelSelect.value }),
+  });
+});
+
+els.effortSelect.addEventListener("change", async () => {
+  if (!state.activeTopicId) return;
+  await api(`/api/topics/${state.activeTopicId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ effort: els.effortSelect.value }),
+  });
+});
+
+els.promptInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    if (event.isComposing || event.keyCode === 229) return;
+    els.composer.requestSubmit();
+  }
+});
+
+els.composer.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = els.promptInput.value;
+  if (!text.trim()) return;
+  els.promptInput.value = "";
+  await sendPrompt(text);
+});
+
+els.stopBtn.addEventListener("click", async () => {
+  if (!state.activeTopicId) return;
+  await api(`/api/topics/${state.activeTopicId}/cancel`, { method: "POST" });
+});
+
+els.cameraBtn.addEventListener("click", () => els.cameraInput.click());
+els.attachBtn.addEventListener("click", () => els.fileInput.click());
+els.sidebarUploadBtn.addEventListener("click", () => els.fileInput.click());
+
+els.cameraInput.addEventListener("change", async () => {
+  await uploadFileList(els.cameraInput.files);
+  els.cameraInput.value = "";
+});
+
+els.fileInput.addEventListener("change", async () => {
+  await uploadFileList(els.fileInput.files);
+  els.fileInput.value = "";
+});
+
+els.promptInput.addEventListener("paste", async (event) => {
+  const files = Array.from(event.clipboardData?.files || []);
+  if (files.length > 0) {
+    event.preventDefault();
+    await uploadFileList(files);
+  }
+});
+
+els.composer.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  els.composer.classList.add("drag-over");
+});
+els.composer.addEventListener("dragleave", () => els.composer.classList.remove("drag-over"));
+els.composer.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  els.composer.classList.remove("drag-over");
+  if (e.dataTransfer?.files?.length) {
+    await uploadFileList(e.dataTransfer.files);
+  }
+});
+
+for (const card of document.querySelectorAll(".starter-card")) {
+  card.addEventListener("click", () => {
+    els.promptInput.value = card.dataset.prompt || "";
+    els.promptInput.focus();
+  });
+}
+
+els.artifactReloadBtn.addEventListener("click", () => {
+  if (state.activePreviewPath) {
+    els.artifactFrame.src = previewUrl(state.activePreviewPath);
+  }
+});
+
+window.addEventListener("message", (event) => {
+  if (event.source !== els.artifactFrame.contentWindow) return;
+  if (!event.data || event.data.type !== "study-studio:prompt") return;
+  const prompt = String(event.data.prompt || "").trim();
+  if (!prompt || prompt.length > 4000) return;
+  setMobileView("chat");
+  sendPrompt(prompt);
+});
+
+els.drawerToggle.addEventListener("click", () => setDrawerOpen(true));
+els.drawerClose.addEventListener("click", () => setDrawerOpen(false));
+els.drawerScrim.addEventListener("click", () => setDrawerOpen(false));
+
+for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+  btn.addEventListener("click", () => setMobileView(btn.dataset.mobilePanel));
+}
+
+els.logoutBtn.addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST" });
+  state.user = null;
+  showAuthView();
+});
+
+els.adminUsageBtn.addEventListener("click", async () => {
+  const data = await api("/api/admin/usage");
+  const table = document.createElement("table");
+  table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Tokens</th></tr></thead>";
+  const tbody = document.createElement("tbody");
+  for (const u of data.users) {
+    const tr = document.createElement("tr");
+    const total = (u.input_tokens || 0) + (u.output_tokens || 0);
+    for (const val of [u.email, u.role, String(u.turns), total.toLocaleString()]) {
+      const td = document.createElement("td");
+      td.textContent = val;
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  els.usageTableWrap.replaceChildren(table);
+  els.usageDialog.showModal();
+});
+
+els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = ""; });
+
+async function bootAuthenticated() {
+  const me = await api("/api/me");
+  state.user = me.user;
+  els.authView.hidden = true;
+  els.appShell.hidden = false;
+  els.userBadge.textContent = `${me.user.name} (${me.user.role})`;
+  els.adminUsageBtn.hidden = me.user.role !== "admin";
+
+  const list = await api("/api/topics");
+  state.topics = list.topics;
+  renderTopicList();
+  if (state.topics.length > 0) {
+    await selectTopic(state.topics[0].id);
+  } else {
+    els.emptyState.hidden = false;
+    els.topicBar.hidden = true;
+    els.chatScroll.hidden = true;
+    els.composer.hidden = true;
+  }
+}
+
+(async () => {
+  try {
+    await bootAuthenticated();
+  } catch {
+    showAuthView();
+  }
+})();

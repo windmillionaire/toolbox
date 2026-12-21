@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def current_month_prefix() -> str:
+    return datetime.now(UTC).strftime("%Y-%m")
+
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL,
+    picture TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS topics (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    agy_conversation_id TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT 'high',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    user_prompt TEXT NOT NULL,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    response_md TEXT NOT NULL DEFAULT '',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'RUNNING',
+    error TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    thinking_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    duration_seconds REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_topics_user ON topics(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turns_topic ON turns(topic_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_uploads_topic ON uploads(topic_id, created_at DESC);
+"""
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as conn:
+            conn.executescript(SCHEMA)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def upsert_user(self, *, email: str, name: str, role: str, picture: str = "") -> dict[str, Any]:
+        email = email.strip().lower()
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE users SET name = ?, role = ?, picture = ? WHERE id = ?",
+                    (name or row["name"], role, picture or row["picture"], row["id"]),
+                )
+                updated = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+                return dict(updated)
+            user_id = uuid.uuid4().hex[:12]
+            now = utc_now()
+            conn.execute(
+                "INSERT INTO users (id, email, name, role, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, email, name or email.split("@")[0], role, picture, now),
+            )
+            created = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(created)
+
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_topics(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.*,
+                       (SELECT COUNT(*) FROM turns tr WHERE tr.topic_id = t.id) AS turn_count,
+                       (SELECT COUNT(*) FROM uploads u WHERE u.topic_id = t.id) AS upload_count
+                FROM topics t
+                WHERE t.user_id = ?
+                ORDER BY t.updated_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_topic(
+        self,
+        *,
+        user_id: str,
+        title: str,
+        description: str = "",
+        model: str = "",
+        effort: str = "high",
+    ) -> dict[str, Any]:
+        topic_id = uuid.uuid4().hex[:12]
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO topics (id, user_id, title, description, model, effort, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (topic_id, user_id, title.strip() or "Untitled Topic", description.strip(), model, effort, now, now),
+            )
+            row = conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
+            return dict(row)
+
+    def get_topic(self, topic_id: str, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM topics WHERE id = ? AND user_id = ?",
+                (topic_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_topic(self, topic_id: str, user_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"title", "description", "agy_conversation_id", "model", "effort"}
+        updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if not updates:
+            return self.get_topic(topic_id, user_id)
+        updates["updated_at"] = utc_now()
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        values = [*updates.values(), topic_id, user_id]
+        with self.connect() as conn:
+            conn.execute(f"UPDATE topics SET {cols} WHERE id = ? AND user_id = ?", values)
+            row = conn.execute(
+                "SELECT * FROM topics WHERE id = ? AND user_id = ?",
+                (topic_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_topic(self, topic_id: str, user_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM topics WHERE id = ? AND user_id = ?",
+                (topic_id, user_id),
+            )
+            return cur.rowcount > 0
+
+    def list_turns(self, topic_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM turns WHERE topic_id = ? ORDER BY created_at ASC, rowid ASC",
+                (topic_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
+                d["steps"] = json.loads(d.pop("steps_json") or "[]")
+                out.append(d)
+            return out
+
+    def create_turn(
+        self,
+        *,
+        topic_id: str,
+        user_prompt: str,
+        attachments: list[str],
+        model: str,
+        effort: str,
+    ) -> dict[str, Any]:
+        turn_id = uuid.uuid4().hex[:12]
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO turns (id, topic_id, user_prompt, attachments_json, model, effort, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?)
+                """,
+                (turn_id, topic_id, user_prompt, json.dumps(attachments), model, effort, now),
+            )
+            conn.execute("UPDATE topics SET updated_at = ? WHERE id = ?", (now, topic_id))
+            row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+            d = dict(row)
+            d["attachments"] = attachments
+            d["steps"] = []
+            return d
+
+    def finish_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        response_md: str,
+        steps: list[dict[str, Any]],
+        error: str = "",
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        thinking_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        duration_seconds: float = 0.0,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE turns
+                SET status = ?, response_md = ?, steps_json = ?, error = ?,
+                    input_tokens = ?, output_tokens = ?, thinking_tokens = ?,
+                    cache_read_tokens = ?, duration_seconds = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    response_md,
+                    json.dumps(steps),
+                    error,
+                    input_tokens,
+                    output_tokens,
+                    thinking_tokens,
+                    cache_read_tokens,
+                    duration_seconds,
+                    turn_id,
+                ),
+            )
+
+    def add_upload(
+        self,
+        *,
+        topic_id: str,
+        filename: str,
+        original_name: str,
+        mime_type: str,
+        size_bytes: int,
+    ) -> dict[str, Any]:
+        upload_id = uuid.uuid4().hex[:12]
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO uploads (id, topic_id, filename, original_name, mime_type, size_bytes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (upload_id, topic_id, filename, original_name, mime_type, size_bytes, now),
+            )
+            conn.execute("UPDATE topics SET updated_at = ? WHERE id = ?", (now, topic_id))
+            row = conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
+            return dict(row)
+
+    def list_uploads(self, topic_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM uploads WHERE topic_id = ? ORDER BY created_at DESC",
+                (topic_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_upload(self, upload_id: str, topic_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM uploads WHERE id = ? AND topic_id = ?",
+                (upload_id, topic_id),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+            return dict(row)
+
+    def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, int]:
+        prefix = (month_prefix or current_month_prefix()) + "%"
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(tr.id) AS turns,
+                    COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                    COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                FROM turns tr
+                JOIN topics t ON t.id = tr.topic_id
+                WHERE t.user_id = ? AND tr.created_at LIKE ?
+                """,
+                (user_id, prefix),
+            ).fetchone()
+            return dict(row)
+
+    def all_users_monthly_usage(self, month_prefix: str | None = None) -> list[dict[str, Any]]:
+        prefix = (month_prefix or current_month_prefix()) + "%"
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    u.id, u.email, u.name, u.role,
+                    COUNT(tr.id) AS turns,
+                    COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                    COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                FROM users u
+                LEFT JOIN topics t ON t.user_id = u.id
+                LEFT JOIN turns tr ON tr.topic_id = t.id AND tr.created_at LIKE ?
+                GROUP BY u.id
+                ORDER BY u.role ASC, u.email ASC
+                """,
+                (prefix,),
+            ).fetchall()
+            return [dict(r) for r in rows]

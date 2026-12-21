@@ -1,0 +1,18 @@
+[Unit]
+Description=Study Studio Web App and Isolated Artifact Preview Server
+After=network-online.target docker.service study-sandbox-firewall.service
+Requires=docker.service study-sandbox-firewall.service
+
+[Service]
+Type=simple
+User=swifty
+Group=swifty
+WorkingDirectory=/home/swifty/study-studio
+RuntimeDirectory=study-studio
+Environment=STUDY_ACTIVITY_FILE=/run/study-studio/last-active
+ExecStart=/home/swifty/study-studio/.venv/bin/python -m app.run_servers
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

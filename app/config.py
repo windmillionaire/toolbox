@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+def _csv_emails(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+@dataclass(frozen=True)
+class Settings:
+    root_dir: Path
+    data_dir: Path
+    study_origin: str
+    artifact_origin: str
+    wake_origin: str
+    google_oauth_client_id: str
+    app_secret_key: str
+    admin_emails: frozenset[str]
+    member_emails: frozenset[str]
+    gemini_api_key: str
+    member_default_model: str
+    member_default_effort: str
+    admin_default_model: str
+    admin_default_effort: str
+    member_monthly_token_limit: int
+    admin_gemini_dir: Path
+    agent_image: str
+    sandbox_network: str
+    activity_touch_path: Path
+    dev_bypass_email: str
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "studio.db"
+
+    @property
+    def users_dir(self) -> Path:
+        return self.data_dir / "users"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.study_origin.startswith("https://")
+
+    def role_for_email(self, email: str) -> str | None:
+        normalized = email.strip().lower()
+        if normalized in self.admin_emails:
+            return "admin"
+        if normalized in self.member_emails:
+            return "member"
+        return None
+
+
+def load_settings(root_dir: Path | None = None) -> Settings:
+    root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
+    env_file = root / ".env"
+    if env_file.is_file():
+        load_dotenv(env_file, override=False)
+
+    data_dir = Path(os.environ.get("STUDY_DATA_DIR") or (root / "data")).expanduser().resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "users").mkdir(parents=True, exist_ok=True)
+
+    return Settings(
+        root_dir=root,
+        data_dir=data_dir,
+        study_origin=os.environ.get("STUDY_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
+        artifact_origin=os.environ.get("ARTIFACT_ORIGIN", "http://127.0.0.1:8081").rstrip("/"),
+        wake_origin=os.environ.get("WAKE_ORIGIN", "https://wake.cwright.esq").rstrip("/"),
+        google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+        app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
+        admin_emails=_csv_emails(os.environ.get("ADMIN_EMAILS")),
+        member_emails=_csv_emails(os.environ.get("MEMBER_EMAILS")),
+        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
+        member_default_model=os.environ.get("MEMBER_DEFAULT_MODEL", "").strip(),
+        member_default_effort=os.environ.get("MEMBER_DEFAULT_EFFORT", "high").strip(),
+        admin_default_model=os.environ.get("ADMIN_DEFAULT_MODEL", "").strip(),
+        admin_default_effort=os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip(),
+        member_monthly_token_limit=int(os.environ.get("MEMBER_MONTHLY_TOKEN_LIMIT", "0") or "0"),
+        admin_gemini_dir=Path(
+            os.environ.get("ADMIN_GEMINI_DIR", str(Path.home() / ".gemini-study-admin"))
+        ).expanduser(),
+        agent_image=os.environ.get("STUDY_AGENT_IMAGE", "study-agent:latest").strip(),
+        sandbox_network=os.environ.get("STUDY_SANDBOX_NETWORK", "study_sandbox_net").strip(),
+        activity_touch_path=Path(
+            os.environ.get("STUDY_ACTIVITY_FILE", "/run/study-studio/last-active")
+        ),
+        dev_bypass_email=os.environ.get("STUDY_DEV_BYPASS_EMAIL", "").strip().lower(),
+    )

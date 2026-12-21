@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Study Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <script id="studio-boot" type="application/json">__STUDIO_BOOT_JSON__</script>
+
+  <!-- Sign-in Gate -->
+  <main id="auth-view" class="auth-view" hidden>
+    <section class="auth-card">
+      <div class="brand-mark" aria-hidden="true">S</div>
+      <h1>Study Studio</h1>
+      <p class="auth-subtitle">Research workbench, graded-test review, and interactive study tools.</p>
+      <div id="google-signin-slot" class="google-slot"></div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </section>
+  </main>
+
+  <!-- Main Workspace -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="drawer-toggle" type="button" class="icon-btn mobile-only" aria-label="Open topics" aria-expanded="false">☰</button>
+        <span class="brand-title">Study Studio</span>
+        <span id="active-topic-title" class="topbar-topic"></span>
+      </div>
+
+      <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
+        <button type="button" class="tab-btn active" data-mobile-panel="chat">Chat</button>
+        <button type="button" class="tab-btn" data-mobile-panel="artifact">Study Tool <span id="mobile-artifact-count" class="count-pill" hidden>0</span></button>
+        <button type="button" class="tab-btn" data-mobile-panel="files">Files <span id="mobile-files-count" class="count-pill" hidden>0</span></button>
+      </nav>
+
+      <div class="topbar-right">
+        <button id="admin-usage-btn" type="button" class="ghost-btn" hidden>Usage</button>
+        <span id="user-badge" class="user-badge"></span>
+        <button id="logout-btn" type="button" class="ghost-btn">Sign out</button>
+      </div>
+    </header>
+
+    <div class="workspace" data-mobile-view="chat">
+      <!-- Left Sidebar -->
+      <aside id="sidebar" class="sidebar" aria-label="Topics and files">
+        <div class="sidebar-header">
+          <button id="new-topic-btn" type="button" class="primary-btn full-width">+ New Topic</button>
+          <button id="drawer-close" type="button" class="icon-btn mobile-only" aria-label="Close topics">✕</button>
+        </div>
+
+        <section class="sidebar-section">
+          <h2 class="section-label">Topics</h2>
+          <ul id="topic-list" class="topic-list"></ul>
+        </section>
+
+        <section id="sidebar-files-section" class="sidebar-section" hidden>
+          <div class="section-row">
+            <h2 class="section-label">Topic Files</h2>
+            <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
+          </div>
+          <ul id="upload-list" class="upload-list"></ul>
+        </section>
+      </aside>
+      <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+
+      <!-- Center Chat Pane -->
+      <main class="chat-pane">
+        <div id="topic-bar" class="topic-bar" hidden>
+          <div class="topic-controls">
+            <label class="inline-control">
+              <span>Model</span>
+              <select id="model-select">
+                <option value="">Default</option>
+              </select>
+            </label>
+            <label class="inline-control">
+              <span>Effort</span>
+              <select id="effort-select">
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="xhigh">Extra High</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+          </div>
+          <div class="topic-actions">
+            <button id="rename-topic-btn" type="button" class="ghost-btn small">Rename</button>
+            <button id="delete-topic-btn" type="button" class="ghost-btn small danger">Delete</button>
+          </div>
+        </div>
+
+        <div id="empty-state" class="empty-state">
+          <h2>Start a study or research topic</h2>
+          <p>Upload photos of a graded exam, lecture slides, or a syllabus — ask for conceptual explanations, Python-verified derivations, or an interactive study helper.</p>
+          <button id="empty-new-topic-btn" type="button" class="primary-btn">Create First Topic</button>
+        </div>
+
+        <div id="chat-scroll" class="chat-scroll" hidden>
+          <div id="starter-cards" class="starter-cards" hidden>
+            <button type="button" class="starter-card" data-prompt="Review the uploaded exam/problem photos with me. Explain the exact concepts I missed step by step, then build an interactive review artifact with targeted practice problems.">
+              <strong>Review a graded test</strong>
+              <span>Snap photos of missed problems to diagnose conceptual gaps and practice them.</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Read my uploaded lecture notes or PDF and build an interactive study guide with worked examples and self-check flashcards.">
+              <strong>Build a study guide</strong>
+              <span>Turn slides, readings, or a syllabus into an interactive review workspace.</span>
+            </button>
+            <button type="button" class="starter-card" data-prompt="Help me research this topic using primary sources, compare competing arguments, and organize the citations cleanly.">
+              <strong>Deep topic research</strong>
+              <span>Synthesize cited sources with transparent search and verification steps.</span>
+            </button>
+          </div>
+          <div id="turn-list" class="turn-list"></div>
+        </div>
+
+        <form id="composer" class="composer" hidden>
+          <div id="pending-attachments" class="attachment-chips" hidden></div>
+          <div class="composer-row">
+            <label for="prompt-input" class="visually-hidden">Message</label>
+            <textarea
+              id="prompt-input"
+              placeholder="Ask a question, paste an image, or request a study helper..."
+              rows="2"
+            ></textarea>
+          </div>
+          <div class="composer-toolbar">
+            <div class="composer-left">
+              <button id="camera-btn" type="button" class="ghost-btn small" title="Take or pick a photo">📷 Photo</button>
+              <button id="attach-btn" type="button" class="ghost-btn small" title="Upload PDF, notes, CSV, or images">📎 File / PDF</button>
+              <input id="camera-input" type="file" accept="image/*" capture="environment" multiple hidden>
+              <input id="file-input" type="file" accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.py,.js,.ts,.tex,.docx,.xlsx" multiple hidden>
+              <span id="upload-status" class="muted-note"></span>
+            </div>
+            <div class="composer-right">
+              <button id="stop-btn" type="button" class="danger-btn small" hidden>Stop</button>
+              <button id="send-btn" type="submit" class="primary-btn small">Send</button>
+            </div>
+          </div>
+        </form>
+      </main>
+
+      <!-- Right Artifact & File Preview Pane -->
+      <section class="artifact-pane" aria-label="Study artifact preview">
+        <div class="artifact-header">
+          <div id="artifact-tabs" class="artifact-tabs"></div>
+          <div class="artifact-actions">
+            <button id="artifact-reload-btn" type="button" class="ghost-btn small" hidden>Reload</button>
+            <a id="artifact-open-link" class="ghost-btn small" target="_blank" rel="noopener noreferrer" hidden>Open ↗</a>
+          </div>
+        </div>
+        <div id="artifact-empty" class="artifact-empty">
+          <p>Interactive study tools, worked-problem trainers, and uploaded PDF/photo previews appear here.</p>
+        </div>
+        <iframe
+          id="artifact-frame"
+          class="artifact-frame"
+          title="Study artifact preview"
+          sandbox="allow-scripts allow-forms"
+          referrerpolicy="no-referrer"
+          hidden
+        ></iframe>
+      </section>
+    </div>
+  </div>
+
+  <!-- Native New/Rename Topic Dialog -->
+  <dialog id="topic-dialog" closedby="any" aria-labelledby="topic-dialog-title">
+    <h1 id="topic-dialog-title">New Topic</h1>
+    <form id="topic-form" method="dialog">
+      <label class="field">
+        <span>Topic or class name</span>
+        <input id="topic-title-input" type="text" required maxlength="120" placeholder="e.g. Organic Chem Exam 2" autofocus>
+      </label>
+      <label class="field">
+        <span>Notes / focus (optional)</span>
+        <input id="topic-desc-input" type="text" maxlength="240" placeholder="e.g. Chapters 4-6 reaction mechanisms">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Admin Usage Dialog -->
+  <dialog id="usage-dialog" closedby="any" aria-labelledby="usage-dialog-title">
+    <h1 id="usage-dialog-title">Monthly Usage</h1>
+    <div id="usage-table-wrap" class="usage-table-wrap"></div>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="close" class="primary-btn" autofocus>Close</button>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
