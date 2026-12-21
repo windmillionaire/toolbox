@@ -461,6 +461,7 @@ def create_studio_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/api/usage/summary")
     @app.get("/api/admin/usage")
     def admin_usage(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         if user["role"] != "admin":

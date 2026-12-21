@@ -870,3 +870,7 @@ dialog h1 {
     z-index: 1;
   }
 }
+
+#usage-dialog[open] {
+  width: min(640px, calc(100vw - 2rem));
+}

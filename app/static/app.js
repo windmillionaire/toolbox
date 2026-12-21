@@ -816,23 +816,39 @@ els.logoutBtn.addEventListener("click", async () => {
 });
 
 els.adminUsageBtn.addEventListener("click", async () => {
-  const data = await api("/api/admin/usage");
-  const table = document.createElement("table");
-  table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Tokens</th></tr></thead>";
-  const tbody = document.createElement("tbody");
-  for (const u of data.users) {
-    const tr = document.createElement("tr");
-    const total = (u.input_tokens || 0) + (u.output_tokens || 0);
-    for (const val of [u.email, u.role, String(u.turns), total.toLocaleString()]) {
-      const td = document.createElement("td");
-      td.textContent = val;
-      tr.append(td);
+  els.usageTableWrap.textContent = "Loading monthly usage…";
+  if (!els.usageDialog.open) els.usageDialog.showModal();
+  try {
+    const data = await api("/api/usage/summary");
+    const table = document.createElement("table");
+    table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th></tr></thead>";
+    const tbody = document.createElement("tbody");
+    for (const u of data.users) {
+      const tr = document.createElement("tr");
+      const vals = [
+        u.email,
+        u.role,
+        String(u.turns || 0),
+        (u.input_tokens || 0).toLocaleString(),
+        (u.output_tokens || 0).toLocaleString(),
+        (u.cache_read_tokens || 0).toLocaleString(),
+      ];
+      for (const val of vals) {
+        const td = document.createElement("td");
+        td.textContent = val;
+        tr.append(td);
+      }
+      tbody.append(tr);
     }
-    tbody.append(tr);
+    table.append(tbody);
+    els.usageTableWrap.replaceChildren(table);
+  } catch (err) {
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message || "Failed to load usage.";
+    els.usageTableWrap.replaceChildren(errP);
+    if (window.Sentry?.captureException) window.Sentry.captureException(err);
   }
-  table.append(tbody);
-  els.usageTableWrap.replaceChildren(table);
-  els.usageDialog.showModal();
 });
 
 els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = ""; });
