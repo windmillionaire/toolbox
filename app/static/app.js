@@ -342,12 +342,34 @@ function renderTurnElement(turn) {
   details.append(summary, stepsList);
 
   const renderSteps = (steps) => {
-    details.hidden = !steps || steps.length === 0;
-    summary.textContent = `Steps & tools (${steps.length})`;
+    const deduped = [];
+    const byIndex = new Map();
+    for (const st of steps || []) {
+      if (st && st.index !== undefined && st.index !== null) {
+        if (byIndex.has(st.index)) {
+          deduped[byIndex.get(st.index)] = st;
+        } else {
+          byIndex.set(st.index, deduped.length);
+          deduped.push(st);
+        }
+      } else if (st) {
+        deduped.push(st);
+      }
+    }
+    details.hidden = deduped.length === 0;
+    summary.textContent = `Steps & tools (${deduped.length})`;
     stepsList.replaceChildren();
-    for (const st of steps) {
+    for (const st of deduped) {
       const li = document.createElement("li");
-      li.textContent = st.detail ? `${st.tool}: ${st.detail}` : st.tool;
+      const base = st.detail ? `${st.tool}: ${st.detail}` : st.tool;
+      const suffix = st.state === "ACTIVE"
+        ? " …"
+        : st.has_error
+          ? " (error)"
+          : st.duration
+            ? ` (${st.duration}s)`
+            : "";
+      li.textContent = `${base}${suffix}`;
       stepsList.append(li);
     }
   };
@@ -527,7 +549,15 @@ async function sendPrompt(promptText) {
           renderMarkdown(ui.prose, liveTurn.response_md);
           els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
         } else if (evName === "step") {
-          liveTurn.steps.push(payload.step);
+          const st = payload.step;
+          const existingIdx = st && st.index !== undefined && st.index !== null
+            ? liveTurn.steps.findIndex((x) => x.index === st.index)
+            : -1;
+          if (existingIdx >= 0) {
+            liveTurn.steps[existingIdx] = st;
+          } else if (st) {
+            liveTurn.steps.push(st);
+          }
           ui.renderSteps(liveTurn.steps);
         } else if (evName === "error") {
           liveTurn.error = payload.error || "Agent error";

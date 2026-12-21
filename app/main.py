@@ -128,7 +128,9 @@ def create_studio_app(
         raise HTTPException(status_code=401, detail="Sign in required.")
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
+    def healthz(response: Response) -> dict[str, bool]:
+        if cfg.wake_origin:
+            response.headers["Access-Control-Allow-Origin"] = cfg.wake_origin
         return {"ok": True}
 
     @app.get("/", response_class=HTMLResponse)
@@ -394,7 +396,16 @@ def create_studio_app(
                         yield _sse("delta", {"text": text})
                     elif etype == "step":
                         step = ev["step"]
-                        steps.append(step)
+                        idx = step.get("index")
+                        replaced = False
+                        if idx is not None:
+                            for pos, existing in enumerate(steps):
+                                if existing.get("index") == idx:
+                                    steps[pos] = step
+                                    replaced = True
+                                    break
+                        if not replaced:
+                            steps.append(step)
                         yield _sse("step", {"step": step})
                     elif etype == "error":
                         final_error = str(ev.get("error") or "Agent error.")
