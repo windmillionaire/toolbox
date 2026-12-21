@@ -60,8 +60,10 @@ const els = {
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
   artifactTabs: $("artifact-tabs"),
+  artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
   artifactOpenLink: $("artifact-open-link"),
+  studioToast: $("studio-toast"),
   artifactEmpty: $("artifact-empty"),
   artifactFrame: $("artifact-frame"),
   mobileArtifactCount: $("mobile-artifact-count"),
@@ -282,8 +284,10 @@ function renderArtifacts() {
   } else if (!state.activePreviewPath) {
     els.artifactFrame.hidden = true;
     els.artifactEmpty.hidden = false;
+    els.artifactExpandBtn.hidden = true;
     els.artifactReloadBtn.hidden = true;
     els.artifactOpenLink.hidden = true;
+    setArtifactExpanded(false);
   }
 }
 
@@ -294,6 +298,7 @@ function openPreview(relPath, label = "") {
   els.artifactEmpty.hidden = true;
   els.artifactFrame.hidden = false;
   els.artifactFrame.src = url;
+  els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
   els.artifactOpenLink.hidden = false;
   els.artifactOpenLink.href = url;
@@ -325,6 +330,12 @@ function renderTurnElement(turn) {
       filesRow.append(chip);
     }
     userBubble.append(filesRow);
+  }
+  if (turn.fromArtifact) {
+    const badge = document.createElement("span");
+    badge.className = "bridge-badge";
+    badge.textContent = "From study tool";
+    userBubble.append(badge);
   }
   const promptText = document.createElement("div");
   promptText.textContent = turn.user_prompt;
@@ -473,8 +484,27 @@ async function uploadFileList(fileList) {
   }
 }
 
-async function sendPrompt(promptText) {
-  if (!state.activeTopicId || state.streaming) return;
+let toastTimer = null;
+function showToast(msg) {
+  if (!els.studioToast) return;
+  els.studioToast.textContent = msg;
+  els.studioToast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.studioToast.hidden = true; }, 3200);
+}
+
+function setArtifactExpanded(expanded) {
+  els.workspace.classList.toggle("artifact-expanded", expanded);
+  els.artifactExpandBtn.textContent = expanded ? "Split view" : "Expand";
+  els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
+}
+
+async function sendPrompt(promptText, opts = {}) {
+  if (!state.activeTopicId) return;
+  if (state.streaming) {
+    showToast("Wait for the current response to finish first.");
+    return;
+  }
   const prompt = promptText.trim();
   if (!prompt) return;
 
@@ -489,6 +519,7 @@ async function sendPrompt(promptText) {
 
   const liveTurn = {
     id: "live",
+    fromArtifact: Boolean(opts.fromArtifact),
     user_prompt: prompt,
     attachments,
     response_md: "",
@@ -786,6 +817,11 @@ for (const card of document.querySelectorAll(".starter-card")) {
   });
 }
 
+els.artifactExpandBtn.addEventListener("click", () => {
+  const next = !els.workspace.classList.contains("artifact-expanded");
+  setArtifactExpanded(next);
+});
+
 els.artifactReloadBtn.addEventListener("click", () => {
   if (state.activePreviewPath) {
     els.artifactFrame.src = previewUrl(state.activePreviewPath);
@@ -797,8 +833,10 @@ window.addEventListener("message", (event) => {
   if (!event.data || event.data.type !== "study-studio:prompt") return;
   const prompt = String(event.data.prompt || "").trim();
   if (!prompt || prompt.length > 4000) return;
+  setArtifactExpanded(false);
   setMobileView("chat");
-  sendPrompt(prompt);
+  showToast("Follow-up sent from study tool → Chat");
+  sendPrompt(prompt, { fromArtifact: true });
 });
 
 els.drawerToggle.addEventListener("click", () => setDrawerOpen(true));
