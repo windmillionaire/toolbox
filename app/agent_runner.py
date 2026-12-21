@@ -128,7 +128,8 @@ class DockerAgyRunner:
                 cmd.extend(["--conversation", conversation_id])
             if model:
                 cmd.extend(["--model", model])
-            if effort:
+            has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
+            if effort and not has_tier_suffix:
                 cmd.extend(["--effort", effort])
 
             proc = await asyncio.create_subprocess_exec(

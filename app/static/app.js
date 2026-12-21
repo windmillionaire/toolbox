@@ -411,8 +411,14 @@ async function selectTopic(topicId) {
   els.chatScroll.hidden = false;
   els.composer.hidden = false;
   els.activeTopicTitle.textContent = data.topic.title;
-  els.modelSelect.value = data.topic.model || "";
+  const topicModel = data.topic.model || state.defaultModel || "";
+  if (topicModel && Array.from(els.modelSelect.options).some((o) => o.value === topicModel)) {
+    els.modelSelect.value = topicModel;
+  } else if (els.modelSelect.options.length > 0) {
+    els.modelSelect.selectedIndex = 0;
+  }
   els.effortSelect.value = data.topic.effort || "high";
+  syncEffortVisibility();
 
   renderTopicList();
   renderUploads();
@@ -648,7 +654,30 @@ els.deleteTopicBtn.addEventListener("click", async () => {
   }
 });
 
+function syncEffortVisibility() {
+  const wrap = els.effortSelect.closest(".inline-control");
+  if (!wrap) return;
+  const hasTier = /-(low|medium|high|xhigh)$/.test(els.modelSelect.value || "");
+  wrap.hidden = hasTier;
+}
+
+function renderModelOptions(models, defaultModel) {
+  els.modelSelect.replaceChildren();
+  const list = Array.isArray(models) && models.length ? models : [{ id: "", label: "Default" }];
+  for (const m of list) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label;
+    els.modelSelect.append(opt);
+  }
+  if (defaultModel && list.some((m) => m.id === defaultModel)) {
+    els.modelSelect.value = defaultModel;
+  }
+  syncEffortVisibility();
+}
+
 els.modelSelect.addEventListener("change", async () => {
+  syncEffortVisibility();
   if (!state.activeTopicId) return;
   await api(`/api/topics/${state.activeTopicId}`, {
     method: "PATCH",
@@ -781,6 +810,8 @@ els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = 
 async function bootAuthenticated() {
   const me = await api("/api/me");
   state.user = me.user;
+  state.defaultModel = me.default_model || "";
+  renderModelOptions(me.available_models, state.defaultModel);
   els.authView.hidden = true;
   els.appShell.hidden = false;
   els.userBadge.textContent = `${me.user.name} (${me.user.role})`;

@@ -24,6 +24,26 @@ from app.db import Database
 from app.prompts import build_turn_prompt, ensure_topic_workspace
 from app.uploads import UploadError, discover_artifacts, save_upload
 
+ADMIN_MODELS: tuple[tuple[str, str], ...] = (
+    ("gemini-4-neon-high", "Gemini Neon (High)"),
+    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
+    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+    ("gemini-helium-high", "Gemini Helium (High)"),
+    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
+    ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+    ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+)
+
+MEMBER_MODELS: tuple[tuple[str, str], ...] = (
+    ("gemini-4-neon-high", "Gemini Neon (High)"),
+    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
+    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+    ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+    ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+)
+
 
 class GoogleAuthRequest(BaseModel):
     credential: str
@@ -168,6 +188,10 @@ def create_studio_app(
             "monthly_limit": cfg.member_monthly_token_limit if user["role"] == "member" else 0,
             "default_model": cfg.admin_default_model if user["role"] == "admin" else cfg.member_default_model,
             "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
+            "available_models": [
+                {"id": mid, "label": label}
+                for mid, label in (ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS)
+            ],
         }
 
     @app.get("/api/topics")
