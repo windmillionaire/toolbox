@@ -237,9 +237,13 @@ button, .ghost-btn {
 
 .ghost-btn.danger, .danger-btn {
   color: var(--danger);
-  border-color: var(--danger);
+  border: 1px solid var(--danger);
   background: transparent;
   padding: 0.42rem 0.75rem;
+}
+
+.ghost-btn.danger:hover, .danger-btn:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .text-btn {
