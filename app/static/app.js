@@ -845,6 +845,15 @@ els.artifactReloadBtn.addEventListener("click", () => {
   }
 });
 
+els.turnList.addEventListener("click", (event) => {
+  const btn = event.target.closest(".inline-workspace-link");
+  if (!btn) return;
+  const relPath = btn.dataset.workspacePath;
+  if (!relPath) return;
+  openPreview(relPath, btn.textContent || relPath);
+  setMobileView("artifact");
+});
+
 window.addEventListener("message", (event) => {
   if (event.source !== els.artifactFrame.contentWindow) return;
   if (!event.data || event.data.type !== "study-studio:prompt") return;

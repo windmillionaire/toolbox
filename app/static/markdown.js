@@ -10,37 +10,85 @@ function safeUrl(raw) {
   return null;
 }
 
+function workspacePreviewPath(raw) {
+  const m = String(raw || "").match(/^file:\/\/\/workspace\/((?:uploads|artifacts)\/[^#?]+)/);
+  if (!m) return null;
+  const rel = m[1];
+  if (rel.includes("..")) return null;
+  return rel;
+}
+
+function renderMathNode(tex, displayMode) {
+  const el = document.createElement(displayMode ? "div" : "span");
+  el.className = displayMode ? "math-block" : "math-inline";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.render === "function") {
+    try {
+      window.katex.render(tex, el, {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      return el;
+    } catch {
+      // fall through to plain text
+    }
+  }
+  el.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
+  return el;
+}
+
 function appendInline(parent, text) {
-  const pattern = /(\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*)/g;
+  const pattern = /(`([^`]+)`|\\\$|\[([^\]]+)\]\(([^)]+)\)|\$\$([^$]+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$(?!\s)((?:\\.|[^$\\])+?)(?<!\s)\$(?!\d)|\*\*((?:(?!\*\*).)+?)\*\*|\*((?:(?!\*).)+?)\*)/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > last) {
       parent.append(document.createTextNode(text.slice(last, match.index)));
     }
-    if (match[2] && match[3]) {
-      const href = safeUrl(match[3]);
-      if (href) {
-        const a = document.createElement("a");
-        a.href = href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = match[2];
-        parent.append(a);
-      } else {
-        parent.append(document.createTextNode(match[0]));
-      }
-    } else if (match[4]) {
+    if (match[2] !== undefined) {
       const code = document.createElement("code");
-      code.textContent = match[4];
+      code.textContent = match[2];
       parent.append(code);
-    } else if (match[5]) {
+    } else if (match[1] === "\\$") {
+      parent.append(document.createTextNode("$"));
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      const wsPath = workspacePreviewPath(match[4]);
+      if (wsPath) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "inline-workspace-link";
+        btn.dataset.workspacePath = wsPath;
+        btn.textContent = match[3];
+        parent.append(btn);
+      } else {
+        const href = safeUrl(match[4]);
+        if (href) {
+          const a = document.createElement("a");
+          a.href = href;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = match[3];
+          parent.append(a);
+        } else {
+          parent.append(document.createTextNode(match[3]));
+        }
+      }
+    } else if (match[5] !== undefined) {
+      parent.append(renderMathNode(match[5].trim(), true));
+    } else if (match[6] !== undefined) {
+      parent.append(renderMathNode(match[6].trim(), true));
+    } else if (match[7] !== undefined) {
+      parent.append(renderMathNode(match[7].trim(), false));
+    } else if (match[8] !== undefined) {
+      parent.append(renderMathNode(match[8].trim(), false));
+    } else if (match[9] !== undefined) {
       const strong = document.createElement("strong");
-      strong.textContent = match[5];
+      appendInline(strong, match[9]);
       parent.append(strong);
-    } else if (match[6]) {
+    } else if (match[10] !== undefined) {
       const em = document.createElement("em");
-      em.textContent = match[6];
+      appendInline(em, match[10]);
       parent.append(em);
     }
     last = pattern.lastIndex;
@@ -57,6 +105,7 @@ export function renderMarkdown(container, source) {
 
   while (i < lines.length) {
     const line = lines[i];
+    const trimmed = line.trim();
 
     if (line.trimStart().startsWith("```")) {
       const codeLines = [];
@@ -74,12 +123,47 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
-    if (!line.trim()) {
+    if (!trimmed) {
       i += 1;
       continue;
     }
 
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    // Horizontal rule
+    if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ""))) {
+      container.append(document.createElement("hr"));
+      i += 1;
+      continue;
+    }
+
+    // Block math: $$ ... $$ or \[ ... \]
+    if (trimmed === "$$" || trimmed === "\\[") {
+      const closeTok = trimmed === "$$" ? "$$" : "\\]";
+      const mathLines = [];
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== closeTok) {
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      container.append(renderMathNode(mathLines.join("\n").trim(), true));
+      continue;
+    }
+
+    const singleBlockDollar = trimmed.match(/^\$\$(.+)\$\$$/);
+    if (singleBlockDollar) {
+      container.append(renderMathNode(singleBlockDollar[1].trim(), true));
+      i += 1;
+      continue;
+    }
+
+    const singleBlockBracket = trimmed.match(/^\\\[(.+)\\\]$/);
+    if (singleBlockBracket) {
+      container.append(renderMathNode(singleBlockBracket[1].trim(), true));
+      i += 1;
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       const h = document.createElement(`h${heading[1].length}`);
       appendInline(h, heading[2]);
@@ -150,7 +234,12 @@ export function renderMarkdown(container, source) {
       i < lines.length &&
       lines[i].trim() &&
       !lines[i].trimStart().startsWith("```") &&
-      !/^#{1,3}\s+/.test(lines[i]) &&
+      !/^([-*_])\1{2,}$/.test(lines[i].trim().replace(/\s+/g, "")) &&
+      lines[i].trim() !== "$$" &&
+      lines[i].trim() !== "\\[" &&
+      !/^\$\$(.+)\$\$$/.test(lines[i].trim()) &&
+      !/^\\\[(.+)\\\]$/.test(lines[i].trim()) &&
+      !/^#{1,4}\s+/.test(lines[i]) &&
       !lines[i].startsWith("> ") &&
       !/^\s*([-*]|\d+\.)\s+/.test(lines[i])
     ) {
