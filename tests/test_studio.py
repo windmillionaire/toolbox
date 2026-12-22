@@ -644,3 +644,112 @@ def test_practice_test_generate_submit_with_photo_grade_and_retry(tmp_path: Path
         cookies=cookies,
         headers=hdrs,
     ).status_code == 409
+
+
+def test_topic_levels_memory_mid_conversation_update_and_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    settings = make_settings(tmp_path)
+
+    # Create a legacy DB without level/default_level columns to verify safe migration
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL, picture TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+            );
+            CREATE TABLE topics (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '', agy_conversation_id TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT 'high',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE turns (
+                id TEXT PRIMARY KEY, topic_id TEXT NOT NULL, user_prompt TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]', response_md TEXT NOT NULL DEFAULT '',
+                steps_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'RUNNING',
+                error TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+                effort TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0, thinking_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0, duration_seconds REAL NOT NULL DEFAULT 0.0,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+    runner = PracticeTestAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+
+    from app.db import Database
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    # Initial default level is college and available_levels lists all 5 presets
+    me = client.get("/api/me", cookies=cookies).json()
+    assert me["default_level"] == "college"
+    assert [lvl["id"] for lvl in me["available_levels"]] == [
+        "elementary", "middle", "high_school", "college", "graduate"
+    ]
+
+    # Creating a topic at high_school remembers that level for the user
+    t1 = client.post(
+        "/api/topics",
+        json={"title": "Algebra II", "level": "high_school"},
+        cookies=cookies,
+        headers=hdrs,
+    ).json()["topic"]
+    assert t1["level"] == "high_school"
+    assert client.get("/api/me", cookies=cookies).json()["default_level"] == "high_school"
+
+    agents_md = (settings.users_dir / son["id"] / "topics" / t1["id"] / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Target level: High School" in agents_md
+
+    # First turn includes topic level; patching mid-conversation to elementary notifies on next turn
+    r1 = client.post(
+        f"/api/topics/{t1['id']}/turns",
+        json={"prompt": "Explain factoring"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert r1.status_code == 200
+    assert "Level: High School" in runner.calls[0]["prompt"]
+
+    patched = client.patch(
+        f"/api/topics/{t1['id']}",
+        json={"level": "elementary"},
+        cookies=cookies,
+        headers=hdrs,
+    ).json()["topic"]
+    assert patched["level"] == "elementary"
+    assert client.get("/api/me", cookies=cookies).json()["default_level"] == "elementary"
+
+    r2 = client.post(
+        f"/api/topics/{t1['id']}/turns",
+        json={"prompt": "Try simpler"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert r2.status_code == 200
+    assert "[Target level updated to: Elementary" in runner.calls[1]["prompt"]
+
+    # Practice test prompt reflects updated level
+    gen = client.post(
+        f"/api/topics/{t1['id']}/tests/generate",
+        json={"question_count": 4, "difficulty": "exam"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert gen.status_code == 200
+    assert "Target student level: Elementary" in runner.calls[2]["prompt"]
+
+    # Creating another topic without specifying level inherits remembered 'elementary'
+    t2 = client.post(
+        "/api/topics",
+        json={"title": "Fractions"},
+        cookies=cookies,
+        headers=hdrs,
+    ).json()["topic"]
+    assert t2["level"] == "elementary"

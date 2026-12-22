@@ -6,15 +6,16 @@ from pathlib import Path
 from typing import Any
 
 from app.db import utc_now
+from app.prompts import DEFAULT_STUDY_LEVEL, study_level_guidance, study_level_label
 
 PRACTICE_TEST_KIND = "practice-test"
 PRACTICE_TEST_SLUG_RE = re.compile(r"^practice-test-(\d+)$")
 
 DIFFICULTY_LABELS: dict[str, str] = {
-    "match": "Match conversation level",
+    "match": "Match conversation & target level",
     "foundational": "Foundational (core concepts & confidence building)",
-    "exam": "Exam-level (typical college exam rigor)",
-    "challenge": "Challenge (harder synthesis & edge-case problems)",
+    "exam": "Exam-level (typical test/exam rigor for this target level)",
+    "challenge": "Challenge (harder synthesis & stretch problems for this target level)",
 }
 
 QUESTION_MIX_LABELS: dict[str, str] = {
@@ -70,6 +71,7 @@ def build_generate_test_prompts(
     focus: str,
     topic_title: str,
     topic_description: str,
+    topic_level: str = DEFAULT_STUDY_LEVEL,
     is_first_turn: bool,
     prior_slugs: list[str],
     upload_filenames: list[str],
@@ -77,8 +79,10 @@ def build_generate_test_prompts(
     diff_key = difficulty if difficulty in DIFFICULTY_LABELS else "match"
     mix_key = question_mix if question_mix in QUESTION_MIX_LABELS else "mixed"
     clean_focus = " ".join((focus or "").split()).strip()[:400]
+    lvl_label = study_level_label(topic_level)
+    lvl_guidance = study_level_guidance(topic_level)
 
-    summary_bits = [f"{question_count} questions", diff_key]
+    summary_bits = [f"{question_count} questions", lvl_label, diff_key]
     if mix_key != "mixed":
         summary_bits.append(mix_key.replace("_", " "))
     display_prompt = f"Generate Practice Test #{test_number} ({' · '.join(summary_bits)})"
@@ -88,6 +92,7 @@ def build_generate_test_prompts(
     prefix_parts: list[str] = []
     if is_first_turn and (topic_title or topic_description):
         t_line = f"Topic: {topic_title}" if topic_title else "Topic"
+        t_line += f" — Level: {lvl_label}"
         if topic_description:
             t_line += f" — Notes: {topic_description}"
         prefix_parts.append(f"[{t_line}]")
@@ -113,6 +118,7 @@ def build_generate_test_prompts(
     instructions = f"""Generate Practice Test #{test_number} for this topic based on our conversation and study materials.
 
 Requirements:
+- Target student level: {lvl_label} ({lvl_guidance})
 - Question count: {question_count}
 - Difficulty: {DIFFICULTY_LABELS[diff_key]}
 - Question mix: {QUESTION_MIX_LABELS[mix_key]}{focus_line}{prior_note}{uploads_note}

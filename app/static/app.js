@@ -72,6 +72,7 @@ const els = {
   uploadList: $("upload-list"),
   topicBar: $("topic-bar"),
   modelSelect: $("model-select"),
+  levelSelect: $("level-select"),
   effortSelect: $("effort-select"),
   renameTopicBtn: $("rename-topic-btn"),
   deleteTopicBtn: $("delete-topic-btn"),
@@ -100,6 +101,7 @@ const els = {
   topicDialog: $("topic-dialog"),
   topicDialogTitle: $("topic-dialog-title"),
   topicTitleInput: $("topic-title-input"),
+  topicLevelSelect: $("topic-level-select"),
   topicDescInput: $("topic-desc-input"),
   practiceTestDialog: $("practice-test-dialog"),
   practiceTestDialogTopic: $("practice-test-dialog-topic"),
@@ -774,6 +776,10 @@ async function selectTopic(topicId) {
   } else if (els.modelSelect.options.length > 0) {
     els.modelSelect.selectedIndex = 0;
   }
+  const topicLevel = data.topic.level || state.defaultLevel || "college";
+  if (Array.from(els.levelSelect.options).some((o) => o.value === topicLevel)) {
+    els.levelSelect.value = topicLevel;
+  }
   els.effortSelect.value = data.topic.effort || "high";
   syncEffortVisibility();
 
@@ -1181,9 +1187,15 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
 
 function openTopicDialog(mode) {
   state.dialogMode = mode;
-  els.topicDialogTitle.textContent = mode === "rename" ? "Rename Topic" : "New Topic";
+  els.topicDialogTitle.textContent = mode === "rename" ? "Edit Topic" : "New Topic";
   els.topicTitleInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.title : "";
   els.topicDescInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.description : "";
+  const chosenLevel = mode === "rename" && state.activeTopic?.level
+    ? state.activeTopic.level
+    : (state.defaultLevel || "college");
+  if (Array.from(els.topicLevelSelect.options).some((o) => o.value === chosenLevel)) {
+    els.topicLevelSelect.value = chosenLevel;
+  }
   els.topicDialog.showModal();
 }
 
@@ -1193,18 +1205,23 @@ els.topicDialog.addEventListener("close", async () => {
   if (action !== "save") return;
   const title = els.topicTitleInput.value.trim();
   const description = els.topicDescInput.value.trim();
+  const level = els.topicLevelSelect.value || state.defaultLevel || "college";
   if (!title) return;
 
   if (state.dialogMode === "rename" && state.activeTopicId) {
     const res = await api(`/api/topics/${state.activeTopicId}`, {
       method: "PATCH",
-      body: JSON.stringify({ title, description }),
+      body: JSON.stringify({ title, description, level }),
     });
     state.activeTopic = res.topic;
+    state.defaultLevel = res.topic.level || level;
     els.activeTopicTitle.textContent = res.topic.title;
     document.title = `${res.topic.title} — Study Studio`;
     els.sidebarActiveTopicName.textContent = res.topic.title;
     els.sidebarActiveTopicName.title = res.topic.title;
+    if (Array.from(els.levelSelect.options).some((o) => o.value === res.topic.level)) {
+      els.levelSelect.value = res.topic.level;
+    }
     updateComposerPlaceholder();
     const list = await api("/api/topics");
     state.topics = list.topics;
@@ -1212,8 +1229,9 @@ els.topicDialog.addEventListener("close", async () => {
   } else {
     const res = await api("/api/topics", {
       method: "POST",
-      body: JSON.stringify({ title, description }),
+      body: JSON.stringify({ title, description, level }),
     });
+    state.defaultLevel = res.topic.level || level;
     const list = await api("/api/topics");
     state.topics = list.topics;
     await selectTopic(res.topic.id);
@@ -1266,6 +1284,30 @@ function renderModelOptions(models, defaultModel) {
   syncEffortVisibility();
 }
 
+function renderLevelOptions(levels, defaultLevel) {
+  const list = Array.isArray(levels) && levels.length
+    ? levels
+    : [
+      { id: "elementary", label: "Elementary" },
+      { id: "middle", label: "Jr High / Middle School" },
+      { id: "high_school", label: "High School" },
+      { id: "college", label: "College" },
+      { id: "graduate", label: "Grad / Research" },
+    ];
+  for (const sel of [els.levelSelect, els.topicLevelSelect]) {
+    sel.replaceChildren();
+    for (const lvl of list) {
+      const opt = document.createElement("option");
+      opt.value = lvl.id;
+      opt.textContent = lvl.label;
+      sel.append(opt);
+    }
+    if (defaultLevel && list.some((l) => l.id === defaultLevel)) {
+      sel.value = defaultLevel;
+    }
+  }
+}
+
 els.modelSelect.addEventListener("change", async () => {
   syncEffortVisibility();
   if (!state.activeTopicId) return;
@@ -1273,6 +1315,19 @@ els.modelSelect.addEventListener("change", async () => {
     method: "PATCH",
     body: JSON.stringify({ model: els.modelSelect.value }),
   });
+});
+
+els.levelSelect.addEventListener("change", async () => {
+  const level = els.levelSelect.value;
+  state.defaultLevel = level;
+  if (!state.activeTopicId) return;
+  const res = await api(`/api/topics/${state.activeTopicId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ level }),
+  });
+  state.activeTopic = res.topic;
+  const label = els.levelSelect.selectedOptions[0]?.textContent || level;
+  showToast(`Level set to ${label}`);
 });
 
 els.effortSelect.addEventListener("change", async () => {
@@ -1506,7 +1561,9 @@ async function bootAuthenticated() {
   state.user = me.user;
   window.Sentry?.setUser({ id: me.user.id, username: me.user.role });
   state.defaultModel = me.default_model || "";
+  state.defaultLevel = me.default_level || "college";
   renderModelOptions(me.available_models, state.defaultModel);
+  renderLevelOptions(me.available_levels, state.defaultLevel);
   els.authView.hidden = true;
   els.appShell.hidden = false;
   const badgeText = `${me.user.name} (${me.user.role})`;

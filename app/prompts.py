@@ -2,9 +2,61 @@ from __future__ import annotations
 
 from pathlib import Path
 
+DEFAULT_STUDY_LEVEL = "college"
+
+STUDY_LEVELS: tuple[tuple[str, str, str], ...] = (
+    (
+        "elementary",
+        "Elementary",
+        "Elementary school level (grades K–5). Use warm, clear, everyday language, short sentences, concrete hands-on examples, and step-by-step explanations before introducing abstract notation.",
+    ),
+    (
+        "middle",
+        "Jr High / Middle School",
+        "Junior high / middle school level (grades 6–8). Build intuition first, define new terms clearly, use pre-algebraic and foundational scientific reasoning, and break multi-step problems into manageable pieces.",
+    ),
+    (
+        "high_school",
+        "High School",
+        "High school level (grades 9–12, including Honors/AP when relevant). Use standard notation and structured derivations with clear conceptual explanations, without assuming university-level prerequisites.",
+    ),
+    (
+        "college",
+        "College",
+        "College / undergraduate level. Use formal notation, rigorous step-by-step derivations, primary-source analysis, and Python-verified quantitative work at university exam standards.",
+    ),
+    (
+        "graduate",
+        "Grad / Research",
+        "Graduate and research level. Engage directly with formal proofs, primary literature, methodological nuance, edge cases, and competing scholarly or technical frameworks without oversimplifying.",
+    ),
+)
+
+STUDY_LEVEL_MAP: dict[str, tuple[str, str]] = {
+    key: (label, guidance) for key, label, guidance in STUDY_LEVELS
+}
+
+
+def normalize_study_level(raw: str | None, *, default: str = DEFAULT_STUDY_LEVEL) -> str:
+    key = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in STUDY_LEVEL_MAP:
+        return key
+    return default if default in STUDY_LEVEL_MAP else DEFAULT_STUDY_LEVEL
+
+
+def study_level_label(level: str | None) -> str:
+    key = normalize_study_level(level)
+    return STUDY_LEVEL_MAP[key][0]
+
+
+def study_level_guidance(level: str | None) -> str:
+    key = normalize_study_level(level)
+    return STUDY_LEVEL_MAP[key][1]
+
+
 TOPIC_AGENTS_MD = """# Study & Research Workspace Instructions
 
-You are working inside a dedicated topic workspace for a college-level student or researcher.
+You are working inside a dedicated topic workspace for a student or researcher. Match your vocabulary, pacing, depth, and examples to the topic's target level below.
 
 ## Tone and Rigor
 - Be direct, clear, and intellectually respectful. Avoid filler, excessive praise, or generic chatbot phrasing.
@@ -37,14 +89,19 @@ You are working inside a dedicated topic workspace for a college-level student o
 """
 
 
-def _render_agents_md(topic_title: str = "", topic_description: str = "") -> str:
+def _render_agents_md(
+    topic_title: str = "",
+    topic_description: str = "",
+    topic_level: str = DEFAULT_STUDY_LEVEL,
+) -> str:
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
-    if not title and not desc:
-        return TOPIC_AGENTS_MD
+    lvl_label = study_level_label(topic_level)
+    lvl_guidance = study_level_guidance(topic_level)
     lines = ["", "## Current Topic"]
     if title:
         lines.append(f"- Title: {title}")
+    lines.append(f"- Target level: {lvl_label} — {lvl_guidance}")
     if desc:
         lines.append(f"- Focus / notes: {desc}")
     return TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
@@ -57,11 +114,12 @@ def ensure_topic_workspace(
     *,
     topic_title: str = "",
     topic_description: str = "",
+    topic_level: str = DEFAULT_STUDY_LEVEL,
 ) -> Path:
     topic_dir = (users_dir / user_id / "topics" / topic_id).resolve()
     (topic_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_dir / "artifacts").mkdir(parents=True, exist_ok=True)
-    desired = _render_agents_md(topic_title, topic_description)
+    desired = _render_agents_md(topic_title, topic_description, topic_level)
     agents_md = topic_dir / "AGENTS.md"
     if not agents_md.exists() or agents_md.read_text(encoding="utf-8") != desired:
         agents_md.write_text(desired, encoding="utf-8")
@@ -75,15 +133,24 @@ def build_turn_prompt(
     *,
     topic_title: str = "",
     topic_description: str = "",
+    topic_level: str = "",
+    level_changed: bool = False,
 ) -> str:
     prefix_parts: list[str] = []
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
     if title or desc:
         topic_line = f"Topic: {title}" if title else "Topic"
+        if topic_level:
+            topic_line += f" — Level: {study_level_label(topic_level)}"
         if desc:
             topic_line += f" — Notes: {desc}"
         prefix_parts.append(f"[{topic_line}]")
+    elif level_changed and topic_level:
+        prefix_parts.append(
+            f"[Target level updated to: {study_level_label(topic_level)} — "
+            f"{study_level_guidance(topic_level)}]"
+        )
     if attachments:
         listing = "\n".join(f"- uploads/{name}" for name in attachments)
         prefix_parts.append(

@@ -33,7 +33,13 @@ from app.practice_tests import (
     next_practice_test_slug,
     save_submission_and_mark_grading,
 )
-from app.prompts import build_turn_prompt, ensure_topic_workspace
+from app.prompts import (
+    DEFAULT_STUDY_LEVEL,
+    STUDY_LEVELS,
+    build_turn_prompt,
+    ensure_topic_workspace,
+    normalize_study_level,
+)
 from app.uploads import UploadError, discover_artifacts, save_upload
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
@@ -66,6 +72,7 @@ class TopicCreateRequest(BaseModel):
     description: str = ""
     model: str = ""
     effort: str = ""
+    level: str = ""
 
 
 class TopicUpdateRequest(BaseModel):
@@ -73,6 +80,7 @@ class TopicUpdateRequest(BaseModel):
     description: str | None = None
     model: str | None = None
     effort: str | None = None
+    level: str | None = None
 
 
 class TurnCreateRequest(BaseModel):
@@ -230,9 +238,14 @@ def create_studio_app(
             "monthly_limit": cfg.member_monthly_token_limit if user["role"] == "member" else 0,
             "default_model": cfg.admin_default_model if user["role"] == "admin" else cfg.member_default_model,
             "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
+            "default_level": normalize_study_level(user.get("default_level")),
             "available_models": [
                 {"id": mid, "label": label}
                 for mid, label in (ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS)
+            ],
+            "available_levels": [
+                {"id": lid, "label": label}
+                for lid, label, _ in STUDY_LEVELS
             ],
         }
 
@@ -247,19 +260,24 @@ def create_studio_app(
     ) -> dict[str, Any]:
         default_model = cfg.admin_default_model if user["role"] == "admin" else cfg.member_default_model
         default_effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
+        user_default_level = normalize_study_level(user.get("default_level"))
+        level = normalize_study_level(body.level, default=user_default_level) if body.level else user_default_level
         topic = db.create_topic(
             user_id=user["id"],
             title=body.title,
             description=body.description,
             model=body.model or default_model,
             effort=body.effort or default_effort,
+            level=level,
         )
+        db.set_user_default_level(user["id"], level)
         ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
             topic["id"],
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic["level"],
         )
         return {"topic": topic}
 
@@ -277,6 +295,7 @@ def create_studio_app(
             topic_id,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
         )
         artifact_token = signer.sign_artifact_scope(user["id"], topic_id)
         return {
@@ -295,6 +314,7 @@ def create_studio_app(
         body: TopicUpdateRequest,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
+        normalized_level = normalize_study_level(body.level) if body.level is not None else None
         topic = db.update_topic(
             topic_id,
             user["id"],
@@ -302,15 +322,19 @@ def create_studio_app(
             description=body.description,
             model=body.model,
             effort=body.effort,
+            level=normalized_level,
         )
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
+        if normalized_level is not None:
+            db.set_user_default_level(user["id"], normalized_level)
         ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
             topic_id,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
         )
         return {"topic": topic}
 
@@ -335,7 +359,14 @@ def create_studio_app(
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
-        topic_dir = ensure_topic_workspace(cfg.users_dir, user["id"], topic_id)
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        )
         saved = []
         for up in files:
             raw = await up.read()
@@ -365,7 +396,14 @@ def create_studio_app(
         deleted = db.delete_upload(upload_id, topic_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Upload not found.")
-        topic_dir = ensure_topic_workspace(cfg.users_dir, user["id"], topic_id)
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        )
         (topic_dir / "uploads" / deleted["filename"]).unlink(missing_ok=True)
         return {"ok": True}
 
@@ -403,12 +441,14 @@ def create_studio_app(
         on_complete: Callable[[], str | None] | None = None,
     ) -> StreamingResponse:
         topic_id = topic["id"]
+        topic_level = normalize_study_level(topic.get("level"))
         turn = db.create_turn(
             topic_id=topic_id,
             user_prompt=display_prompt,
             attachments=attachments,
             model=model,
             effort=effort,
+            level=topic_level,
         )
 
         async def event_stream() -> AsyncIterator[str]:
@@ -556,21 +596,27 @@ def create_studio_app(
 
         model = (body.model if body.model is not None else topic["model"]) or ""
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
             topic_id,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic_level,
         )
 
         is_first_turn = not bool(topic["agy_conversation_id"])
+        prev_level = db.last_turn_level(topic_id)
+        level_changed = bool(prev_level and prev_level != topic_level)
         effective_prompt = build_turn_prompt(
             prompt_text,
             attachments,
             body.artifact_context,
             topic_title=topic["title"] if is_first_turn else "",
             topic_description=topic["description"] if is_first_turn else "",
+            topic_level=topic_level,
+            level_changed=level_changed,
         )
         return _stream_topic_turn(
             user=user,
@@ -600,12 +646,14 @@ def create_studio_app(
         question_count = max(3, min(15, int(body.question_count or 5)))
         model = (body.model if body.model is not None else topic["model"]) or ""
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
             topic_id,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic_level,
         )
 
         slug, test_number = next_practice_test_slug(topic_dir)
@@ -625,6 +673,7 @@ def create_studio_app(
             focus=body.focus,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic_level,
             is_first_turn=is_first_turn,
             prior_slugs=prior_slugs,
             upload_filenames=upload_filenames,
@@ -670,12 +719,14 @@ def create_studio_app(
 
         model = (body.model if body.model is not None else topic["model"]) or ""
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
             cfg.users_dir,
             user["id"],
             topic_id,
             topic_title=topic["title"],
             topic_description=topic["description"],
+            topic_level=topic_level,
         )
 
         known_files = {u["filename"] for u in db.list_uploads(topic_id)}

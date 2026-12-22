@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
     name TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL,
     picture TEXT NOT NULL DEFAULT '',
+    default_level TEXT NOT NULL DEFAULT 'college',
     created_at TEXT NOT NULL
 );
 
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS topics (
     agy_conversation_id TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
     effort TEXT NOT NULL DEFAULT 'high',
+    level TEXT NOT NULL DEFAULT 'college',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS turns (
     error TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
     effort TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT '',
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     thinking_tokens INTEGER NOT NULL DEFAULT 0,
@@ -113,6 +116,19 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        migrations = (
+            ("users", "default_level", "TEXT NOT NULL DEFAULT 'college'"),
+            ("topics", "level", "TEXT NOT NULL DEFAULT 'college'"),
+            ("turns", "level", "TEXT NOT NULL DEFAULT ''"),
+        )
+        for table, column, col_def in migrations:
+            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -153,6 +169,10 @@ class Database:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return dict(row) if row else None
 
+    def set_user_default_level(self, user_id: str, level: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE users SET default_level = ? WHERE id = ?", (level, user_id))
+
     def list_topics(self, user_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -176,16 +196,17 @@ class Database:
         description: str = "",
         model: str = "",
         effort: str = "high",
+        level: str = "college",
     ) -> dict[str, Any]:
         topic_id = uuid.uuid4().hex[:12]
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO topics (id, user_id, title, description, model, effort, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO topics (id, user_id, title, description, model, effort, level, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (topic_id, user_id, title.strip() or "Untitled Topic", description.strip(), model, effort, now, now),
+                (topic_id, user_id, title.strip() or "Untitled Topic", description.strip(), model, effort, level, now, now),
             )
             row = conn.execute("SELECT * FROM topics WHERE id = ?", (topic_id,)).fetchone()
             return dict(row)
@@ -199,7 +220,7 @@ class Database:
             return dict(row) if row else None
 
     def update_topic(self, topic_id: str, user_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"title", "description", "agy_conversation_id", "model", "effort"}
+        allowed = {"title", "description", "agy_conversation_id", "model", "effort", "level"}
         updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not updates:
             return self.get_topic(topic_id, user_id)
@@ -236,6 +257,14 @@ class Database:
                 out.append(d)
             return out
 
+    def last_turn_level(self, topic_id: str) -> str:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT level FROM turns WHERE topic_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (topic_id,),
+            ).fetchone()
+            return str(row["level"]) if row and row["level"] else ""
+
     def create_turn(
         self,
         *,
@@ -244,16 +273,17 @@ class Database:
         attachments: list[str],
         model: str,
         effort: str,
+        level: str = "",
     ) -> dict[str, Any]:
         turn_id = uuid.uuid4().hex[:12]
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO turns (id, topic_id, user_prompt, attachments_json, model, effort, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?)
+                INSERT INTO turns (id, topic_id, user_prompt, attachments_json, model, effort, level, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?)
                 """,
-                (turn_id, topic_id, user_prompt, json.dumps(attachments), model, effort, now),
+                (turn_id, topic_id, user_prompt, json.dumps(attachments), model, effort, level, now),
             )
             conn.execute("UPDATE topics SET updated_at = ? WHERE id = ?", (now, topic_id))
             row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
