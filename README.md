@@ -37,8 +37,8 @@ Rebuild the agent container image after changing `docker/agent.Dockerfile`:
 docker build -f docker/agent.Dockerfile -t study-agent:latest .
 ```
 
-Restart after code updates:
+Deploy after code updates (runs lint + tests, creates & finalizes the Sentry release with commits, restarts `study-studio.service`, and records the production deploy):
 
 ```bash
-sudo systemctl restart study-studio.service
+./ops/deploy.sh
 ```
