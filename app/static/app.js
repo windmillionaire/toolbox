@@ -454,6 +454,56 @@ function openPreview(relPath, label = "") {
   }
 }
 
+function shortFilename(rawPath) {
+  const clean = String(rawPath || "").replace(/\\/g, "/").split("/").pop() || "";
+  if (clean.length <= 34) return clean;
+  const dot = clean.lastIndexOf(".");
+  const ext = dot > 0 && clean.length - dot <= 8 ? clean.slice(dot) : "";
+  const stemLen = Math.max(12, 33 - ext.length);
+  return `${clean.slice(0, stemLen)}…${ext}`;
+}
+
+function describeLiveActivity(turn) {
+  const steps = turn.steps || [];
+  const activeStep = [...steps].reverse().find((st) => st && st.state === "ACTIVE");
+  if (activeStep) {
+    const tool = String(activeStep.tool || "").toLowerCase();
+    const detail = String(activeStep.detail || "");
+    if (tool.includes("read") || tool.includes("view")) {
+      const name = shortFilename(detail);
+      return name ? `Reading ${name}…` : "Reading file…";
+    }
+    if (tool.includes("write") || tool.includes("edit") || tool.includes("replace")) {
+      if (detail.includes("artifacts/")) {
+        return tool.includes("edit") || tool.includes("replace")
+          ? "Updating interactive study tool…"
+          : "Building interactive study tool…";
+      }
+      const name = shortFilename(detail);
+      return name ? `Writing ${name}…` : "Writing files…";
+    }
+    if (tool === "run_command") {
+      if (/\bpython3?\b/i.test(detail)) return "Running Python…";
+      return "Running command…";
+    }
+    if (tool.includes("search")) return "Searching the web…";
+    if (tool.includes("url") || tool.includes("browser")) return "Checking source…";
+    return `Running ${activeStep.tool}…`;
+  }
+  if (turn.response_md && turn.response_md.trim()) {
+    return "Writing response…";
+  }
+  return "Thinking…";
+}
+
+function formatElapsed(ms) {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = String(secs % 60).padStart(2, "0");
+  return `${mins}m ${rem}s`;
+}
+
 function renderTurnElement(turn) {
   const wrap = document.createElement("article");
   wrap.className = "turn-block";
@@ -494,6 +544,8 @@ function renderTurnElement(turn) {
   const details = document.createElement("details");
   details.className = "steps-details";
   const summary = document.createElement("summary");
+  let userToggledSteps = false;
+  summary.addEventListener("click", () => { userToggledSteps = true; });
   const stepsList = document.createElement("ol");
   stepsList.className = "steps-list";
   details.append(summary, stepsList);
@@ -514,18 +566,26 @@ function renderTurnElement(turn) {
       }
     }
     details.hidden = deduped.length === 0;
+    if (turn.status === "RUNNING" && deduped.length > 0 && !userToggledSteps) {
+      details.open = true;
+    }
     summary.textContent = `Steps & tools (${deduped.length})`;
     stepsList.replaceChildren();
     for (const st of deduped) {
       const li = document.createElement("li");
+      li.className = st.state === "ACTIVE"
+        ? "step-active"
+        : st.has_error
+          ? "step-error"
+          : "step-done";
       const base = st.detail ? `${st.tool}: ${st.detail}` : st.tool;
       const suffix = st.state === "ACTIVE"
         ? " …"
         : st.has_error
           ? " (error)"
           : st.duration
-            ? ` (${st.duration}s)`
-            : "";
+            ? ` · ${st.duration}s ✓`
+            : " ✓";
       li.textContent = `${base}${suffix}`;
       stepsList.append(li);
     }
@@ -542,10 +602,31 @@ function renderTurnElement(turn) {
     prose.append(errP);
   } else if (turn.response_md) {
     renderMarkdown(prose, turn.response_md);
-  } else if (turn.status === "RUNNING") {
-    prose.textContent = "Thinking…";
   }
   card.append(prose);
+
+  const liveStatus = document.createElement("div");
+  liveStatus.className = "live-status";
+  liveStatus.hidden = turn.status !== "RUNNING";
+  const spinner = document.createElement("progress");
+  spinner.className = "loading-spinner";
+  spinner.setAttribute("aria-label", "Working");
+  const liveLabel = document.createElement("span");
+  liveLabel.className = "live-status-text";
+  liveLabel.textContent = "Thinking…";
+  const liveElapsed = document.createElement("span");
+  liveElapsed.className = "live-elapsed";
+  liveStatus.append(spinner, liveLabel, liveElapsed);
+  card.append(liveStatus);
+
+  const setLiveStatus = ({ active, label, elapsed }) => {
+    liveStatus.hidden = !active;
+    if (label !== undefined) liveLabel.textContent = label;
+    if (elapsed !== undefined) liveElapsed.textContent = elapsed;
+  };
+  const collapseSteps = () => {
+    details.open = false;
+  };
 
   const footer = document.createElement("div");
   footer.className = "turn-footer";
@@ -561,7 +642,7 @@ function renderTurnElement(turn) {
   card.append(footer);
 
   wrap.append(card);
-  return { wrap, prose, renderSteps, updateFooter };
+  return { wrap, prose, renderSteps, updateFooter, setLiveStatus, collapseSteps };
 }
 
 function renderTurns() {
@@ -678,6 +759,22 @@ async function sendPrompt(promptText, opts = {}) {
   els.turnList.append(ui.wrap);
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 
+  const turnStartedAt = Date.now();
+  const refreshLiveStatus = () => {
+    ui.setLiveStatus({
+      active: true,
+      label: describeLiveActivity(liveTurn),
+      elapsed: formatElapsed(Date.now() - turnStartedAt),
+    });
+  };
+  refreshLiveStatus();
+  const elapsedTimer = setInterval(refreshLiveStatus, 1000);
+  const stopLiveIndicators = () => {
+    clearInterval(elapsedTimer);
+    ui.setLiveStatus({ active: false });
+    ui.collapseSteps();
+  };
+
   try {
     const resp = await fetch(`/api/topics/${state.activeTopicId}/turns`, {
       method: "POST",
@@ -740,6 +837,7 @@ async function sendPrompt(promptText, opts = {}) {
 
         if (evName === "delta") {
           liveTurn.response_md += payload.text || "";
+          refreshLiveStatus();
           scheduleLiveMarkdown();
         } else if (evName === "step") {
           const st = payload.step;
@@ -752,6 +850,8 @@ async function sendPrompt(promptText, opts = {}) {
             liveTurn.steps.push(st);
           }
           ui.renderSteps(liveTurn.steps);
+          refreshLiveStatus();
+          els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
         } else if (evName === "error") {
           liveTurn.error = payload.error || "Agent error";
           const errP = document.createElement("p");
@@ -762,6 +862,7 @@ async function sendPrompt(promptText, opts = {}) {
           cancelRenderTimer();
           liveTurn.id = payload.turn_id;
           liveTurn.status = payload.status;
+          stopLiveIndicators();
           liveTurn.response_md = payload.response || liveTurn.response_md;
           liveTurn.steps = payload.steps || liveTurn.steps;
           liveTurn.error = payload.error || "";
@@ -807,6 +908,7 @@ async function sendPrompt(promptText, opts = {}) {
     ui.prose.append(errP);
   } finally {
     if (typeof cancelRenderTimer === "function") cancelRenderTimer();
+    stopLiveIndicators();
     state.streaming = false;
     els.sendBtn.disabled = false;
     els.stopBtn.hidden = true;
