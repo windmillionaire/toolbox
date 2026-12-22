@@ -1,6 +1,7 @@
 """Tiny Cloud Run gate that verifies Google Sign-In allowlist before waking the host VM."""
 from __future__ import annotations
 
+import html as html_lib
 import json
 import os
 
@@ -35,6 +36,7 @@ def healthz() -> dict[str, bool]:
 @app.get("/", response_class=HTMLResponse)
 def home() -> HTMLResponse:
     study_url_js = json.dumps(STUDY_URL)
+    study_url_attr = html_lib.escape(STUDY_URL or "/", quote=True)
     client_id_js = json.dumps(GOOGLE_OAUTH_CLIENT_ID)
     html = f"""<!doctype html>
 <html lang="en">
@@ -61,7 +63,7 @@ def home() -> HTMLResponse:
     <p>Sign in with your Google account to wake the server (~25 seconds).</p>
     <div id="slot"></div>
     <p id="status" role="status" aria-live="polite"></p>
-    <a id="open-link" class="open-link" href="{STUDY_URL}" hidden>Open Study Studio →</a>
+    <a id="open-link" class="open-link" href="{study_url_attr}" hidden>Open Study Studio →</a>
   </main>
   <script>
     const statusEl = document.getElementById("status");

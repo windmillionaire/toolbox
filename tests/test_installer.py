@@ -262,6 +262,9 @@ def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
             "ADMIN_EMAILS": "parent@example.com",
             "MEMBER_EMAILS": "kid1@example.com",
             "WAKE_ORIGIN": "https://wake.example.com",
+            "WAKE_GATE_SERVICE": "study-wake-gate",
+            "WAKE_GATE_PROJECT": "my-proj",
+            "WAKE_GATE_REGION": "us-central1",
             "GEMINI_API_KEY": "AIzaKeepSecretOutOfUsersOutput123456",
         },
         ensure_app_secret=True,
@@ -287,7 +290,11 @@ def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
     assert added["restarted"] is True
     assert len(restarted_calls) == 1
     assert added["wake_gate_update"] is not None
-    assert "^|^ALLOWED_EMAILS=parent@example.com,kid1@example.com,kid2@example.com" in added["wake_gate_update"]["command"]
+    assert (
+        "gcloud run services update study-wake-gate --project=my-proj --region=us-central1 "
+        '--update-env-vars="^|^ALLOWED_EMAILS=parent@example.com,kid1@example.com,kid2@example.com"'
+        == added["wake_gate_update"]["command"]
+    )
     assert "AIzaKeepSecretOutOfUsersOutput123456" not in json.dumps(added)
 
     # Guard against removing the last admin
@@ -302,3 +309,16 @@ def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
     saved = parse_env_file(tmp_path / ".env")
     assert saved["MEMBER_EMAILS"] == "kid2@example.com"
     assert saved["GEMINI_API_KEY"] == "AIzaKeepSecretOutOfUsersOutput123456"
+
+    # Doctor flags STUDY_DEV_BYPASS_EMAIL on HTTPS origins as an error
+    upsert_env_file(
+        tmp_path / ".env",
+        {
+            "STUDY_ORIGIN": "https://study.example.com",
+            "STUDY_DEV_BYPASS_EMAIL": "parent@example.com",
+        },
+        ensure_app_secret=True,
+    )
+    doc = run_doctor(tmp_path, check_runtime=False)
+    assert doc["ok"] is False
+    assert any(c["name"] == "dev_bypass" and c["status"] == "error" for c in doc["checks"])

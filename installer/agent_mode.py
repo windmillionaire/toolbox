@@ -257,6 +257,10 @@ def emit_agent_result(payload: Mapping[str, object], *, json_output: bool) -> No
         print("Next steps:")
         for idx, step in enumerate(payload["instructions"], start=1):  # type: ignore[arg-type]
             print(f"  {idx}. {step}")
+    elif payload.get("next_steps"):
+        print("Next steps:")
+        for idx, step in enumerate(payload["next_steps"], start=1):  # type: ignore[arg-type]
+            print(f"  {idx}. {step}")
 
 
 def _build_vault_ready_callback(*, json_output: bool) -> Callable[[str], None]:
@@ -800,7 +804,7 @@ def run_agent_install(
                     "Admin Antigravity auth mode is selected, but the dedicated admin agy profile is empty.",
                     action="authenticate_admin_agy",
                     instructions=(
-                        f"Create and sign into the dedicated profile: mkdir -p {admin_dir} && HOME={admin_dir.parent} agy auth login (or copy your dedicated profile into {admin_dir}).",
+                        f"Populate {admin_dir} with a signed-in Antigravity CLI ~/.gemini directory (e.g. run `agy auth login` under a temporary HOME and move its `.gemini/` contents into `{admin_dir}`).",
                         "Alternatively, switch admin_auth_mode to 'api_key' in answers.json to use GEMINI_API_KEY for everyone.",
                     ),
                     resume_command=resume_cmd,
@@ -1057,9 +1061,12 @@ def run_agent_users(
         wake_gate_update: dict[str, str] | None = None
         if changed and wake_origin:
             all_allowed = ",".join(dict.fromkeys([*admins, *members]))
+            wg_service = existing_env.get("WAKE_GATE_SERVICE", "").strip() or "<WAKE_GATE_SERVICE>"
+            wg_project = existing_env.get("WAKE_GATE_PROJECT", "").strip() or "<GCP_PROJECT>"
+            wg_region = existing_env.get("WAKE_GATE_REGION", "").strip() or "<GCP_REGION>"
             gcloud_cmd = (
-                "gcloud run services update <WAKE_GATE_SERVICE> --project=<GCP_PROJECT> "
-                f'--region=<GCP_REGION> --update-env-vars="^|^ALLOWED_EMAILS={all_allowed}"'
+                f"gcloud run services update {wg_service} --project={wg_project} "
+                f'--region={wg_region} --update-env-vars="^|^ALLOWED_EMAILS={all_allowed}"'
             )
             wake_gate_update = {
                 "wake_origin": wake_origin,

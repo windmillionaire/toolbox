@@ -157,6 +157,7 @@ def create_studio_app(
                 user = db.get_user(claims["uid"])
                 if user and cfg.role_for_email(user["email"]):
                     _touch_activity(cfg)
+                    sentry_sdk.set_user({"id": user["id"], "username": user["role"]})
                     return user
         if cfg.dev_bypass_email:
             role = cfg.role_for_email(cfg.dev_bypass_email)
@@ -187,6 +188,7 @@ def create_studio_app(
             "googleClientId": cfg.google_oauth_client_id,
             "studyOrigin": cfg.study_origin,
             "artifactOrigin": cfg.artifact_origin,
+            "adminAuthMode": cfg.admin_auth_mode,
             "memberDefaultModel": cfg.member_default_model,
             "memberDefaultEffort": cfg.member_default_effort,
             "adminDefaultModel": cfg.admin_default_model,
@@ -194,7 +196,7 @@ def create_studio_app(
             "sentryDsn": cfg.sentry_frontend_dsn,
             "sentryEnvironment": cfg.sentry_environment,
             "sentryRelease": cfg.sentry_release,
-        })
+        }).replace("</", "<\\/")
         html = html.replace("__STUDIO_BOOT_JSON__", boot)
         return HTMLResponse(html)
 
@@ -229,6 +231,13 @@ def create_studio_app(
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
 
+    def _default_model_for(user: dict[str, Any]) -> str:
+        if user["role"] != "admin":
+            return cfg.member_default_model
+        if cfg.admin_auth_mode == "api_key":
+            return cfg.admin_default_model or cfg.member_default_model
+        return cfg.admin_default_model
+
     @app.get("/api/me")
     def get_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
@@ -237,13 +246,7 @@ def create_studio_app(
             "user": user,
             "usage": usage,
             "monthly_limit": cfg.member_monthly_token_limit if user["role"] == "member" else 0,
-            "default_model": (
-                cfg.admin_default_model
-                if use_admin_models
-                else (cfg.admin_default_model or cfg.member_default_model)
-                if user["role"] == "admin"
-                else cfg.member_default_model
-            ),
+            "default_model": _default_model_for(user),
             "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
             "default_level": normalize_study_level(user.get("default_level")),
             "available_models": [
@@ -265,7 +268,7 @@ def create_studio_app(
         body: TopicCreateRequest,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
-        default_model = cfg.admin_default_model if user["role"] == "admin" else cfg.member_default_model
+        default_model = _default_model_for(user)
         default_effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         user_default_level = normalize_study_level(user.get("default_level"))
         level = normalize_study_level(body.level, default=user_default_level) if body.level else user_default_level
@@ -346,10 +349,14 @@ def create_studio_app(
         return {"topic": topic}
 
     @app.delete("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
-    def delete_topic(
+    async def delete_topic(
         topic_id: str,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, bool]:
+        if not db.get_topic(topic_id, user["id"]):
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            await agent_runner.cancel(topic_id)
         if not db.delete_topic(topic_id, user["id"]):
             raise HTTPException(status_code=404, detail="Topic not found.")
         topic_dir = (cfg.users_dir / user["id"] / "topics" / topic_id).resolve()
@@ -432,7 +439,7 @@ def create_studio_app(
             if used >= cfg.member_monthly_token_limit:
                 raise HTTPException(
                     status_code=429,
-                    detail="Monthly token limit reached for this account. Ask Caleb to raise the limit.",
+                    detail="Monthly token limit reached for this account. Ask your Study Studio admin to raise the limit.",
                 )
 
     def _stream_topic_turn(
@@ -595,6 +602,8 @@ def create_studio_app(
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
 
         _check_member_budget(user)
 

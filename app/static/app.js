@@ -1520,9 +1520,11 @@ async function openUsageDialog() {
     const table = document.createElement("table");
     table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th><th>Est. Cost</th></tr></thead>";
     const tbody = document.createElement("tbody");
+    const adminUsesAntigravity = (boot.adminAuthMode || "antigravity") !== "api_key";
     for (const u of data.users) {
       const tr = document.createElement("tr");
-      const costStr = `$${Number(u.estimated_cost_usd || 0).toFixed(2)}${u.role === "admin" ? "*" : ""}`;
+      const markAdmin = adminUsesAntigravity && u.role === "admin";
+      const costStr = `$${Number(u.estimated_cost_usd || 0).toFixed(2)}${markAdmin ? "*" : ""}`;
       const vals = [
         u.email,
         u.role,
@@ -1542,7 +1544,9 @@ async function openUsageDialog() {
     table.append(tbody);
     const note = document.createElement("p");
     note.className = "usage-footnote";
-    note.textContent = "* Estimated at paid Gemini API rates (admin turns use your Antigravity subscription).";
+    note.textContent = adminUsesAntigravity
+      ? "* Estimated at paid Gemini API rates (admin turns use your Antigravity subscription)."
+      : "Estimated at paid Gemini API rates (all roles use GEMINI_API_KEY).";
     els.usageTableWrap.replaceChildren(table, note);
   } catch (err) {
     const errP = document.createElement("p");

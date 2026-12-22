@@ -79,6 +79,7 @@ def make_settings(
     admin_auth_mode: str = "antigravity",
     app_secret_key: str = "test-secret-key-not-for-prod",
     study_origin: str = "https://study.example.com",
+    dev_bypass_email: str = "",
 ) -> Settings:
     data_dir = tmp_path / "data"
     (data_dir / "users").mkdir(parents=True, exist_ok=True)
@@ -103,7 +104,7 @@ def make_settings(
         agent_image="study-agent:latest",
         sandbox_network="study_sandbox_net",
         activity_touch_path=tmp_path / "last-active",
-        dev_bypass_email="",
+        dev_bypass_email=dev_bypass_email,
     )
 
 
@@ -789,3 +790,49 @@ def test_runtime_secret_guard_and_admin_api_key_mode(tmp_path: Path) -> None:
     me = client.get("/api/me", cookies=auth_cookie(api_key_settings, admin)).json()
     assert [m["id"] for m in me["available_models"]] == [mid for mid, _ in MEMBER_MODELS]
     assert me["default_model"] == "neon"
+
+    # HTTPS + dev bypass email must be rejected by validate_runtime()
+    bypass_https = make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    with pytest.raises(RuntimeError, match="STUDY_DEV_BYPASS_EMAIL"):
+        bypass_https.validate_runtime()
+
+    # create_topic inherits the same fallback default model in api_key mode
+    hdrs = {"X-Requested-With": "StudyStudio"}
+    created = client.post(
+        "/api/topics",
+        json={"title": "Chemistry"},
+        cookies=auth_cookie(api_key_settings, admin),
+        headers=hdrs,
+    ).json()["topic"]
+    assert created["model"] == "neon"
+
+    # Concurrent turn guard on /turns and cancel-on-delete
+    class _BusyRunner(FakeAgentRunner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.canceled_topics: list[str] = []
+
+        def is_running(self, topic_id: str) -> bool:
+            return True
+
+        async def cancel(self, topic_id: str) -> bool:
+            self.canceled_topics.append(topic_id)
+            return True
+
+    busy_runner = _BusyRunner()
+    busy_client = TestClient(create_studio_app(api_key_settings, runner=busy_runner))
+    conflict = busy_client.post(
+        f"/api/topics/{created['id']}/turns",
+        json={"prompt": "Concurrent message"},
+        cookies=auth_cookie(api_key_settings, admin),
+        headers=hdrs,
+    )
+    assert conflict.status_code == 409
+
+    deleted = busy_client.delete(
+        f"/api/topics/{created['id']}",
+        cookies=auth_cookie(api_key_settings, admin),
+        headers=hdrs,
+    )
+    assert deleted.status_code == 200
+    assert busy_runner.canceled_topics == [created["id"]]

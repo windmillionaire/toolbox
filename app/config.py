@@ -90,6 +90,11 @@ class Settings:
                 "Refusing to start on HTTPS with a missing or default APP_SECRET_KEY. "
                 "Generate one with: python3 -c \"import secrets; print(secrets.token_hex(32))\""
             )
+        if self.secure_cookies and self.dev_bypass_email:
+            raise RuntimeError(
+                "Refusing to start on HTTPS with STUDY_DEV_BYPASS_EMAIL enabled. "
+                "Remove STUDY_DEV_BYPASS_EMAIL from .env before serving over HTTPS."
+            )
 
 
 def load_settings(root_dir: Path | None = None) -> Settings:

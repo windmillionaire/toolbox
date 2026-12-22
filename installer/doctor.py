@@ -111,6 +111,14 @@ def run_doctor(root_dir: Path, *, check_runtime: bool = True) -> dict[str, Any]:
         )
 
     has_oauth = is_configured_value(env_map.get("GOOGLE_OAUTH_CLIENT_ID"))
+    if dev_bypass and study_origin.startswith("https://"):
+        checks.append(
+            _check(
+                "dev_bypass",
+                "error",
+                "STUDY_DEV_BYPASS_EMAIL is set on an HTTPS origin; remove it from .env immediately",
+            )
+        )
     if has_oauth:
         checks.append(_check("google_oauth", "ok", "GOOGLE_OAUTH_CLIENT_ID is configured"))
     elif dev_bypass and not study_origin.startswith("https://"):
