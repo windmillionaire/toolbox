@@ -118,9 +118,9 @@ safety rules strictly and keep the conversation friendly and paced:
    prints its URL to `stderr` even under `--json`. Tell the user what they will
    see on the page (Google AI Studio API Key + Google Auth Platform OAuth Web
    Client ID with copy-pasteable Authorized JavaScript origin), remind them to
-   pick **External** audience and click **Publish app** (no review required for
-   basic sign-in scopes), share the localhost URL if they are running over SSH
-   port-forwarding, and wait for the command to finish.
+   pick **External** audience (no app verification or publishing step is needed
+   for basic Google Sign-In ID tokens), share the localhost URL if they are
+   running over SSH port-forwarding, and wait for the command to finish.
 7. **Verify and share next steps:** Confirm `./setup.sh --agent doctor --json`
    reports `"ok": true` (and never read `.env`), then give the user their
    Study Studio URL (and Cloudflare Tunnel instructions using

@@ -188,7 +188,7 @@ def build_install_vault_sections(
                 ),
                 copy_items=(VaultCopyItem("Authorized JavaScript origin", study_origin),),
                 steps=(
-                    "Under Audience, choose External (and click Publish app so invited family/students can sign in).",
+                    "Under Audience, choose External.",
                     "Under Clients, click Create Client → Web application.",
                     f"Add {study_origin} under Authorized JavaScript origins (no redirect URI is required).",
                     "Paste the Client ID below, or upload the downloaded OAuth client JSON file.",

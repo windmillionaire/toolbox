@@ -1077,11 +1077,6 @@ def run_agent_users(
                 f"Also update ALLOWED_EMAILS on your Cloud Run wake gate ({wake_origin}) so the new user can wake the VM when asleep: {gcloud_cmd}"
             )
 
-        if action == "add" and changed:
-            next_steps.append(
-                "Confirm your Google Auth Platform OAuth app is Published (Audience → External → Publish app) so new Google accounts can sign in."
-            )
-
         verb = "Added" if action == "add" else "Removed"
         summary_msg = (
             f"{verb} {', '.join(changed)} ({role})."
