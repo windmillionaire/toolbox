@@ -358,3 +358,289 @@ def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
 
     assert round(estimate_turn_cost_usd("gemini-4-hydrogen-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075
     assert round(estimate_turn_cost_usd("gemini-4-carbon-high", 1_000_000, 1_000_000, 1_000_000), 2) == 24.20
+
+
+class PracticeTestAgentRunner(FakeAgentRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.running = False
+        self.fail_next_write = False
+
+    def is_running(self, topic_id: str) -> bool:
+        return self.running
+
+    async def run_turn(
+        self,
+        *,
+        turn_id: str,
+        user_id: str,
+        user_role: str,
+        topic_id: str,
+        topic_dir: Path,
+        prompt: str,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+    ) -> AsyncIterator[dict[str, Any]]:
+        self.calls.append({
+            "user_id": user_id,
+            "user_role": user_role,
+            "topic_id": topic_id,
+            "prompt": prompt,
+            "conversation_id": conversation_id,
+            "model": model,
+            "effort": effort,
+        })
+        conv_id = conversation_id or "conv-pt-1"
+        yield {"type": "init", "conversation_id": conv_id, "model": model or "default"}
+
+        if self.fail_next_write:
+            self.fail_next_write = False
+            yield {
+                "type": "result",
+                "conversation_id": conv_id,
+                "status": "ERROR",
+                "response": "",
+                "error": "Simulated agent interruption",
+                "usage": {},
+                "duration_seconds": 0.5,
+            }
+            return
+
+        if "test.json`" in prompt and "Generate Practice Test #" in prompt:
+            import re
+
+            m = re.search(r"Write ONLY the JSON file `artifacts/(practice-test-\d+)/test\.json`", prompt)
+            assert m is not None
+            slug = m.group(1)
+            test_dir = topic_dir / "artifacts" / slug
+            test_dir.mkdir(parents=True, exist_ok=True)
+            (test_dir / "test.json").write_text(
+                json.dumps({
+                    "title": f"Practice Test ({slug})",
+                    "instructions": "Show all steps.",
+                    "estimated_minutes": 15,
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "type": "multiple_choice",
+                            "points": 10,
+                            "topic_tag": "u-sub",
+                            "prompt": "Evaluate $\\int 2x\\cos(x^2)\\,dx$.",
+                            "choices": [
+                                {"id": "A", "text": "$\\sin(x^2)+C$"},
+                                {"id": "B", "text": "$-\\sin(x^2)+C$"},
+                            ],
+                            "answer_key": "A",
+                            "rubric": "SECRET_RUBRIC_Q1",
+                        },
+                        {
+                            "id": "q2",
+                            "type": "free_response",
+                            "points": 20,
+                            "topic_tag": "partial fractions",
+                            "prompt": "Integrate $\\frac{1}{x^2-1}$.",
+                            "answer_key": "SECRET_KEY_Q2",
+                            "rubric": "SECRET_RUBRIC_Q2",
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            reply = f"Created {slug}."
+        elif "results.json`" in prompt and "Grade the student's submission" in prompt:
+            import re
+
+            m = re.search(r"artifacts/(practice-test-\d+)/results\.json", prompt)
+            assert m is not None
+            slug = m.group(1)
+            test_dir = topic_dir / "artifacts" / slug
+            (test_dir / "results.json").write_text(
+                json.dumps({
+                    "summary": "Great u-sub, small sign mistake on partial fractions.",
+                    "strengths": ["u-sub"],
+                    "focus_areas": ["partial fractions"],
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "earned_points": 10,
+                            "max_points": 10,
+                            "status": "correct",
+                            "feedback": "Spot on.",
+                            "solution": "Let $u=x^2$.",
+                        },
+                        {
+                            "id": "q2",
+                            "earned_points": 14,
+                            "max_points": 20,
+                            "status": "partial",
+                            "feedback": "Good setup in your photo, flipped sign on $B$.",
+                            "solution": "$\\frac{1}{2}\\ln|\\frac{x-1}{x+1}|+C$.",
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            reply = "Graded: 24/30 (80%)."
+        else:
+            reply = "Regular reply."
+
+        yield {"type": "delta", "text": reply}
+        yield {
+            "type": "result",
+            "conversation_id": conv_id,
+            "status": "SUCCESS",
+            "response": reply,
+            "error": "",
+            "usage": {"input_tokens": 500, "output_tokens": 150, "thinking_tokens": 0, "cache_read_tokens": 0},
+            "duration_seconds": 1.2,
+        }
+
+
+def test_practice_test_generate_submit_with_photo_grade_and_retry(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    runner = PracticeTestAgentRunner()
+    studio_client = TestClient(create_studio_app(settings, runner=runner))
+    artifact_client = TestClient(create_artifact_app(settings))
+
+    from app.db import Database
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic_id = studio_client.post(
+        "/api/topics",
+        json={"title": "Calculus II", "description": "Integration techniques"},
+        cookies=cookies,
+        headers=hdrs,
+    ).json()["topic"]["id"]
+
+    # 1. Generate Practice Test #1
+    gen1 = studio_client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 5, "difficulty": "exam", "question_mix": "mixed"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert gen1.status_code == 200
+    assert "event: done" in gen1.text
+    assert '"open_artifact_path": "artifacts/practice-test-1/index.html"' in gen1.text
+
+    detail1 = studio_client.get(f"/api/topics/{topic_id}", cookies=cookies).json()
+    assert detail1["topic"]["agy_conversation_id"] == "conv-pt-1"
+    assert len(detail1["artifacts"]) == 1
+    pt1 = detail1["artifacts"][0]
+    assert pt1["kind"] == "practice-test"
+    assert pt1["test_meta"]["status"] == "ready"
+    assert pt1["test_meta"]["question_count"] == 2
+    assert pt1["test_meta"]["total_points"] == 30
+
+    # Verify rendered HTML hides answer keys & rubrics before grading
+    token = detail1["artifact_token"]
+    html1 = artifact_client.get(f"/p/{token}/{pt1['path']}")
+    assert html1.status_code == 200
+    assert "SECRET_RUBRIC_Q1" not in html1.text
+    assert "SECRET_KEY_Q2" not in html1.text
+
+    # 2. Upload a handwritten-work photo and submit Practice Test #1
+    up = studio_client.post(
+        f"/api/topics/{topic_id}/uploads",
+        files=[("files", ("q2-work.jpg", make_jpeg(800, 600), "image/jpeg"))],
+        cookies=cookies,
+        headers=hdrs,
+    )
+    photo_name = up.json()["uploads"][0]["filename"]
+
+    # Simulate a failed grading run first to verify retry resilience
+    runner.fail_next_write = True
+    sub_fail = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/submit",
+        json={
+            "answers": {
+                "q1": {"choice": "A", "text": "", "photos": []},
+                "q2": {"choice": "", "text": "See photo", "photos": [photo_name, "nonexistent.jpg"]},
+            }
+        },
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert sub_fail.status_code == 200
+    detail_failed = studio_client.get(f"/api/topics/{topic_id}", cookies=cookies).json()
+    assert detail_failed["artifacts"][0]["test_meta"]["status"] == "grading_failed"
+
+    # Retry grading using saved submission (re-attaches valid photo, drops nonexistent.jpg)
+    sub_ok = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/submit",
+        json={"retry": True},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert sub_ok.status_code == 200
+    assert f"uploads/{photo_name}" in runner.calls[-1]["prompt"]
+    assert "nonexistent.jpg" not in runner.calls[-1]["prompt"]
+    assert runner.calls[-1]["conversation_id"] == "conv-pt-1"
+
+    detail_graded = studio_client.get(f"/api/topics/{topic_id}", cookies=cookies).json()
+    pt1_graded = detail_graded["artifacts"][0]
+    assert pt1_graded["test_meta"]["status"] == "graded"
+    assert pt1_graded["test_meta"]["percent"] == 80
+    assert pt1_graded["test_meta"]["earned_points"] == 24
+    assert pt1_graded["test_meta"]["total_points"] == 30
+
+    # Graded HTML now includes results & worked solutions
+    html_graded = artifact_client.get(f"/p/{detail_graded['artifact_token']}/{pt1_graded['path']}")
+    assert html_graded.status_code == 200
+    assert "Good setup in your photo" in html_graded.text
+    assert "SECRET_RUBRIC_Q1" in html_graded.text
+
+    # 3. Generate Practice Test #2 — should reference prior test #1 and custom focus
+    gen2 = studio_client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 4, "difficulty": "challenge", "focus": "partial fractions"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert gen2.status_code == 200
+    assert '"open_artifact_path": "artifacts/practice-test-2/index.html"' in gen2.text
+    assert "artifacts/practice-test-1/test.json" in runner.calls[-1]["prompt"]
+    assert "partial fractions" in runner.calls[-1]["prompt"]
+
+    # 4. Failed generation cleans up empty test directory
+    runner.fail_next_write = True
+    gen3_fail = studio_client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 5},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert gen3_fail.status_code == 200
+    assert not (settings.users_dir / son["id"] / "topics" / topic_id / "artifacts" / "practice-test-3").exists()
+
+    # 5. Validation & concurrency guards
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/not-a-test/submit",
+        json={"answers": {}},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 400
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-99/submit",
+        json={"answers": {}},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 404
+
+    runner.running = True
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 5},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 409
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/submit",
+        json={"answers": {}},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 409

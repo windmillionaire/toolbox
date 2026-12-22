@@ -66,18 +66,33 @@
           <ul id="topic-list" class="topic-list"></ul>
         </section>
 
-        <section id="sidebar-artifacts-section" class="sidebar-section" hidden>
-          <h2 class="section-label">Artifacts</h2>
-          <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
-        </section>
-
-        <section id="sidebar-files-section" class="sidebar-section" hidden>
-          <div class="section-row">
-            <h2 class="section-label">Topic Files</h2>
-            <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
+        <div id="sidebar-active-topic-group" class="sidebar-topic-group" hidden>
+          <div class="sidebar-topic-group-header">
+            <span class="sidebar-topic-group-kicker">Current Topic</span>
+            <strong id="sidebar-active-topic-name" class="sidebar-topic-group-name"></strong>
           </div>
-          <ul id="upload-list" class="upload-list"></ul>
-        </section>
+
+          <section id="sidebar-tests-section" class="sidebar-section">
+            <div class="section-row">
+              <h2 class="section-label">Practice Tests</h2>
+              <button id="new-test-btn" type="button" class="text-btn">+ New Test</button>
+            </div>
+            <ul id="sidebar-test-list" class="artifact-sidebar-list"></ul>
+          </section>
+
+          <section id="sidebar-artifacts-section" class="sidebar-section">
+            <h2 class="section-label">Artifacts</h2>
+            <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
+          </section>
+
+          <section id="sidebar-files-section" class="sidebar-section">
+            <div class="section-row">
+              <h2 class="section-label">Files</h2>
+              <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
+            </div>
+            <ul id="upload-list" class="upload-list"></ul>
+          </section>
+        </div>
 
         <div class="sidebar-footer mobile-only">
           <span id="mobile-user-badge" class="sidebar-user-badge"></span>
@@ -93,13 +108,13 @@
       <main class="chat-pane">
         <div id="topic-bar" class="topic-bar" hidden>
           <div class="topic-controls">
-            <label class="inline-control">
+            <label class="inline-control" for="model-select">
               <span class="control-label">Model</span>
-              <select id="model-select" aria-label="Model">
+              <select id="model-select">
                 <option value="">Default</option>
               </select>
             </label>
-            <label class="inline-control">
+            <label class="inline-control" for="effort-select">
               <span>Effort</span>
               <select id="effort-select">
                 <option value="high">High</option>
@@ -151,11 +166,11 @@
           </div>
           <div class="composer-toolbar">
             <div class="composer-left">
-              <button id="camera-btn" type="button" class="ghost-btn small" title="Take or pick a photo">📷 Photo</button>
-              <button id="attach-btn" type="button" class="ghost-btn small" title="Upload PDF, notes, CSV, or images">📎 File / PDF</button>
+              <button id="camera-btn" type="button" class="ghost-btn small" title="Take or pick a photo"><span aria-hidden="true">📷</span> Photo</button>
+              <button id="attach-btn" type="button" class="ghost-btn small" title="Upload PDF, notes, CSV, or images"><span aria-hidden="true">📎</span> File / PDF</button>
               <input id="camera-input" type="file" accept="image/*" capture="environment" multiple hidden>
               <input id="file-input" type="file" accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.py,.js,.ts,.tex,.docx,.xlsx" multiple hidden>
-              <span id="upload-status" class="muted-note"></span>
+              <span id="upload-status" class="muted-note" role="status" aria-live="polite"></span>
             </div>
             <div class="composer-right">
               <button id="stop-btn" type="button" class="danger-btn small" hidden>Stop</button>
@@ -193,17 +208,58 @@
   <dialog id="topic-dialog" closedby="any" aria-labelledby="topic-dialog-title">
     <h1 id="topic-dialog-title">New Topic</h1>
     <form id="topic-form" method="dialog">
-      <label class="field">
+      <label class="field" for="topic-title-input">
         <span>Topic or class name</span>
-        <input id="topic-title-input" type="text" required maxlength="120" placeholder="e.g. Organic Chem Exam 2" autofocus>
+        <input id="topic-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Organic Chem Exam 2" autofocus>
       </label>
-      <label class="field">
+      <label class="field" for="topic-desc-input">
         <span>Notes / focus (optional)</span>
-        <input id="topic-desc-input" type="text" maxlength="240" placeholder="e.g. Chapters 4-6 reaction mechanisms">
+        <input id="topic-desc-input" name="description" type="text" maxlength="240" placeholder="e.g. Chapters 4-6 reaction mechanisms">
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
         <button type="submit" value="save" class="primary-btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native New Practice Test Dialog -->
+  <dialog id="practice-test-dialog" closedby="any" aria-labelledby="practice-test-dialog-title">
+    <h1 id="practice-test-dialog-title">Generate Practice Test</h1>
+    <p id="practice-test-dialog-topic" class="dialog-subtitle"></p>
+    <form id="practice-test-form" method="dialog">
+      <label class="field" for="test-count-select">
+        <span>Number of questions</span>
+        <select id="test-count-select" name="question_count" autofocus>
+          <option value="5" selected>5 questions (Quick check)</option>
+          <option value="8">8 questions (Standard)</option>
+          <option value="12">12 questions (Full exam)</option>
+        </select>
+      </label>
+      <label class="field" for="test-difficulty-select">
+        <span>Difficulty</span>
+        <select id="test-difficulty-select" name="difficulty">
+          <option value="match" selected>Match conversation level</option>
+          <option value="foundational">Foundational</option>
+          <option value="exam">Exam-level</option>
+          <option value="challenge">Challenge</option>
+        </select>
+      </label>
+      <label class="field" for="test-mix-select">
+        <span>Question mix</span>
+        <select id="test-mix-select" name="question_mix">
+          <option value="mixed" selected>Mixed (MC, short answer, free response)</option>
+          <option value="free_response">Free response &amp; derivations (great for photos)</option>
+          <option value="objective">Multiple choice &amp; short answer</option>
+        </select>
+      </label>
+      <label class="field" for="test-focus-input">
+        <span>Focus / notes (optional)</span>
+        <input id="test-focus-input" name="focus" type="text" maxlength="300" placeholder="e.g. Concepts I missed last time, Chapter 4">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="generate" class="primary-btn">Generate Test</button>
       </div>
     </form>
   </dialog>

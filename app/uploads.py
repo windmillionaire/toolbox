@@ -119,14 +119,17 @@ def discover_artifacts(topic_dir: Path) -> list[dict[str, Any]]:
                         meta = loaded
                 except (OSError, json.JSONDecodeError):
                     meta = {}
-            items.append({
+            item: dict[str, Any] = {
                 "slug": child.name,
                 "path": f"artifacts/{child.name}/index.html",
                 "title": str(meta.get("title") or child.name.replace("-", " ").title()),
                 "summary": str(meta.get("summary") or ""),
                 "kind": str(meta.get("kind") or "artifact"),
                 "updated_at": index_file.stat().st_mtime,
-            })
+            }
+            if isinstance(meta.get("test_meta"), dict):
+                item["test_meta"] = meta["test_meta"]
+            items.append(item)
         elif child.is_file() and child.suffix.lower() == ".html":
             items.append({
                 "slug": child.stem,

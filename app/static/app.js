@@ -60,6 +60,11 @@ const els = {
   mobileNewTopicBtn: $("mobile-new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicList: $("topic-list"),
+  sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
+  sidebarActiveTopicName: $("sidebar-active-topic-name"),
+  sidebarTestsSection: $("sidebar-tests-section"),
+  sidebarTestList: $("sidebar-test-list"),
+  newTestBtn: $("new-test-btn"),
   sidebarArtifactsSection: $("sidebar-artifacts-section"),
   sidebarArtifactList: $("sidebar-artifact-list"),
   sidebarFilesSection: $("sidebar-files-section"),
@@ -96,6 +101,12 @@ const els = {
   topicDialogTitle: $("topic-dialog-title"),
   topicTitleInput: $("topic-title-input"),
   topicDescInput: $("topic-desc-input"),
+  practiceTestDialog: $("practice-test-dialog"),
+  practiceTestDialogTopic: $("practice-test-dialog-topic"),
+  testCountSelect: $("test-count-select"),
+  testDifficultySelect: $("test-difficulty-select"),
+  testMixSelect: $("test-mix-select"),
+  testFocusInput: $("test-focus-input"),
   usageDialog: $("usage-dialog"),
   usageTableWrap: $("usage-table-wrap"),
 };
@@ -129,9 +140,10 @@ async function api(path, options = {}) {
   return resp.json();
 }
 
-function previewUrl(relPath) {
+function previewUrl(relPath, cacheBust = "") {
   if (!state.artifactToken || !relPath) return "";
-  return `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;
+  const base = `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;
+  return cacheBust ? `${base}?v=${encodeURIComponent(String(cacheBust))}` : base;
 }
 
 function setMobileView(panel) {
@@ -160,9 +172,13 @@ function updateComposerPlaceholder() {
 }
 
 function setDrawerOpen(open) {
+  const wasOpen = els.sidebar.classList.contains("open");
   els.sidebar.classList.toggle("open", open);
   els.drawerScrim.hidden = !open;
   els.drawerToggle.setAttribute("aria-expanded", String(open));
+  if (!open && wasOpen) {
+    els.drawerToggle.focus();
+  }
 }
 
 function showAuthView(errorMsg = "") {
@@ -250,13 +266,14 @@ async function deleteTopicById(topicId, title) {
       els.topicBar.hidden = true;
       els.chatScroll.hidden = true;
       els.composer.hidden = true;
-      els.sidebarArtifactsSection.hidden = true;
-      els.sidebarFilesSection.hidden = true;
+      els.sidebarActiveTopicGroup.hidden = true;
+      els.sidebarActiveTopicName.textContent = "";
       state.artifacts = [];
       state.uploads = [];
       state.activePreviewPath = "";
       state.artifactContext = "";
       els.activeTopicTitle.textContent = "";
+      document.title = "Study Studio";
       els.appShell.classList.remove("has-active-topic");
       updateComposerPlaceholder();
       renderArtifacts();
@@ -302,18 +319,7 @@ function renderTopicList() {
       selectTopic(t.id);
     });
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "topic-del";
-    delBtn.textContent = "✕";
-    delBtn.title = `Delete "${t.title}"`;
-    delBtn.setAttribute("aria-label", `Delete ${t.title}`);
-    delBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await deleteTopicById(t.id, t.title);
-    });
-
-    li.append(btn, delBtn);
+    li.append(btn);
     els.topicList.append(li);
   }
 
@@ -334,7 +340,7 @@ function renderTopicList() {
 }
 
 function renderUploads() {
-  els.sidebarFilesSection.hidden = !state.activeTopicId;
+  els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
   els.uploadList.replaceChildren();
   els.mobileFilesCount.textContent = String(state.uploads.length);
   els.mobileFilesCount.hidden = state.uploads.length === 0;
@@ -406,12 +412,66 @@ function renderPendingAttachments() {
 
 function renderArtifacts() {
   els.artifactTabs.replaceChildren();
-  els.sidebarArtifactsSection.hidden = !state.activeTopicId;
+  els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
+  els.sidebarTestList.replaceChildren();
   els.sidebarArtifactList.replaceChildren();
   els.mobileArtifactCount.textContent = String(state.artifacts.length);
   els.mobileArtifactCount.hidden = state.artifacts.length === 0;
 
-  if (state.artifacts.length === 0) {
+  const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
+  const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
+
+  if (practiceTests.length === 0) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "sidebar-empty-hint";
+    emptyLi.textContent = "None yet";
+    els.sidebarTestList.append(emptyLi);
+  }
+
+  for (const art of practiceTests) {
+    const li = document.createElement("li");
+    const sideBtn = document.createElement("button");
+    sideBtn.type = "button";
+    sideBtn.className = "artifact-sidebar-item test-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
+    sideBtn.dataset.artifactPath = art.path;
+    sideBtn.title = art.summary || art.title;
+
+    const row = document.createElement("span");
+    row.className = "test-sidebar-row";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "test-sidebar-title";
+    titleSpan.textContent = art.title;
+    row.append(titleSpan);
+
+    const tm = art.test_meta || {};
+    const pill = document.createElement("span");
+    pill.className = "test-status-pill";
+    if (tm.status === "graded" && tm.percent !== null && tm.percent !== undefined) {
+      pill.textContent = `${tm.percent}%`;
+      pill.classList.add(tm.percent >= 80 ? "correct" : tm.percent >= 60 ? "partial" : "incorrect");
+    } else if (tm.status === "grading") {
+      pill.textContent = "Grading…";
+      pill.classList.add("ready");
+    } else if (tm.status === "grading_failed") {
+      pill.textContent = "Retry";
+      pill.classList.add("partial");
+    } else {
+      pill.textContent = "Ready";
+      pill.classList.add("ready");
+    }
+    row.append(pill);
+    sideBtn.append(row);
+
+    sideBtn.addEventListener("click", () => {
+      openPreview(art.path, art.title, art.updated_at);
+      setDrawerOpen(false);
+      setMobileView("artifact");
+    });
+    li.append(sideBtn);
+    els.sidebarTestList.append(li);
+  }
+
+  if (otherArtifacts.length === 0) {
     const emptyLi = document.createElement("li");
     emptyLi.className = "sidebar-empty-hint";
     emptyLi.textContent = "None yet";
@@ -425,9 +485,11 @@ function renderArtifacts() {
     btn.dataset.artifactPath = art.path;
     btn.textContent = art.title;
     btn.title = art.summary || art.title;
-    btn.addEventListener("click", () => openPreview(art.path, art.title));
+    btn.addEventListener("click", () => openPreview(art.path, art.title, art.updated_at));
     els.artifactTabs.append(btn);
+  }
 
+  for (const art of otherArtifacts) {
     const li = document.createElement("li");
     const sideBtn = document.createElement("button");
     sideBtn.type = "button";
@@ -442,7 +504,7 @@ function renderArtifacts() {
       sideBtn.append(kindSpan);
     }
     sideBtn.addEventListener("click", () => {
-      openPreview(art.path, art.title);
+      openPreview(art.path, art.title, art.updated_at);
       setDrawerOpen(false);
       setMobileView("artifact");
     });
@@ -451,7 +513,7 @@ function renderArtifacts() {
   }
 
   if (state.artifacts.length > 0 && !state.activePreviewPath) {
-    openPreview(state.artifacts[0].path, state.artifacts[0].title);
+    openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at);
   } else if (!state.activePreviewPath) {
     els.artifactFrame.hidden = true;
     els.artifactEmpty.hidden = false;
@@ -461,10 +523,10 @@ function renderArtifacts() {
   }
 }
 
-function openPreview(relPath, label = "") {
+function openPreview(relPath, label = "", cacheBust = "") {
   state.activePreviewPath = relPath;
   state.artifactContext = "";
-  const url = previewUrl(relPath);
+  const url = previewUrl(relPath, cacheBust);
   if (!url) return;
   els.artifactEmpty.hidden = true;
   els.artifactFrame.hidden = false;
@@ -475,6 +537,9 @@ function openPreview(relPath, label = "") {
     tab.classList.toggle("active", tab.dataset.artifactPath === relPath);
   }
   for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
   }
 }
@@ -552,10 +617,10 @@ function renderTurnElement(turn) {
     }
     userBubble.append(filesRow);
   }
-  if (turn.fromArtifact) {
+  if (turn.badgeLabel || turn.fromArtifact) {
     const badge = document.createElement("span");
     badge.className = "bridge-badge";
-    badge.textContent = "From study tool";
+    badge.textContent = turn.badgeLabel || "From study tool";
     userBubble.append(badge);
   }
   const promptText = document.createElement("div");
@@ -667,7 +732,7 @@ function renderTurnElement(turn) {
   card.append(footer);
 
   wrap.append(card);
-  return { wrap, prose, renderSteps, updateFooter, setLiveStatus, collapseSteps };
+  return { wrap, promptText, prose, renderSteps, updateFooter, setLiveStatus, collapseSteps };
 }
 
 function renderTurns() {
@@ -697,6 +762,10 @@ async function selectTopic(topicId) {
   els.chatScroll.hidden = false;
   els.composer.hidden = false;
   els.activeTopicTitle.textContent = data.topic.title;
+  document.title = `${data.topic.title} — Study Studio`;
+  els.sidebarActiveTopicName.textContent = data.topic.title;
+  els.sidebarActiveTopicName.title = data.topic.title;
+  els.sidebarActiveTopicGroup.hidden = false;
   els.appShell.classList.add("has-active-topic");
   updateComposerPlaceholder();
   const topicModel = data.topic.model || state.defaultModel || "";
@@ -754,28 +823,31 @@ function setArtifactExpanded(expanded) {
   els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
 }
 
-async function sendPrompt(promptText, opts = {}) {
-  if (!state.activeTopicId) return;
+async function streamTurnRequest({
+  url,
+  body,
+  initialPrompt,
+  attachments = [],
+  fromArtifact = false,
+  badgeLabel = "",
+  doneToast = "",
+}) {
+  if (!state.activeTopicId) return false;
   if (state.streaming) {
     showToast("Wait for the current response to finish first.");
-    return;
+    return false;
   }
-  const prompt = promptText.trim();
-  if (!prompt) return;
 
   state.streaming = true;
   els.sendBtn.disabled = true;
   els.stopBtn.hidden = false;
   els.starterCards.hidden = true;
 
-  const attachments = [...state.pendingAttachments];
-  state.pendingAttachments = [];
-  renderPendingAttachments();
-
   const liveTurn = {
     id: "live",
-    fromArtifact: Boolean(opts.fromArtifact),
-    user_prompt: prompt,
+    fromArtifact: Boolean(fromArtifact),
+    badgeLabel,
+    user_prompt: initialPrompt,
     attachments,
     response_md: "",
     steps: [],
@@ -817,21 +889,23 @@ async function sendPrompt(promptText, opts = {}) {
     ui.collapseSteps();
   };
 
+  let renderTimer = null;
+  const cancelRenderTimer = () => {
+    if (renderTimer !== null) {
+      clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+  };
+
   try {
-    const resp = await fetch(`/api/topics/${state.activeTopicId}/turns`, {
+    const resp = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Requested-With": "StudyStudio",
       },
       credentials: "same-origin",
-      body: JSON.stringify({
-        prompt,
-        attachments,
-        artifact_context: state.artifactContext || "",
-        model: els.modelSelect.value,
-        effort: els.effortSelect.value,
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!resp.ok) {
@@ -844,13 +918,6 @@ async function sendPrompt(promptText, opts = {}) {
     const decoder = new TextDecoder();
     let buffer = "";
     let currentEvent = "message";
-    let renderTimer = null;
-    const cancelRenderTimer = () => {
-      if (renderTimer !== null) {
-        clearTimeout(renderTimer);
-        renderTimer = null;
-      }
-    };
     const scheduleLiveMarkdown = () => {
       if (renderTimer !== null) return;
       renderTimer = setTimeout(() => {
@@ -877,7 +944,12 @@ async function sendPrompt(promptText, opts = {}) {
         if (!dataLine) continue;
         const payload = JSON.parse(dataLine);
 
-        if (evName === "delta") {
+        if (evName === "turn_started") {
+          if (payload.display_prompt) {
+            liveTurn.user_prompt = payload.display_prompt;
+            ui.promptText.textContent = payload.display_prompt;
+          }
+        } else if (evName === "delta") {
           liveTurn.response_md += payload.text || "";
           refreshLiveStatus();
           scheduleLiveMarkdown();
@@ -928,14 +1000,23 @@ async function sendPrompt(promptText, opts = {}) {
           const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
           state.artifacts = payload.artifacts || [];
           state.artifactToken = payload.artifact_token || state.artifactToken;
-          if (state.artifacts.length > 0) {
+
+          if (payload.open_artifact_path) {
+            const targetArt = state.artifacts.find((a) => a.path === payload.open_artifact_path);
+            openPreview(
+              payload.open_artifact_path,
+              targetArt?.title || "",
+              targetArt?.updated_at || Date.now(),
+            );
+            if (doneToast) showToast(doneToast);
+          } else if (state.artifacts.length > 0) {
             const newest = state.artifacts[0];
             const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
             if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
-              openPreview(newest.path, newest.title);
+              openPreview(newest.path, newest.title, newest.updated_at);
             } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
               state.artifactContext = "";
-              els.artifactFrame.src = previewUrl(state.activePreviewPath);
+              els.artifactFrame.src = previewUrl(state.activePreviewPath, activeItem.updated_at);
             }
           }
           renderArtifacts();
@@ -944,14 +1025,16 @@ async function sendPrompt(promptText, opts = {}) {
         }
       }
     }
+    return true;
   } catch (err) {
     ui.prose.replaceChildren();
     const errP = document.createElement("p");
     errP.className = "error-banner";
     errP.textContent = err.message;
     ui.prose.append(errP);
+    return false;
   } finally {
-    if (typeof cancelRenderTimer === "function") cancelRenderTimer();
+    cancelRenderTimer();
     els.chatScroll.removeEventListener("wheel", disableAutoScroll);
     els.chatScroll.removeEventListener("touchmove", disableAutoScroll);
     stopLiveIndicators();
@@ -962,6 +1045,138 @@ async function sendPrompt(promptText, opts = {}) {
     state.topics = topicsRes.topics;
     renderTopicList();
   }
+}
+
+async function sendPrompt(promptText, opts = {}) {
+  if (!state.activeTopicId) return;
+  const prompt = promptText.trim();
+  if (!prompt) return;
+  if (state.streaming) {
+    showToast("Wait for the current response to finish first.");
+    return;
+  }
+
+  const attachments = [...state.pendingAttachments];
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+
+  await streamTurnRequest({
+    url: `/api/topics/${state.activeTopicId}/turns`,
+    body: {
+      prompt,
+      attachments,
+      artifact_context: state.artifactContext || "",
+      model: els.modelSelect.value,
+      effort: els.effortSelect.value,
+    },
+    initialPrompt: prompt,
+    attachments,
+    fromArtifact: Boolean(opts.fromArtifact),
+  });
+}
+
+function openPracticeTestDialog(prefillFocus = "") {
+  if (!state.activeTopicId) return;
+  if (state.streaming) {
+    showToast("Wait for the current response to finish first.");
+    return;
+  }
+  const title = state.activeTopic?.title || "this topic";
+  els.practiceTestDialogTopic.textContent = `Uses the conversation and files in "${title}".`;
+  els.testFocusInput.value = prefillFocus || "";
+  els.practiceTestDialog.showModal();
+}
+
+async function generatePracticeTest({ questionCount, difficulty, questionMix, focus }) {
+  if (!state.activeTopicId) return;
+  setDrawerOpen(false);
+  setArtifactExpanded(false);
+  setMobileView("chat");
+  await streamTurnRequest({
+    url: `/api/topics/${state.activeTopicId}/tests/generate`,
+    body: {
+      question_count: questionCount,
+      difficulty,
+      question_mix: questionMix,
+      focus,
+      model: els.modelSelect.value,
+      effort: els.effortSelect.value,
+    },
+    initialPrompt: `Generate Practice Test (${questionCount} questions · ${difficulty})`,
+    badgeLabel: "Practice Test",
+    doneToast: "Practice test ready in Study Tool pane",
+  });
+}
+
+async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], retry = false }) {
+  if (!state.activeTopicId || !slug) return;
+  if (state.streaming) {
+    showToast("Wait for the current response to finish first.");
+    els.artifactFrame.contentWindow?.postMessage(
+      { type: "study-studio:submit-rejected", reason: "Wait for the current response to finish first." },
+      "*",
+    );
+    return;
+  }
+
+  const normalizedAnswers = {};
+  for (const [qid, val] of Object.entries(answers || {})) {
+    normalizedAnswers[qid] = {
+      choice: String(val?.choice || ""),
+      text: String(val?.text || ""),
+      photos: [],
+    };
+  }
+
+  const uploadedFilenames = [];
+  if (!retry && Array.isArray(photos) && photos.length > 0) {
+    showToast(`Uploading ${photos.length} photo(s)…`);
+    try {
+      for (const item of photos) {
+        const qid = String(item?.questionId || "");
+        const blob = new Blob([item.buffer], { type: item.type || "image/jpeg" });
+        const fd = new FormData();
+        fd.append("files", blob, item.name || `${qid || "work"}.jpg`);
+        const res = await api(`/api/topics/${state.activeTopicId}/uploads`, { method: "POST", body: fd });
+        for (const u of res.uploads || []) {
+          state.uploads.unshift(u);
+          uploadedFilenames.push(u.filename);
+          if (qid) {
+            if (!normalizedAnswers[qid]) {
+              normalizedAnswers[qid] = { choice: "", text: "", photos: [] };
+            }
+            normalizedAnswers[qid].photos.push(u.filename);
+          }
+        }
+      }
+      renderUploads();
+    } catch (err) {
+      const msg = err?.message || "Failed to upload photo.";
+      showToast(msg);
+      els.artifactFrame.contentWindow?.postMessage(
+        { type: "study-studio:submit-rejected", reason: msg },
+        "*",
+      );
+      return;
+    }
+  }
+
+  setArtifactExpanded(false);
+  setMobileView("chat");
+  showToast(retry ? "Retrying grading → Chat" : "Submitted test for grading → Chat");
+  await streamTurnRequest({
+    url: `/api/topics/${state.activeTopicId}/tests/${encodeURIComponent(slug)}/submit`,
+    body: {
+      answers: normalizedAnswers,
+      retry: Boolean(retry),
+      model: els.modelSelect.value,
+      effort: els.effortSelect.value,
+    },
+    initialPrompt: retry ? `Retry grading for ${slug}` : `Submitted ${slug} for grading`,
+    attachments: uploadedFilenames,
+    badgeLabel: "Practice Test",
+    doneToast: "Practice test graded — results updated",
+  });
 }
 
 function openTopicDialog(mode) {
@@ -987,6 +1202,9 @@ els.topicDialog.addEventListener("close", async () => {
     });
     state.activeTopic = res.topic;
     els.activeTopicTitle.textContent = res.topic.title;
+    document.title = `${res.topic.title} — Study Studio`;
+    els.sidebarActiveTopicName.textContent = res.topic.title;
+    els.sidebarActiveTopicName.title = res.topic.title;
     updateComposerPlaceholder();
     const list = await api("/api/topics");
     state.topics = list.topics;
@@ -1003,6 +1221,18 @@ els.topicDialog.addEventListener("close", async () => {
 });
 
 els.newTopicBtn.addEventListener("click", () => openTopicDialog("create"));
+els.newTestBtn.addEventListener("click", () => openPracticeTestDialog(""));
+els.practiceTestDialog.addEventListener("close", async () => {
+  const action = els.practiceTestDialog.returnValue;
+  els.practiceTestDialog.returnValue = "";
+  if (action !== "generate") return;
+  await generatePracticeTest({
+    questionCount: Number(els.testCountSelect.value) || 5,
+    difficulty: els.testDifficultySelect.value || "match",
+    questionMix: els.testMixSelect.value || "mixed",
+    focus: els.testFocusInput.value.trim(),
+  });
+});
 els.mobileNewTopicBtn.addEventListener("click", () => {
   setDrawerOpen(false);
   openTopicDialog("create");
@@ -1144,11 +1374,10 @@ els.artifactExpandBtn.addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (event) => {
-  if (
-    event.key === "Escape" &&
-    els.appShell.classList.contains("artifact-expanded") &&
-    !document.querySelector("dialog[open]")
-  ) {
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+  if (els.sidebar.classList.contains("open")) {
+    setDrawerOpen(false);
+  } else if (els.appShell.classList.contains("artifact-expanded")) {
     setArtifactExpanded(false);
   }
 });
@@ -1156,7 +1385,7 @@ window.addEventListener("keydown", (event) => {
 els.artifactReloadBtn.addEventListener("click", () => {
   if (state.activePreviewPath) {
     state.artifactContext = "";
-    els.artifactFrame.src = previewUrl(state.activePreviewPath);
+    els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now());
   }
 });
 
@@ -1165,7 +1394,8 @@ els.turnList.addEventListener("click", (event) => {
   if (!btn) return;
   const relPath = btn.dataset.workspacePath;
   if (!relPath) return;
-  openPreview(relPath, btn.textContent || relPath);
+  const art = state.artifacts.find((a) => a.path === relPath);
+  openPreview(relPath, btn.textContent || relPath, art?.updated_at || Date.now());
   setMobileView("artifact");
 });
 
@@ -1174,6 +1404,27 @@ window.addEventListener("message", (event) => {
   if (!event.data || typeof event.data !== "object") return;
   if (event.data.type === "study-studio:context") {
     state.artifactContext = String(event.data.summary || "").trim().slice(0, 600);
+    return;
+  }
+  if (event.data.type === "study-studio:new-test") {
+    setArtifactExpanded(false);
+    openPracticeTestDialog(String(event.data.focus || "").trim().slice(0, 300));
+    return;
+  }
+  if (event.data.type === "study-studio:submit-test") {
+    submitPracticeTestFromIframe({
+      slug: String(event.data.slug || ""),
+      answers: event.data.answers || {},
+      photos: Array.isArray(event.data.photos) ? event.data.photos : [],
+      retry: false,
+    });
+    return;
+  }
+  if (event.data.type === "study-studio:retry-grade") {
+    submitPracticeTestFromIframe({
+      slug: String(event.data.slug || ""),
+      retry: true,
+    });
     return;
   }
   if (event.data.type !== "study-studio:prompt") return;

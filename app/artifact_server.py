@@ -3,10 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app.auth import TokenSigner
 from app.config import Settings
+from app.practice_tests import (
+    is_valid_practice_test_slug,
+    render_existing_practice_test_html,
+)
 
 ALLOWED_TOP_DIRS = frozenset({"artifacts", "uploads"})
 
@@ -32,7 +36,7 @@ def create_artifact_app(settings: Settings) -> FastAPI:
         return {"ok": True}
 
     @app.get("/p/{token}/{rel_path:path}")
-    def serve_artifact_file(token: str, rel_path: str) -> FileResponse:
+    def serve_artifact_file(token: str, rel_path: str) -> Response:
         scope = signer.verify_artifact_scope(token)
         if not scope:
             raise HTTPException(status_code=403, detail="Invalid or expired preview link.")
@@ -58,7 +62,18 @@ def create_artifact_app(settings: Settings) -> FastAPI:
         if not candidate.is_file():
             raise HTTPException(status_code=404, detail="Artifact file not found.")
 
-        response = FileResponse(candidate)
+        response: Response
+        if (
+            rel.parts[0] == "artifacts"
+            and len(rel.parts) >= 2
+            and candidate.name == "index.html"
+            and is_valid_practice_test_slug(rel.parts[1])
+        ):
+            live_html = render_existing_practice_test_html(candidate.parent, rel.parts[1])
+            response = HTMLResponse(live_html) if live_html is not None else FileResponse(candidate)
+        else:
+            response = FileResponse(candidate)
+
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "private, no-store"

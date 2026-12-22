@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,17 @@ from app.auth import (
 )
 from app.config import Settings, load_settings
 from app.db import Database
+from app.practice_tests import (
+    build_generate_test_prompts,
+    build_grade_test_prompts,
+    finalize_generated_test,
+    finalize_graded_test,
+    is_valid_practice_test_slug,
+    list_prior_test_paths,
+    load_test_and_submission,
+    next_practice_test_slug,
+    save_submission_and_mark_grading,
+)
 from app.prompts import build_turn_prompt, ensure_topic_workspace
 from app.uploads import UploadError, discover_artifacts, save_upload
 
@@ -68,6 +79,28 @@ class TurnCreateRequest(BaseModel):
     prompt: str
     attachments: list[str] = []
     artifact_context: str = ""
+    model: str | None = None
+    effort: str | None = None
+
+
+class PracticeTestCreateRequest(BaseModel):
+    question_count: int = 5
+    difficulty: str = "match"
+    question_mix: str = "mixed"
+    focus: str = ""
+    model: str | None = None
+    effort: str | None = None
+
+
+class PracticeTestAnswerPayload(BaseModel):
+    choice: str = ""
+    text: str = ""
+    photos: list[str] = []
+
+
+class PracticeTestSubmitRequest(BaseModel):
+    answers: dict[str, PracticeTestAnswerPayload] = {}
+    retry: bool = False
     model: str | None = None
     effort: str | None = None
 
@@ -347,20 +380,7 @@ def create_studio_app(
         canceled = await agent_runner.cancel(topic_id)
         return {"canceled": canceled}
 
-    @app.post("/api/topics/{topic_id}/turns", dependencies=[Depends(require_csrf)])
-    async def create_turn_stream(
-        topic_id: str,
-        body: TurnCreateRequest,
-        user: dict[str, Any] = Depends(current_user),
-    ) -> StreamingResponse:
-        prompt_text = body.prompt.strip()
-        if not prompt_text:
-            raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
-
-        topic = db.get_topic(topic_id, user["id"])
-        if not topic:
-            raise HTTPException(status_code=404, detail="Topic not found.")
-
+    def _check_member_budget(user: dict[str, Any]) -> None:
         if user["role"] == "member" and cfg.member_monthly_token_limit > 0:
             usage = db.user_monthly_usage(user["id"])
             used = usage["input_tokens"] + usage["output_tokens"]
@@ -370,37 +390,32 @@ def create_studio_app(
                     detail="Monthly token limit reached for this account. Ask Caleb to raise the limit.",
                 )
 
-        known_files = {u["filename"] for u in db.list_uploads(topic_id)}
-        attachments = [name for name in body.attachments if name in known_files]
-
-        model = (body.model if body.model is not None else topic["model"]) or ""
-        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
-        topic_dir = ensure_topic_workspace(
-            cfg.users_dir,
-            user["id"],
-            topic_id,
-            topic_title=topic["title"],
-            topic_description=topic["description"],
-        )
-
+    def _stream_topic_turn(
+        *,
+        user: dict[str, Any],
+        topic: dict[str, Any],
+        topic_dir: Path,
+        display_prompt: str,
+        effective_prompt: str,
+        attachments: list[str],
+        model: str,
+        effort: str,
+        on_complete: Callable[[], str | None] | None = None,
+    ) -> StreamingResponse:
+        topic_id = topic["id"]
         turn = db.create_turn(
             topic_id=topic_id,
-            user_prompt=prompt_text,
+            user_prompt=display_prompt,
             attachments=attachments,
             model=model,
             effort=effort,
         )
-        is_first_turn = not bool(topic["agy_conversation_id"])
-        effective_prompt = build_turn_prompt(
-            prompt_text,
-            attachments,
-            body.artifact_context,
-            topic_title=topic["title"] if is_first_turn else "",
-            topic_description=topic["description"] if is_first_turn else "",
-        )
 
         async def event_stream() -> AsyncIterator[str]:
-            yield _sse("turn_started", {"turn_id": turn["id"], "attachments": attachments})
+            yield _sse(
+                "turn_started",
+                {"turn_id": turn["id"], "display_prompt": display_prompt, "attachments": attachments},
+            )
             deltas: list[str] = []
             steps: list[dict[str, Any]] = []
             conv_id = topic["agy_conversation_id"]
@@ -490,27 +505,234 @@ def create_studio_app(
                     duration_seconds=duration_s,
                 )
 
+            open_artifact_path: str | None = None
+            if on_complete is not None:
+                try:
+                    open_artifact_path = on_complete()
+                except Exception as exc:  # noqa: BLE001
+                    sentry_sdk.capture_exception(exc)
+
             artifacts = discover_artifacts(topic_dir)
             artifact_token = signer.sign_artifact_scope(user["id"], topic_id)
-            yield _sse(
-                "done",
-                {
-                    "turn_id": turn["id"],
-                    "status": final_status,
-                    "response": final_response or "".join(deltas),
-                    "error": final_error,
-                    "steps": steps,
-                    "usage": usage_obj,
-                    "duration_seconds": duration_s,
-                    "artifacts": artifacts,
-                    "artifact_token": artifact_token,
-                },
-            )
+            done_payload: dict[str, Any] = {
+                "turn_id": turn["id"],
+                "status": final_status,
+                "response": final_response or "".join(deltas),
+                "error": final_error,
+                "steps": steps,
+                "usage": usage_obj,
+                "duration_seconds": duration_s,
+                "artifacts": artifacts,
+                "artifact_token": artifact_token,
+            }
+            if open_artifact_path:
+                done_payload["open_artifact_path"] = open_artifact_path
+            yield _sse("done", done_payload)
 
         return StreamingResponse(
             event_stream(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/topics/{topic_id}/turns", dependencies=[Depends(require_csrf)])
+    async def create_turn_stream(
+        topic_id: str,
+        body: TurnCreateRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> StreamingResponse:
+        prompt_text = body.prompt.strip()
+        if not prompt_text:
+            raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+
+        _check_member_budget(user)
+
+        known_files = {u["filename"] for u in db.list_uploads(topic_id)}
+        attachments = [name for name in body.attachments if name in known_files]
+
+        model = (body.model if body.model is not None else topic["model"]) or ""
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
+
+        is_first_turn = not bool(topic["agy_conversation_id"])
+        effective_prompt = build_turn_prompt(
+            prompt_text,
+            attachments,
+            body.artifact_context,
+            topic_title=topic["title"] if is_first_turn else "",
+            topic_description=topic["description"] if is_first_turn else "",
+        )
+        return _stream_topic_turn(
+            user=user,
+            topic=topic,
+            topic_dir=topic_dir,
+            display_prompt=prompt_text,
+            effective_prompt=effective_prompt,
+            attachments=attachments,
+            model=model,
+            effort=effort,
+        )
+
+    @app.post("/api/topics/{topic_id}/tests/generate", dependencies=[Depends(require_csrf)])
+    async def generate_practice_test(
+        topic_id: str,
+        body: PracticeTestCreateRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> StreamingResponse:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
+
+        _check_member_budget(user)
+
+        question_count = max(3, min(15, int(body.question_count or 5)))
+        model = (body.model if body.model is not None else topic["model"]) or ""
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
+
+        slug, test_number = next_practice_test_slug(topic_dir)
+        test_dir = topic_dir / "artifacts" / slug
+        test_dir.mkdir(parents=True, exist_ok=True)
+
+        prior_slugs = list_prior_test_paths(topic_dir, exclude_slug=slug)
+        upload_filenames = [u["filename"] for u in db.list_uploads(topic_id)]
+        is_first_turn = not bool(topic["agy_conversation_id"])
+
+        display_prompt, effective_prompt = build_generate_test_prompts(
+            slug=slug,
+            test_number=test_number,
+            question_count=question_count,
+            difficulty=body.difficulty,
+            question_mix=body.question_mix,
+            focus=body.focus,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            is_first_turn=is_first_turn,
+            prior_slugs=prior_slugs,
+            upload_filenames=upload_filenames,
+        )
+
+        def _finalize() -> str | None:
+            meta = finalize_generated_test(topic_dir, slug, test_number)
+            if meta is not None:
+                return f"artifacts/{slug}/index.html"
+            if test_dir.is_dir() and not (test_dir / "index.html").is_file():
+                shutil.rmtree(test_dir, ignore_errors=True)
+            return None
+
+        return _stream_topic_turn(
+            user=user,
+            topic=topic,
+            topic_dir=topic_dir,
+            display_prompt=display_prompt,
+            effective_prompt=effective_prompt,
+            attachments=[],
+            model=model,
+            effort=effort,
+            on_complete=_finalize,
+        )
+
+    @app.post("/api/topics/{topic_id}/tests/{slug}/submit", dependencies=[Depends(require_csrf)])
+    async def submit_practice_test(
+        topic_id: str,
+        slug: str,
+        body: PracticeTestSubmitRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> StreamingResponse:
+        if not is_valid_practice_test_slug(slug):
+            raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
+
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        if agent_runner.is_running(topic_id):
+            raise HTTPException(status_code=409, detail="Another turn is already running in this topic.")
+
+        _check_member_budget(user)
+
+        model = (body.model if body.model is not None else topic["model"]) or ""
+        effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
+
+        known_files = {u["filename"] for u in db.list_uploads(topic_id)}
+        attached_photos: list[str] = []
+        seen_photos: set[str] = set()
+
+        try:
+            if body.retry:
+                test_data, submission = load_test_and_submission(topic_dir, slug)
+                for ans in (submission.get("answers") or {}).values():
+                    for fname in (ans or {}).get("photos") or []:
+                        if fname in known_files and fname not in seen_photos:
+                            seen_photos.add(fname)
+                            attached_photos.append(fname)
+            else:
+                cleaned_answers: dict[str, dict[str, Any]] = {}
+                for qid, payload in body.answers.items():
+                    valid_photos: list[str] = []
+                    for fname in payload.photos:
+                        if fname in known_files:
+                            valid_photos.append(fname)
+                            if fname not in seen_photos:
+                                seen_photos.add(fname)
+                                attached_photos.append(fname)
+                    cleaned_answers[str(qid)] = {
+                        "choice": payload.choice.strip(),
+                        "text": payload.text.strip(),
+                        "photos": valid_photos,
+                    }
+                test_data, submission = save_submission_and_mark_grading(topic_dir, slug, cleaned_answers)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid practice test data: {exc}") from exc
+
+        display_prompt, effective_prompt = build_grade_test_prompts(
+            slug=slug,
+            test_data=test_data,
+            submission=submission,
+            attached_photos=attached_photos,
+            is_retry=body.retry,
+        )
+
+        def _finalize() -> str | None:
+            meta = finalize_graded_test(topic_dir, slug)
+            return f"artifacts/{slug}/index.html" if meta is not None else None
+
+        return _stream_topic_turn(
+            user=user,
+            topic=topic,
+            topic_dir=topic_dir,
+            display_prompt=display_prompt,
+            effective_prompt=effective_prompt,
+            attachments=attached_photos,
+            model=model,
+            effort=effort,
+            on_complete=_finalize,
         )
 
     @app.get("/api/usage/summary")

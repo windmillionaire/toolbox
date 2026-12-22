@@ -226,11 +226,17 @@ export function renderMarkdown(container, source) {
       const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
       const headers = parseRow(line);
       i += 2;
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrapper";
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "Data table");
       const table = document.createElement("table");
       const thead = document.createElement("thead");
       const trH = document.createElement("tr");
       for (const hText of headers) {
         const th = document.createElement("th");
+        th.scope = "col";
         appendInline(th, hText);
         trH.append(th);
       }
@@ -248,7 +254,8 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       table.append(tbody);
-      container.append(table);
+      wrap.append(table);
+      container.append(wrap);
       continue;
     }
 
