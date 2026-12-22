@@ -14,6 +14,8 @@ data/
 *.db-shm
 
 *.egg-info/
+.setup/
+ops/generated/
 .wrangler/
 worker/node_modules/
 worker/.cloudflare/
