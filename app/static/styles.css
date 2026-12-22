@@ -304,7 +304,7 @@ button, .ghost-btn {
   color: var(--muted);
 }
 
-.topic-list, .upload-list {
+.topic-list, .upload-list, .artifact-sidebar-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -965,4 +965,38 @@ dialog h1 {
 
 .inline-workspace-link:hover {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.artifact-sidebar-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  font-size: 0.86rem;
+}
+
+.artifact-sidebar-item:hover {
+  background: var(--surface-2);
+}
+
+.artifact-sidebar-item.active {
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-weight: 600;
+}
+
+.artifact-sidebar-kind {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.sidebar-empty-hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 0.25rem 0.4rem;
 }

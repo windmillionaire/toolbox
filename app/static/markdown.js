@@ -38,11 +38,20 @@ function renderMathNode(tex, displayMode) {
   return el;
 }
 
-function appendInline(parent, text) {
-  const pattern = /(`([^`]+)`|\\\$|\[([^\]]+)\]\(([^)]+)\)|\$\$([^$]+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$(?!\s)((?:\\.|[^$\\`])+?)(?<!\s)\$(?!\d)|\*\*((?:(?!\*\*).)+?)\*\*|\*((?:(?!\*).)+?)\*)/g;
+function appendInline(parent, text, depth = 0) {
+  if (!text) return;
+  if (depth > 4) {
+    parent.append(document.createTextNode(text));
+    return;
+  }
+  const pattern = /(`([^`\n]+)`|\\\$|\[([^\]\n]+)\]\(([^)\n]+)\)|\$\$([^$\n]+?)\$\$|\\\[([^\n]+?)\\\]|\\\(([^\n]+?)\\\)|(?<!\\)\$(?!\s)((?:\\.|[^$\\`\n])+?)(?<!\s)\$(?!\d)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*)/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
+    if (match[0].length === 0) {
+      pattern.lastIndex += 1;
+      continue;
+    }
     if (match.index > last) {
       parent.append(document.createTextNode(text.slice(last, match.index)));
     }
@@ -84,11 +93,11 @@ function appendInline(parent, text) {
       parent.append(renderMathNode(match[8].trim(), false));
     } else if (match[9] !== undefined) {
       const strong = document.createElement("strong");
-      appendInline(strong, match[9]);
+      appendInline(strong, match[9], depth + 1);
       parent.append(strong);
     } else if (match[10] !== undefined) {
       const em = document.createElement("em");
-      appendInline(em, match[10]);
+      appendInline(em, match[10], depth + 1);
       parent.append(em);
     }
     last = pattern.lastIndex;
@@ -98,12 +107,26 @@ function appendInline(parent, text) {
   }
 }
 
+function isBlockStarter(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (line.trimStart().startsWith("```")) return true;
+  if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ""))) return true;
+  if (trimmed === "$$" || trimmed === "\\[") return true;
+  if (/^\$\$(.+)\$\$$/.test(trimmed) || /^\\\[(.+)\\\]$/.test(trimmed)) return true;
+  if (/^#{1,6}\s+/.test(line)) return true;
+  if (line.startsWith(">")) return true;
+  if (/^\s*([-*]|\d+\.)\s+/.test(line)) return true;
+  return false;
+}
+
 export function renderMarkdown(container, source) {
   container.replaceChildren();
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   let i = 0;
 
   while (i < lines.length) {
+    const startI = i;
     const line = lines[i];
     const trimmed = line.trim();
 
@@ -128,14 +151,12 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
-    // Horizontal rule
     if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ""))) {
       container.append(document.createElement("hr"));
       i += 1;
       continue;
     }
 
-    // Block math: $$ ... $$ or \[ ... \]
     if (trimmed === "$$" || trimmed === "\\[") {
       const closeTok = trimmed === "$$" ? "$$" : "\\]";
       const mathLines = [];
@@ -163,20 +184,21 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
-    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
-      const h = document.createElement(`h${heading[1].length}`);
+      const level = Math.min(heading[1].length, 4);
+      const h = document.createElement(`h${level}`);
       appendInline(h, heading[2]);
       container.append(h);
       i += 1;
       continue;
     }
 
-    if (line.startsWith("> ")) {
+    if (line.startsWith(">")) {
       const bq = document.createElement("blockquote");
       const quoteLines = [];
-      while (i < lines.length && lines[i].startsWith("> ")) {
-        quoteLines.push(lines[i].slice(2));
+      while (i < lines.length && lines[i].startsWith(">")) {
+        quoteLines.push(lines[i].replace(/^>\s?/, ""));
         i += 1;
       }
       appendInline(bq, quoteLines.join(" "));
@@ -187,7 +209,7 @@ export function renderMarkdown(container, source) {
     if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
       const ordered = /^\s*\d+\.\s+/.test(line);
       const list = document.createElement(ordered ? "ol" : "ul");
-      const itemRe = ordered ? /^\s*\d+\.\s+(.+)$/ : /^\s*[-*]\s+(.+)$/;
+      const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*]\s+(.*)$/;
       while (i < lines.length && itemRe.test(lines[i])) {
         const m = lines[i].match(itemRe);
         const li = document.createElement("li");
@@ -196,6 +218,7 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       container.append(list);
+      if (i <= startI) i = startI + 1;
       continue;
     }
 
@@ -229,25 +252,19 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
-    const paraLines = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !lines[i].trimStart().startsWith("```") &&
-      !/^([-*_])\1{2,}$/.test(lines[i].trim().replace(/\s+/g, "")) &&
-      lines[i].trim() !== "$$" &&
-      lines[i].trim() !== "\\[" &&
-      !/^\$\$(.+)\$\$$/.test(lines[i].trim()) &&
-      !/^\\\[(.+)\\\]$/.test(lines[i].trim()) &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
-      !lines[i].startsWith("> ") &&
-      !/^\s*([-*]|\d+\.)\s+/.test(lines[i])
-    ) {
+    const paraLines = [line];
+    i += 1;
+    while (i < lines.length && !isBlockStarter(lines[i])) {
+      if (lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1])) {
+        break;
+      }
       paraLines.push(lines[i]);
       i += 1;
     }
     const p = document.createElement("p");
     appendInline(p, paraLines.join(" "));
     container.append(p);
+
+    if (i <= startI) i = startI + 1;
   }
 }

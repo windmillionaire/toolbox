@@ -54,6 +54,8 @@ const els = {
   newTopicBtn: $("new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicList: $("topic-list"),
+  sidebarArtifactsSection: $("sidebar-artifacts-section"),
+  sidebarArtifactList: $("sidebar-artifact-list"),
   sidebarFilesSection: $("sidebar-files-section"),
   sidebarUploadBtn: $("sidebar-upload-btn"),
   uploadList: $("upload-list"),
@@ -282,17 +284,48 @@ function renderPendingAttachments() {
 
 function renderArtifacts() {
   els.artifactTabs.replaceChildren();
+  els.sidebarArtifactsSection.hidden = !state.activeTopicId;
+  els.sidebarArtifactList.replaceChildren();
   els.mobileArtifactCount.textContent = String(state.artifacts.length);
   els.mobileArtifactCount.hidden = state.artifacts.length === 0;
+
+  if (state.artifacts.length === 0) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "sidebar-empty-hint";
+    emptyLi.textContent = "None yet";
+    els.sidebarArtifactList.append(emptyLi);
+  }
 
   for (const art of state.artifacts) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "artifact-tab" + (state.activePreviewPath === art.path ? " active" : "");
+    btn.dataset.artifactPath = art.path;
     btn.textContent = art.title;
     btn.title = art.summary || art.title;
     btn.addEventListener("click", () => openPreview(art.path, art.title));
     els.artifactTabs.append(btn);
+
+    const li = document.createElement("li");
+    const sideBtn = document.createElement("button");
+    sideBtn.type = "button";
+    sideBtn.className = "artifact-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
+    sideBtn.dataset.artifactPath = art.path;
+    sideBtn.textContent = art.title;
+    sideBtn.title = art.summary || art.title;
+    if (art.kind) {
+      const kindSpan = document.createElement("span");
+      kindSpan.className = "artifact-sidebar-kind";
+      kindSpan.textContent = art.kind;
+      sideBtn.append(kindSpan);
+    }
+    sideBtn.addEventListener("click", () => {
+      openPreview(art.path, art.title);
+      setDrawerOpen(false);
+      setMobileView("artifact");
+    });
+    li.append(sideBtn);
+    els.sidebarArtifactList.append(li);
   }
 
   if (state.artifacts.length > 0 && !state.activePreviewPath) {
@@ -316,7 +349,10 @@ function openPreview(relPath, label = "") {
   els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
-    tab.classList.toggle("active", tab.textContent === label);
+    tab.classList.toggle("active", tab.dataset.artifactPath === relPath);
+  }
+  for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
   }
 }
 
@@ -569,6 +605,21 @@ async function sendPrompt(promptText, opts = {}) {
     const decoder = new TextDecoder();
     let buffer = "";
     let currentEvent = "message";
+    let renderTimer = null;
+    const cancelRenderTimer = () => {
+      if (renderTimer !== null) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+    };
+    const scheduleLiveMarkdown = () => {
+      if (renderTimer !== null) return;
+      renderTimer = setTimeout(() => {
+        renderTimer = null;
+        renderMarkdown(ui.prose, liveTurn.response_md);
+        els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      }, 65);
+    };
 
     while (true) {
       const { value, done } = await reader.read();
@@ -589,8 +640,7 @@ async function sendPrompt(promptText, opts = {}) {
 
         if (evName === "delta") {
           liveTurn.response_md += payload.text || "";
-          renderMarkdown(ui.prose, liveTurn.response_md);
-          els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+          scheduleLiveMarkdown();
         } else if (evName === "step") {
           const st = payload.step;
           const existingIdx = st && st.index !== undefined && st.index !== null
@@ -609,6 +659,7 @@ async function sendPrompt(promptText, opts = {}) {
           errP.textContent = liveTurn.error;
           ui.prose.append(errP);
         } else if (evName === "done") {
+          cancelRenderTimer();
           liveTurn.id = payload.turn_id;
           liveTurn.status = payload.status;
           liveTurn.response_md = payload.response || liveTurn.response_md;
@@ -653,6 +704,7 @@ async function sendPrompt(promptText, opts = {}) {
     errP.textContent = err.message;
     ui.prose.append(errP);
   } finally {
+    if (typeof cancelRenderTimer === "function") cancelRenderTimer();
     state.streaming = false;
     els.sendBtn.disabled = false;
     els.stopBtn.hidden = true;
