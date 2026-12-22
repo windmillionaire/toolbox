@@ -1,43 +1,108 @@
 # Study Studio
 
-Self-hosted Research & Study Studio backed by sandboxed `agy` containers.
+Study Studio is a private, self-hosted study and research workbench for families, students, and individual learners, backed by sandboxed [Antigravity CLI (`agy`)](https://antigravity.google) containers.
 
-## Architecture
+If you have monthly Google AI Studio API credits (such as the developer credits included with Google AI Ultra) that mostly sit unused, Study Studio turns them into a clean, multi-user web app your household can actually use — on a laptop or a phone — with real Python math verification, photo-friendly exam review, first-class practice tests, and interactive HTML study tools.
 
-- **Main Studio app** (`127.0.0.1:8080` → `https://study.example.com`): FastAPI app with Google Identity Services sign-in, email allowlist, SQLite storage, phone-friendly upload pipeline (including HEIC → JPEG auto-conversion and EXIF orientation fix), SSE streaming agent turns, first-class practice tests, per-topic study levels, and artifact gallery.
-- **Isolated Artifact Preview server** (`127.0.0.1:8081` → `https://artifacts.example.com`): Serves generated interactive HTML study artifacts and topic `uploads/` from a separate origin with HMAC-signed tokens and strict CSP so untrusted JS inside an artifact cannot access the main session cookie or APIs.
-- **Sandboxed Agent Runner** (`study-agent:latest` on `study_sandbox_net`): Runs each `agy` turn inside an unprivileged container (`--cap-drop=ALL`, `--security-opt=no-new-privileges`, 2 GiB RAM / 1.5 CPU) whose firewall (`ops/setup-firewall.sh`) blocks cloud metadata (`169.254.0.0/16`) and all RFC1918/host-bridge ranges.
-- **Auth modes**:
-  - `ADMIN_AUTH_MODE=api_key` (simplest): both `admin` and `member` sessions use `GEMINI_API_KEY` (e.g. Google AI Studio / Ultra developer credits) with `"modelProvider": "gemini"` and isolated per-user `~/.gemini` state.
-  - `ADMIN_AUTH_MODE=antigravity`: `admin` emails mount `ADMIN_GEMINI_DIR` (default `~/.gemini-study-admin`) for a dedicated Antigravity CLI login, while `member` emails use `GEMINI_API_KEY`.
-- **Wake Gate (`wake-gate/` + `worker/`)**: Optional Cloud Run + Cloudflare Worker sleep/wake layer so a cloud VM can auto-stop after inactivity and wake cleanly on demand after Google Sign-In allowlist verification.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="documentation/screenshots/workspace-dark.png">
+  <img src="documentation/screenshots/workspace-light.png" alt="Study Studio three-pane desktop workspace showing topics, scoped practice tests and files, a KaTeX coaching conversation with Python SymPy verification steps, and an interactive Riemann Sum and Integral Explorer artifact">
+</picture>
 
-## Quick Setup
+*Three-pane workspace: per-user topic sidebar, streaming chat with KaTeX math and transparent Python/tool verification steps, and an isolated interactive study tool pane.*
 
-1. Copy `.env.example` to `.env` (`chmod 600 .env`) and fill in `STUDY_ORIGIN`, `ARTIFACT_ORIGIN`, `GOOGLE_OAUTH_CLIENT_ID`, `APP_SECRET_KEY`, `ADMIN_EMAILS`, `MEMBER_EMAILS`, and `GEMINI_API_KEY`.
-2. Build the sandboxed agent container matching your host user's UID/GID:
-   ```bash
-   docker build \
-     --build-arg HOST_UID=$(id -u) \
-     --build-arg HOST_GID=$(id -g) \
-     -f docker/agent.Dockerfile \
-     -t study-agent:latest .
-   ```
-3. Install and enable the sandbox firewall and app systemd services using `ops/study-sandbox-firewall.service.example` and `ops/study-studio.service.example`:
-   ```bash
-   sudo systemctl enable --now study-sandbox-firewall.service study-studio.service
-   ```
-4. Route `study.example.com` → `http://127.0.0.1:8080` and `artifacts.example.com` → `http://127.0.0.1:8081` via Cloudflare Tunnel (see `ops/cloudflared-config.example.yml`) or another reverse proxy.
+## What it does
+
+- **Graded exam & homework photo review:** Snap photos from a phone (including iPhone HEIC/HEIF auto-conversion and EXIF orientation fixes) or upload PDFs, slides, and notes. The tutor reads the work, verifies algebra and derivations with Python (`sympy`, `numpy`, `scipy`, `matplotlib`, `pandas`), diagnoses the underlying conceptual gap, and coaches one question at a time.
+- **First-class Practice Tests with handwritten photo grading:** Generate structured practice tests tailored to the conversation and student level. Answer keys and rubrics stay hidden server-side until submission, free-response questions accept photos of handwritten notebook work, and graded results show strengths, focus areas, worked KaTeX solutions, and one-click targeted follow-up tests.
+- **Interactive HTML study tools with live chat awareness:** Visualizers, flashcards, error breakdowns, and formula explorers run in a separate origin with zero build step. A lightweight `postMessage` bridge lets buttons inside a tool ask follow-up questions and automatically shares the student's current slider/tab/quiz state with the tutor on the next message.
+- **Per-topic study levels:** Choose between `Elementary`, `Jr High / Middle School`, `High School`, `College`, and `Grad / Research` per topic (remembered per user and adjustable mid-conversation) so vocabulary, rigor, and practice tests match the student.
+- **Household allowlist & usage tracking:** Gate sign-in with Google Identity Services and an email allowlist (`ADMIN_EMAILS` / `MEMBER_EMAILS`), isolate every user's workspaces and files on disk, inspect monthly token and estimated API cost totals from the admin **Usage** dialog, and optionally set a per-member monthly token soft cap.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="documentation/screenshots/practice-test-dark.png">
+  <img src="documentation/screenshots/practice-test-light.png" alt="Study Studio graded practice test view showing an 83% score banner, strengths and focus-next badges, targeted follow-up buttons, and Question 1 with KaTeX math and tutor feedback">
+</picture>
+
+*First-class Practice Tests: answer keys stay hidden until submitted, free-response questions support handwritten work photos, and graded results surface weak areas for targeted follow-up tests.*
+
+<details>
+<summary>Mobile screenshot (phone-friendly chat, Study Tool, and camera upload layout)</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="documentation/screenshots/mobile-dark.png">
+    <img src="documentation/screenshots/mobile-light.png" width="360" alt="Study Studio mobile layout showing the segmented Chat/Study Tool/Files bar, KaTeX math explanation, and Photo/File upload composer">
+  </picture>
+</p>
+
+</details>
+
+## Installation
+
+### Fastest path: Install with an AI Assistant (no secrets in chat)
+
+If you use a local desktop or IDE AI assistant with tool execution (Claude, Codex, Antigravity, or Cursor), follow the [AI installation guide](documentation/INSTALL_WITH_AI.md). Paste this prompt into a fresh chat:
+
+```text
+Help me install and configure Study Studio on this machine. Clone
+https://github.com/windmillionaire/study-studio into a local folder, read
+documentation/INSTALL_WITH_AI.md, and follow the Assistant Playbook to walk me
+through setup. Never ask me to paste API keys, secrets, or OAuth credentials in
+chat.
+```
+
+How it works:
+- Non-secret choices (local vs. custom domain, allowlisted emails, auth mode) go into an ignored `.setup/answers.json` file; `./setup.sh --agent` **rejects** any answers file containing secret-like keys or raw API keys (exit code `2`).
+- Credentials (`GEMINI_API_KEY`, Google OAuth Web Client ID / JSON, optional Sentry DSNs) are entered directly in a temporary one-shot `127.0.0.1` browser vault that verifies your Gemini API key live, generates a 64-hex `APP_SECRET_KEY`, writes directly to `.env` (`chmod 600`), and shuts down immediately.
+- `./setup.sh --agent doctor --json` verifies `.env` permissions, Docker image UID/GID alignment, sandbox network readiness, and server health without exposing secrets.
+
+### Interactive terminal setup
+
+Prefer running setup directly in a terminal? On Linux, macOS, or Windows WSL2 with Python 3.12+ and Docker installed:
+
+```bash
+git clone https://github.com/windmillionaire/study-studio.git
+cd study-studio
+./setup.sh
+```
+
+To verify an existing install, rotate keys, or rebuild the sandbox container later:
+
+```bash
+./setup.sh doctor
+./setup.sh secrets
+./setup.sh build-image
+```
+
+## Architecture & Security Model
+
+Study Studio is designed for **private personal or family self-hosting** (there is no external control plane or hosted service):
+
+- **Main Studio app (`127.0.0.1:8080` → `https://study.example.com`):** FastAPI app with Google Identity Services sign-in, strict email allowlist, CSRF origin checks, SQLite storage, HEIC/image upload pipeline, and SSE streaming turns.
+- **Isolated Artifact Preview server (`127.0.0.1:8081` → `https://artifacts.example.com`):** Serves generated HTML artifacts and topic uploads from a **separate origin** with HMAC-signed scoped tokens and strict CSP (`frame-ancestors`, `nosniff`, `no-referrer`) so untrusted JS inside an artifact can never read the main session cookie or call Studio APIs.
+- **Sandboxed Agent Runner (`study-agent:latest` on `study_sandbox_net`):** Runs each `agy` turn inside an unprivileged container (`--cap-drop=ALL`, `--security-opt=no-new-privileges`, 2 GiB RAM, 1.5 CPU, 256 PIDs) bound to only that topic's workspace. On Linux, `ops/setup-firewall.sh` blocks cloud metadata (`169.254.0.0/16`) and all RFC1918/host-bridge ranges from sandbox containers.
+- **Two auth modes (`ADMIN_AUTH_MODE`):**
+  - `api_key` *(recommended / simplest)*: both `admin` and `member` sessions use `GEMINI_API_KEY` (Google AI Studio / Ultra developer credits) with `"modelProvider": "gemini"` and isolated per-user `~/.gemini` state.
+  - `antigravity`: `admin` sessions mount a dedicated Antigravity CLI state directory (`ADMIN_GEMINI_DIR`, default `~/.gemini-study-admin`), while `member` sessions use `GEMINI_API_KEY`.
+
+### Optional Add-On: Cloud VM Sleep & Wake (`wake-gate/` + `worker/`)
+
+On an always-on home server, mini PC, or VPS, you only need the core app (plus Cloudflare Tunnel or another reverse proxy for HTTPS). If you host Study Studio on a GCE VM and want it to auto-stop when idle and wake cleanly on demand after allowlisted Google Sign-In, the repo also includes:
+
+- `ops/study-idle-shutdown.example.sh` and `ops/study-idle-shutdown.{service,timer}.example`
+- `wake-gate/`: tiny Cloud Run gate that verifies Google Sign-In against `ALLOWED_EMAILS` before starting the VM
+- `worker/`: tiny Cloudflare Worker that redirects HTTP `530` HTML navigations to your wake gate while passing `/healthz` through
 
 ## Development & Verification
 
 ```bash
-.venv/bin/ruff check app tests wake-gate
+.venv/bin/ruff check app installer tests wake-gate
 node --check app/static/markdown.js && node --check app/static/app.js
 .venv/bin/pytest -v
 ```
 
-Rebuild the agent container image after changing `docker/agent.Dockerfile`:
+Rebuild the sandbox container image manually (always matching your host UID/GID):
 
 ```bash
 docker build \
@@ -47,11 +112,15 @@ docker build \
   -t study-agent:latest .
 ```
 
-Deploy after code updates (runs lint + tests, restarts `study-studio.service`, and optionally records a Sentry release/deploy when `SENTRY_ORG` is set):
+Run checks and restart `study-studio.service` after local code updates (and optionally record Sentry releases/deploys when `SENTRY_ORG` is set):
 
 ```bash
 ./ops/deploy.sh
 ```
+
+## Security
+
+Report suspected vulnerabilities privately via GitHub as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
