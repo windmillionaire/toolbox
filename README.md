@@ -137,6 +137,13 @@ Run checks and restart `study-studio.service` after local code updates (and opti
 ./ops/deploy.sh
 ```
 
+## Maintenance & Contributions
+
+This is a personal/family project shared publicly because it turned out nicely and there's no reason to keep it private. Maintenance is best-effort and I am not accepting pull requests:
+
+- **Found a bug or hit a snag?** Please open a [GitHub issue](https://github.com/windmillionaire/study-studio/issues).
+- **Want to add features or tailor it for your own setup?** Feel free to fork the repo and customize it however you like (MIT licensed).
+
 ## Security
 
 Report suspected vulnerabilities privately via GitHub as described in [SECURITY.md](SECURITY.md).
