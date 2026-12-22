@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import sentry_sdk
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -124,6 +125,7 @@ def create_studio_app(
                     role=role,
                 )
                 _touch_activity(cfg)
+                sentry_sdk.set_user({"id": user["id"], "username": user["role"]})
                 return user
         raise HTTPException(status_code=401, detail="Sign in required.")
 
@@ -141,11 +143,15 @@ def create_studio_app(
         html = index_file.read_text(encoding="utf-8")
         boot = json.dumps({
             "googleClientId": cfg.google_oauth_client_id,
+            "studyOrigin": cfg.study_origin,
             "artifactOrigin": cfg.artifact_origin,
             "memberDefaultModel": cfg.member_default_model,
             "memberDefaultEffort": cfg.member_default_effort,
             "adminDefaultModel": cfg.admin_default_model,
             "adminDefaultEffort": cfg.admin_default_effort,
+            "sentryDsn": cfg.sentry_frontend_dsn,
+            "sentryEnvironment": cfg.sentry_environment,
+            "sentryRelease": cfg.sentry_release,
         })
         html = html.replace("__STUDIO_BOOT_JSON__", boot)
         return HTMLResponse(html)
@@ -421,6 +427,7 @@ def create_studio_app(
                         usage_obj = ev.get("usage") or {}
                         duration_s = float(ev.get("duration_seconds") or 0.0)
             except Exception as exc:  # noqa: BLE001
+                sentry_sdk.capture_exception(exc)
                 final_status = "ERROR"
                 final_error = str(exc)
                 yield _sse("error", {"error": final_error})
@@ -467,5 +474,6 @@ def create_studio_app(
         if user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Admin access required.")
         return {"users": db.all_users_monthly_usage()}
+
 
     return app

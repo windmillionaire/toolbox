@@ -8,10 +8,12 @@ import uvicorn
 from app.artifact_server import create_artifact_app
 from app.config import load_settings
 from app.main import create_studio_app
+from app.sentry_setup import init_sentry
 
 
 async def main() -> None:
     settings = load_settings()
+    init_sentry(settings)
     studio_port = int(os.environ.get("STUDIO_PORT", "8080"))
     artifact_port = int(os.environ.get("ARTIFACT_PORT", "8081"))
 

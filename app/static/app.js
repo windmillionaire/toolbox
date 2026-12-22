@@ -2,6 +2,23 @@ import { renderMarkdown } from "/static/markdown.js";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
+if (boot.sentryDsn && window.Sentry) {
+  const isProd = boot.sentryEnvironment === "production";
+  window.Sentry.init({
+    dsn: boot.sentryDsn,
+    environment: boot.sentryEnvironment || "development",
+    release: boot.sentryRelease || undefined,
+    integrations: [
+      window.Sentry.browserTracingIntegration(),
+      window.Sentry.replayIntegration(),
+    ],
+    tracesSampleRate: isProd ? 0.2 : 1.0,
+    tracePropagationTargets: [/^\//, boot.studyOrigin].filter(Boolean),
+    replaysSessionSampleRate: isProd ? 0.1 : 0.0,
+    replaysOnErrorSampleRate: 1.0,
+  });
+}
+
 const state = {
   user: null,
   topics: [],
@@ -850,6 +867,7 @@ for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
 els.logoutBtn.addEventListener("click", async () => {
   await api("/api/auth/logout", { method: "POST" });
   state.user = null;
+  window.Sentry?.setUser(null);
   showAuthView();
 });
 
@@ -894,6 +912,7 @@ els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = 
 async function bootAuthenticated() {
   const me = await api("/api/me");
   state.user = me.user;
+  window.Sentry?.setUser({ id: me.user.id, username: me.user.role });
   state.defaultModel = me.default_model || "";
   renderModelOptions(me.available_models, state.defaultModel);
   els.authView.hidden = true;

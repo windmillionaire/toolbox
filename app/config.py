@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +12,25 @@ def _csv_emails(raw: str | None) -> frozenset[str]:
     if not raw:
         return frozenset()
     return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+def _detect_release(root: Path) -> str:
+    explicit = os.environ.get("SENTRY_RELEASE", "").strip()
+    if explicit:
+        return explicit
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        if sha:
+            return f"study-studio@{sha}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "study-studio@0.1.0"
 
 
 @dataclass(frozen=True)
@@ -35,6 +55,10 @@ class Settings:
     sandbox_network: str
     activity_touch_path: Path
     dev_bypass_email: str
+    sentry_backend_dsn: str = ""
+    sentry_frontend_dsn: str = ""
+    sentry_environment: str = "development"
+    sentry_release: str = "study-studio@0.1.0"
 
     @property
     def db_path(self) -> Path:
@@ -92,4 +116,11 @@ def load_settings(root_dir: Path | None = None) -> Settings:
             os.environ.get("STUDY_ACTIVITY_FILE", "/run/study-studio/last-active")
         ),
         dev_bypass_email=os.environ.get("STUDY_DEV_BYPASS_EMAIL", "").strip().lower(),
+        sentry_backend_dsn=os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
+        sentry_frontend_dsn=os.environ.get("SENTRY_FRONTEND_DSN", "").strip(),
+        sentry_environment=(
+            os.environ.get("SENTRY_ENVIRONMENT", "").strip()
+            or ("production" if os.environ.get("STUDY_ORIGIN", "").startswith("https://") else "development")
+        ),
+        sentry_release=_detect_release(root),
     )
