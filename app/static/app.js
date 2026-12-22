@@ -776,14 +776,15 @@ async function sendPrompt(promptText, opts = {}) {
           }
           ui.updateFooter(liveTurn);
 
-          const prevCount = state.artifacts.length;
+          const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
           state.artifacts = payload.artifacts || [];
           state.artifactToken = payload.artifact_token || state.artifactToken;
           if (state.artifacts.length > 0) {
             const newest = state.artifacts[0];
-            if (state.artifacts.length !== prevCount || !state.activePreviewPath) {
+            const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
+            if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
               openPreview(newest.path, newest.title);
-            } else if (state.activePreviewPath.startsWith("artifacts/")) {
+            } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
               els.artifactFrame.src = previewUrl(state.activePreviewPath);
             }
           }

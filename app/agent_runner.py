@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,7 @@ class DockerAgyRunner:
             return
 
         container_name = f"study-run-{turn_id}"
+        turn_started = time.monotonic()
         self._active_containers[topic_id] = container_name
         env_file_path: Path | None = None
         proc: asyncio.subprocess.Process | None = None
@@ -188,7 +190,7 @@ class DockerAgyRunner:
                         "response": res.get("response", ""),
                         "error": res.get("error", ""),
                         "usage": res.get("usage") or {},
-                        "duration_seconds": float(res.get("duration_seconds") or 0.0),
+                        "duration_seconds": round(time.monotonic() - turn_started, 2),
                     }
 
             await stderr_task
