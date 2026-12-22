@@ -313,31 +313,94 @@ button, .ghost-btn {
   gap: 0.25rem;
 }
 
-.topic-item {
-  width: 100%;
-  text-align: left;
-  background: transparent;
+.topic-row {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
   border: 1px solid transparent;
-  color: var(--text);
-  padding: 0.55rem 0.65rem;
   border-radius: 8px;
 }
 
-.topic-item:hover {
+.topic-row:hover {
   background: var(--surface-2);
 }
 
-.topic-item.active {
+.topic-row.active {
   background: var(--surface-2);
   border-color: var(--border);
+}
+
+.topic-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 0.48rem 0.6rem;
+  font-size: 0.9rem;
+}
+
+.topic-row.active .topic-item {
   font-weight: 600;
 }
 
-.topic-meta {
-  display: block;
-  font-size: 0.78rem;
+.topic-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.topic-time {
+  flex-shrink: 0;
+  font-size: 0.76rem;
   color: var(--muted);
   font-weight: 400;
+}
+
+.topic-del {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: var(--muted);
+  padding: 0.3rem 0.45rem;
+  font-size: 0.78rem;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.topic-row:hover .topic-del,
+.topic-row:focus-within .topic-del {
+  opacity: 1;
+}
+
+.topic-del:hover {
+  color: var(--danger);
+}
+
+@media (hover: none) {
+  .topic-del {
+    opacity: 0.75;
+  }
+}
+
+.topics-toggle-btn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  padding: 0.4rem 0.6rem;
+  font-size: 0.84rem;
+}
+
+.topics-toggle-btn:hover {
+  color: var(--text);
 }
 
 .upload-row {

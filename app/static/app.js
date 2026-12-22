@@ -33,6 +33,7 @@ const state = {
   pendingAttachments: [],
   streaming: false,
   dialogMode: "create",
+  showAllTopics: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -189,25 +190,119 @@ function initGoogleButton() {
   render();
 }
 
+const VISIBLE_TOPICS_LIMIT = 5;
+
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  const ts = Date.parse(iso.endsWith("Z") || iso.includes("+") ? iso : `${iso}Z`);
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  if (days < 14) return `${days}d`;
+  return `${Math.floor(days / 7)}w`;
+}
+
+async function deleteTopicById(topicId, title) {
+  if (!topicId) return;
+  if (!confirm(`Delete topic "${title || "this topic"}" and its files?`)) return;
+  await api(`/api/topics/${topicId}`, { method: "DELETE" });
+  const deletedActive = topicId === state.activeTopicId;
+  if (deletedActive) {
+    state.activeTopicId = null;
+    state.activeTopic = null;
+  }
+  const list = await api("/api/topics");
+  state.topics = list.topics;
+  renderTopicList();
+  if (deletedActive) {
+    if (state.topics.length > 0) {
+      await selectTopic(state.topics[0].id);
+    } else {
+      els.emptyState.hidden = false;
+      els.topicBar.hidden = true;
+      els.chatScroll.hidden = true;
+      els.composer.hidden = true;
+      els.sidebarArtifactsSection.hidden = true;
+      els.sidebarFilesSection.hidden = true;
+      state.artifacts = [];
+      state.uploads = [];
+      state.activePreviewPath = "";
+      renderArtifacts();
+      renderUploads();
+    }
+  }
+}
+
 function renderTopicList() {
   els.topicList.replaceChildren();
-  for (const t of state.topics) {
+  const total = state.topics.length;
+  let visible = state.showAllTopics ? state.topics : state.topics.slice(0, VISIBLE_TOPICS_LIMIT);
+  if (!state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
+    const active = state.topics.find((t) => t.id === state.activeTopicId);
+    if (active) visible = [...visible, active];
+  }
+
+  for (const t of visible) {
     const li = document.createElement("li");
+    li.className = "topic-row" + (t.id === state.activeTopicId ? " active" : "");
+
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "topic-item" + (t.id === state.activeTopicId ? " active" : "");
-    btn.textContent = t.title;
-    const meta = document.createElement("span");
-    meta.className = "topic-meta";
-    meta.textContent = `${t.turn_count || 0} turns · ${t.upload_count || 0} files`;
-    btn.append(meta);
+    btn.className = "topic-item";
+    btn.title = `${t.title} — ${t.turn_count || 0} turns · ${t.upload_count || 0} files`;
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "topic-title";
+    titleSpan.textContent = t.title;
+    btn.append(titleSpan);
+
+    const timeText = formatRelativeTime(t.updated_at || t.created_at);
+    if (timeText) {
+      const timeSpan = document.createElement("span");
+      timeSpan.className = "topic-time";
+      timeSpan.textContent = timeText;
+      btn.append(timeSpan);
+    }
+
     btn.addEventListener("click", () => {
       setDrawerOpen(false);
       setMobileView("chat");
       selectTopic(t.id);
     });
-    li.append(btn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "topic-del";
+    delBtn.textContent = "✕";
+    delBtn.title = `Delete "${t.title}"`;
+    delBtn.setAttribute("aria-label", `Delete ${t.title}`);
+    delBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await deleteTopicById(t.id, t.title);
+    });
+
+    li.append(btn, delBtn);
     els.topicList.append(li);
+  }
+
+  const hiddenCount = total - visible.length;
+  if (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT)) {
+    const toggleLi = document.createElement("li");
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "topics-toggle-btn";
+    toggleBtn.textContent = state.showAllTopics ? "Show less" : `Show ${hiddenCount} More`;
+    toggleBtn.addEventListener("click", () => {
+      state.showAllTopics = !state.showAllTopics;
+      renderTopicList();
+    });
+    toggleLi.append(toggleBtn);
+    els.topicList.append(toggleLi);
   }
 }
 
@@ -756,27 +851,7 @@ els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
 els.renameTopicBtn.addEventListener("click", () => openTopicDialog("rename"));
 
 els.deleteTopicBtn.addEventListener("click", async () => {
-  if (!state.activeTopicId) return;
-  if (!confirm(`Delete topic "${state.activeTopic?.title}" and its files?`)) return;
-  await api(`/api/topics/${state.activeTopicId}`, { method: "DELETE" });
-  state.activeTopicId = null;
-  state.activeTopic = null;
-  const list = await api("/api/topics");
-  state.topics = list.topics;
-  renderTopicList();
-  if (state.topics.length > 0) {
-    await selectTopic(state.topics[0].id);
-  } else {
-    els.emptyState.hidden = false;
-    els.topicBar.hidden = true;
-    els.chatScroll.hidden = true;
-    els.composer.hidden = true;
-    els.sidebarFilesSection.hidden = true;
-    els.activeTopicTitle.textContent = "";
-    state.artifacts = [];
-    state.activePreviewPath = "";
-    renderArtifacts();
-  }
+  await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
 });
 
 function syncEffortVisibility() {
