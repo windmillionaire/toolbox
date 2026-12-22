@@ -896,3 +896,205 @@ def run_agent_secrets(
         }
     except VaultError as exc:
         return EXIT_ERROR, {"status": "error", "message": str(exc)}
+
+
+def run_agent_users(
+    root_dir: Path,
+    *,
+    action: str = "list",
+    emails: list[str] | None = None,
+    role: str = "member",
+    answers_path: Path | None = None,
+    restart: bool = True,
+    service_checker: Callable[[], bool] | None = None,
+    service_restarter: Callable[[], bool] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """List, add, or remove allowlisted Google emails in .env and restart if active."""
+    root = root_dir.resolve()
+    env_path = root / ".env"
+
+    try:
+        if answers_path is not None:
+            if not answers_path.is_file():
+                raise AgentAnswersError(f"Answers file not found: {answers_path}")
+            try:
+                raw_data = json.loads(answers_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise AgentAnswersError(f"Answers file is not valid JSON: {exc}") from exc
+            if not isinstance(raw_data, dict):
+                raise AgentAnswersError("Answers file must contain a top-level JSON object.")
+            for raw_key, raw_val in raw_data.items():
+                if any(marker in str(raw_key).upper() for marker in _FORBIDDEN_SECRET_MARKERS):
+                    raise AgentAnswersError(f"Refusing secret-like key in answers file: {raw_key}")
+                _scan_value_for_secrets(str(raw_key), raw_val)
+            action = str(raw_data.get("action") or action).strip().lower()
+            role = str(raw_data.get("role") or role).strip().lower()
+            if "emails" in raw_data:
+                emails = _parse_emails(raw_data["emails"], "emails")
+            elif "email" in raw_data:
+                emails = _parse_emails(raw_data["email"], "email")
+            if "restart" in raw_data:
+                restart = _parse_bool(raw_data["restart"], default=True)
+
+        action = (action or "list").strip().lower()
+        role = (role or "member").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            raise AgentAnswersError("users action must be 'list', 'add', or 'remove'.")
+        if role not in {"member", "admin"}:
+            raise AgentAnswersError("role must be 'member' or 'admin'.")
+
+        if not env_path.is_file():
+            raise SetupError(".env file not found. Run ./setup.sh --agent first to initialize Study Studio.")
+
+        existing_env = parse_env_file(env_path)
+        admins = _parse_emails(existing_env.get("ADMIN_EMAILS"), "ADMIN_EMAILS")
+        members = _parse_emails(existing_env.get("MEMBER_EMAILS"), "MEMBER_EMAILS")
+        wake_origin = existing_env.get("WAKE_ORIGIN", "").strip().rstrip("/")
+
+        if action == "list":
+            return EXIT_OK, {
+                "status": "ok",
+                "action": "list",
+                "admin_emails": admins,
+                "member_emails": members,
+                "wake_origin": wake_origin,
+                "message": f"{len(admins)} admin(s), {len(members)} member(s) currently allowlisted.",
+            }
+
+        target_emails = _parse_emails(emails or [], "emails")
+        if not target_emails:
+            return EXIT_NEEDS_INPUT, {
+                "status": "needs_input",
+                "message": f"Specify at least one Google email address to {action}.",
+                "missing_fields": [
+                    {
+                        "field": "email",
+                        "question": f"Which Google email address would you like to {action}?",
+                    }
+                ],
+            }
+
+        changed: list[str] = []
+        if action == "add":
+            for email in target_emails:
+                if role == "admin":
+                    if email in members:
+                        members.remove(email)
+                    if email not in admins:
+                        admins.append(email)
+                        changed.append(email)
+                else:
+                    if email in admins:
+                        if len(admins) <= 1:
+                            raise AgentAnswersError(
+                                f"Cannot demote {email} to member because it is the only admin."
+                            )
+                        admins.remove(email)
+                    if email not in members:
+                        members.append(email)
+                        changed.append(email)
+        elif action == "remove":
+            for email in target_emails:
+                if email in admins:
+                    if len(admins) <= 1:
+                        raise AgentAnswersError(
+                            f"Cannot remove {email} because it is the last remaining admin."
+                        )
+                    admins.remove(email)
+                    changed.append(email)
+                elif email in members:
+                    members.remove(email)
+                    changed.append(email)
+
+        if changed:
+            upsert_env_file(
+                env_path,
+                {
+                    "ADMIN_EMAILS": ",".join(admins),
+                    "MEMBER_EMAILS": ",".join(members),
+                },
+                ensure_app_secret=False,
+            )
+
+        restarted = False
+        restart_required = False
+        next_steps: list[str] = []
+
+        if changed and restart:
+            def _default_is_active() -> bool:
+                if platform.system() != "Linux" or shutil.which("systemctl") is None:
+                    return False
+                return (
+                    subprocess.run(
+                        ["systemctl", "is-active", "study-studio.service"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+
+            def _default_restart() -> bool:
+                return (
+                    subprocess.run(
+                        ["sudo", "-n", "systemctl", "restart", "study-studio.service"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+
+            is_active = (service_checker or _default_is_active)()
+            if is_active:
+                restarted = (service_restarter or _default_restart)()
+                if not restarted:
+                    restart_required = True
+                    next_steps.append("Restart Study Studio so .env reloads: sudo systemctl restart study-studio.service")
+            else:
+                next_steps.append("Start or restart Study Studio for the updated allowlist to take effect.")
+
+        wake_gate_update: dict[str, str] | None = None
+        if changed and wake_origin:
+            all_allowed = ",".join(dict.fromkeys([*admins, *members]))
+            gcloud_cmd = (
+                "gcloud run services update <WAKE_GATE_SERVICE> --project=<GCP_PROJECT> "
+                f'--region=<GCP_REGION> --update-env-vars="^|^ALLOWED_EMAILS={all_allowed}"'
+            )
+            wake_gate_update = {
+                "wake_origin": wake_origin,
+                "allowed_emails": all_allowed,
+                "command": gcloud_cmd,
+            }
+            next_steps.append(
+                f"Also update ALLOWED_EMAILS on your Cloud Run wake gate ({wake_origin}) so the new user can wake the VM when asleep: {gcloud_cmd}"
+            )
+
+        if action == "add" and changed:
+            next_steps.append(
+                "Confirm your Google Auth Platform OAuth app is Published (Audience → External → Publish app) so new Google accounts can sign in."
+            )
+
+        verb = "Added" if action == "add" else "Removed"
+        summary_msg = (
+            f"{verb} {', '.join(changed)} ({role})."
+            if changed
+            else f"No changes needed — {', '.join(target_emails)} already {'present' if action == 'add' else 'absent'}."
+        )
+        return EXIT_OK, {
+            "status": "ok",
+            "action": action,
+            "role": role,
+            "changed": changed,
+            "admin_emails": admins,
+            "member_emails": members,
+            "restarted": restarted,
+            "restart_required": restart_required,
+            "wake_gate_update": wake_gate_update,
+            "next_steps": next_steps,
+            "message": summary_msg,
+        }
+    except AgentAnswersError as exc:
+        return EXIT_INVALID_ANSWERS, {"status": "invalid_answers", "message": str(exc)}
+    except SetupError as exc:
+        return exc.exit_code, {"status": "error", "message": str(exc)}

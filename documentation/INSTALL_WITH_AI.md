@@ -32,10 +32,11 @@ When the assistant runs `./setup.sh --agent --answers .setup/answers.json --json
 
 ## Prerequisites
 
-Before starting, have:
+Before starting, have (see [HOSTING_AND_COSTS.md](HOSTING_AND_COSTS.md) for home vs. cloud VPS/GCE hosting options and ballpark monthly costs):
 
 - **Linux (recommended for full `iptables` metadata firewall + systemd)**, macOS,
-  or Windows WSL2 with **Python 3.12+**, **Git**, and **Docker** installed.
+  or Windows WSL2 with **Python 3.12+**, **Git**, and **Docker** installed (4 GB+
+  RAM recommended).
 - A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey)
   (great for putting monthly Google AI Ultra / AI Studio developer credits to
   work).
@@ -44,6 +45,12 @@ Before starting, have:
 - *(Optional, for remote/phone access)* A domain on **Cloudflare** for a free
   Cloudflare Tunnel (or your own reverse proxy serving two subdomains:
   `study.<domain>` and `artifacts.<domain>`).
+
+> **Note on cloud vs. home servers:** `./setup.sh --agent` runs on the target
+> machine (a home Linux box/mini PC or a remote VPS/GCE VM you connect to via
+> SSH / Remote-SSH). It does not yet create a cloud VM or Cloudflare Tunnel from
+> scratch on your behalf — spin up the VM first (or use a home machine), then
+> run the assistant playbook there.
 
 ## Quick-Start Prompt for Your AI Assistant
 
@@ -146,6 +153,14 @@ Other supported optional non-secret fields:
 
 ## Post-Install Commands
 
+- **Add, list, or remove family members / students:**
+  ```bash
+  ./setup.sh --agent users list --json
+  ./setup.sh --agent users add kid@gmail.com --json
+  ./setup.sh --agent users add parent2@gmail.com --role admin --json
+  ./setup.sh --agent users remove kid@gmail.com --json
+  ```
+  *(You can just ask your AI assistant: `"Add kid@gmail.com to Study Studio"` — it runs `users add`, updates `.env` without touching secrets, restarts `study-studio.service` if active, and prints the exact `gcloud` command if `WAKE_ORIGIN` is configured.)*
 - **Health & config check (read-only, secret-free):**
   ```bash
   ./setup.sh --agent doctor --json

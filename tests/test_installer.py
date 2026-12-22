@@ -14,6 +14,7 @@ from installer.agent_mode import (
     EXIT_NEEDS_INPUT,
     EXIT_OK,
     run_agent_install,
+    run_agent_users,
 )
 from installer.doctor import run_doctor
 from installer.envfile import parse_env_file, upsert_env_file
@@ -252,3 +253,52 @@ def test_agent_install_end_to_end_and_secret_free_doctor(tmp_path: Path) -> None
     serialized = json.dumps(payload) + json.dumps(run_doctor(tmp_path, check_runtime=False))
     assert secret_gemini_key not in serialized
     assert saved["APP_SECRET_KEY"] not in serialized
+
+
+def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
+    upsert_env_file(
+        tmp_path / ".env",
+        {
+            "ADMIN_EMAILS": "parent@example.com",
+            "MEMBER_EMAILS": "kid1@example.com",
+            "WAKE_ORIGIN": "https://wake.example.com",
+            "GEMINI_API_KEY": "AIzaKeepSecretOutOfUsersOutput123456",
+        },
+        ensure_app_secret=True,
+    )
+
+    code, listed = run_agent_users(tmp_path, action="list")
+    assert code == EXIT_OK
+    assert listed["admin_emails"] == ["parent@example.com"]
+    assert listed["member_emails"] == ["kid1@example.com"]
+
+    restarted_calls: list[bool] = []
+    code2, added = run_agent_users(
+        tmp_path,
+        action="add",
+        emails=["kid2@example.com"],
+        role="member",
+        service_checker=lambda: True,
+        service_restarter=lambda: (restarted_calls.append(True), True)[1],
+    )
+    assert code2 == EXIT_OK
+    assert added["changed"] == ["kid2@example.com"]
+    assert added["member_emails"] == ["kid1@example.com", "kid2@example.com"]
+    assert added["restarted"] is True
+    assert len(restarted_calls) == 1
+    assert added["wake_gate_update"] is not None
+    assert "^|^ALLOWED_EMAILS=parent@example.com,kid1@example.com,kid2@example.com" in added["wake_gate_update"]["command"]
+    assert "AIzaKeepSecretOutOfUsersOutput123456" not in json.dumps(added)
+
+    # Guard against removing the last admin
+    code3, denied = run_agent_users(tmp_path, action="remove", emails=["parent@example.com"], restart=False)
+    assert code3 == EXIT_INVALID_ANSWERS
+    assert "last remaining admin" in denied["message"]
+
+    # Removing a member works cleanly
+    code4, removed = run_agent_users(tmp_path, action="remove", emails=["kid1@example.com"], restart=False)
+    assert code4 == EXIT_OK
+    assert removed["member_emails"] == ["kid2@example.com"]
+    saved = parse_env_file(tmp_path / ".env")
+    assert saved["MEMBER_EMAILS"] == "kid2@example.com"
+    assert saved["GEMINI_API_KEY"] == "AIzaKeepSecretOutOfUsersOutput123456"

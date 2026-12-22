@@ -38,11 +38,24 @@ If you have monthly Google AI Studio API credits (such as the developer credits 
 
 </details>
 
+## What You Need & Rough Costs
+
+Study Studio does **not** need a GPU — any Linux machine with **4 GB+ RAM** and Docker works. For phone/remote HTTPS access, you also want a domain (~$10/year) + a free Cloudflare account (for Cloudflare Tunnel) and a Google account (for free basic Google Sign-In + Google AI Studio API key).
+
+| Hosting option | Rough hosting cost | Best for |
+| :--- | :--- | :--- |
+| **Spare home computer / mini PC** + free Cloudflare Tunnel | **~$0/mo** *(~$1–$3/mo power + ~$10/yr domain)* | Always instant, zero cloud billing, no router port forwarding. |
+| **Always-on small cloud VPS** *(4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Simplest remote hosting, always instant. |
+| **On-demand GCE VM + Cloud Run `wake-gate`** *(optional)* | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after ~45 min idle; wakes in ~25s on sign-in. |
+
+- **AI usage cost:** If you already have **Google AI Ultra**, its monthly Google AI Studio developer credits typically cover a whole household at **$0 incremental cost**. Without Ultra (pay-as-you-go Gemini API), expect roughly **~$0.02–$0.15 per study session** (~$5–$20/mo for active family use), with optional per-member monthly token caps and an admin Usage view.
+- See [documentation/HOSTING_AND_COSTS.md](documentation/HOSTING_AND_COSTS.md) for the full breakdown and remote-VM setup notes.
+
 ## Installation
 
 ### Fastest path: Install with an AI Assistant (no secrets in chat)
 
-If you use a local desktop or IDE AI assistant with tool execution (Claude, Codex, Antigravity, or Cursor), follow the [AI installation guide](documentation/INSTALL_WITH_AI.md). Paste this prompt into a fresh chat:
+If you use a local desktop or IDE AI assistant with tool execution (Claude, Codex, Antigravity, or Cursor), follow the [AI installation guide](documentation/INSTALL_WITH_AI.md). Paste this prompt into a fresh chat on the machine where you want Study Studio to run (home server or remote Linux VM):
 
 ```text
 Help me install and configure Study Studio on this machine. Clone
@@ -56,6 +69,10 @@ How it works:
 - Non-secret choices (local vs. custom domain, allowlisted emails, auth mode) go into an ignored `.setup/answers.json` file; `./setup.sh --agent` **rejects** any answers file containing secret-like keys or raw API keys (exit code `2`).
 - Credentials (`GEMINI_API_KEY`, Google OAuth Web Client ID / JSON, optional Sentry DSNs) are entered directly in a temporary one-shot `127.0.0.1` browser vault that verifies your Gemini API key live, generates a 64-hex `APP_SECRET_KEY`, writes directly to `.env` (`chmod 600`), and shuts down immediately.
 - `./setup.sh --agent doctor --json` verifies `.env` permissions, Docker image UID/GID alignment, sandbox network readiness, and server health without exposing secrets.
+- Adding or removing a family member later is one command (or one chat message to your assistant):
+  ```bash
+  ./setup.sh --agent users add kid@gmail.com --json
+  ```
 
 ### Interactive terminal setup
 
@@ -67,12 +84,14 @@ cd study-studio
 ./setup.sh
 ```
 
-To verify an existing install, rotate keys, or rebuild the sandbox container later:
+Day-to-day operator commands:
 
 ```bash
-./setup.sh doctor
-./setup.sh secrets
-./setup.sh build-image
+./setup.sh users add kid@gmail.com   # Add a student/family member & restart
+./setup.sh users list                # Show allowlisted admins and members
+./setup.sh doctor                    # Secret-free health & config check
+./setup.sh secrets                   # Rotate API key or OAuth Client ID via browser vault
+./setup.sh build-image               # Rebuild sandbox container for host UID/GID
 ```
 
 ## Architecture & Security Model

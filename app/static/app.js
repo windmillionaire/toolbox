@@ -1256,9 +1256,13 @@ els.mobileNewTopicBtn.addEventListener("click", () => {
   openTopicDialog("create");
 });
 els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
-els.renameTopicBtn.addEventListener("click", () => openTopicDialog("rename"));
+els.renameTopicBtn.addEventListener("click", () => {
+  closeDrawer();
+  openTopicDialog("rename");
+});
 
 els.deleteTopicBtn.addEventListener("click", async () => {
+  closeDrawer();
   await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
 });
 

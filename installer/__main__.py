@@ -17,10 +17,11 @@ from installer.agent_mode import (
     emit_agent_result,
     run_agent_install,
     run_agent_secrets,
+    run_agent_users,
 )
 from installer.doctor import run_doctor
 
-SUBCOMMANDS = frozenset({"install", "doctor", "secrets", "build-image"})
+SUBCOMMANDS = frozenset({"install", "doctor", "secrets", "build-image", "users"})
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -65,6 +66,22 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--include-sentry",
         action="store_true",
         help="Include optional Sentry DSN fields when running the `secrets` subcommand.",
+    )
+    parser.add_argument(
+        "--role",
+        choices=("member", "admin"),
+        default="member",
+        help="Role for `users add` (default: member).",
+    )
+    parser.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="Do not restart study-studio.service after updating users.",
+    )
+    parser.add_argument(
+        "extra",
+        nargs="*",
+        help="Subcommand arguments (e.g. `users list`, `users add kid@gmail.com`, `users remove kid@gmail.com`).",
     )
     args = parser.parse_args(rest)
     args.command = command
@@ -136,6 +153,21 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=not args.no_browser,
             json_output=args.json_output,
             include_sentry=args.include_sentry,
+        )
+        emit_agent_result(payload, json_output=args.json_output)
+        return code
+
+    if args.command == "users":
+        extra = list(args.extra or [])
+        user_action = extra[0] if extra else "list"
+        user_emails = extra[1:] if len(extra) > 1 else []
+        code, payload = run_agent_users(
+            root,
+            action=user_action,
+            emails=user_emails,
+            role=args.role,
+            answers_path=args.answers,
+            restart=not args.no_restart,
         )
         emit_agent_result(payload, json_output=args.json_output)
         return code

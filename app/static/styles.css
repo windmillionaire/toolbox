@@ -396,9 +396,29 @@ button, .ghost-btn {
 .sidebar-topic-group-header {
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
-  padding-bottom: 0.55rem;
+  gap: 0.25rem;
+  padding-block-end: 0.65rem;
   border-bottom: 1px solid var(--border);
+}
+
+.sidebar-topic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-start: 0.25rem;
+}
+
+.sidebar-topic-actions .ghost-btn {
+  flex: 1 1 0;
+  padding: 0.24rem 0.5rem;
+  font-size: 0.8rem;
+  min-block-size: 28px;
+}
+
+@media (pointer: coarse) {
+  .sidebar-topic-actions .ghost-btn {
+    min-block-size: 44px;
+  }
 }
 
 .sidebar-topic-group-kicker {
@@ -480,8 +500,8 @@ button, .ghost-btn {
 
 .topic-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: safe center;
+  justify-content: flex-start;
   gap: 0.5rem;
   padding: 0.5rem 0.9rem;
   background: var(--surface);
@@ -489,10 +509,12 @@ button, .ghost-btn {
   flex-wrap: wrap;
 }
 
-.topic-controls, .topic-actions {
+.topic-controls {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  align-items: safe center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  min-inline-size: 0;
 }
 
 .inline-control {
@@ -1201,17 +1223,6 @@ dialog h1 {
     max-width: 100%;
     font-size: 16px;
     padding: 0.22rem 0.4rem;
-  }
-
-  .topic-actions {
-    flex-shrink: 0;
-    gap: 0.35rem;
-  }
-
-  .topic-actions .small {
-    padding: 0.28rem 0.55rem;
-    font-size: 0.8rem;
-    white-space: nowrap;
   }
 
   .composer textarea,
