@@ -10,3 +10,5 @@ data/
 *.db-shm
 
 *.egg-info/
+worker/node_modules/
+worker/.cloudflare/
