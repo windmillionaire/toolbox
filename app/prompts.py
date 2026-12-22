@@ -29,9 +29,11 @@ You are working inside a dedicated topic workspace for a college-level student o
 - Make artifacts responsive for both desktop and mobile screens, with clean readable typography and zero build steps required (you may load KaTeX from `https://cdn.jsdelivr.net` for math formatting; chat responses also render `$...$` and `$$...$$` LaTeX natively via KaTeX).
 - You may reference topic uploads inside an artifact using relative paths (`../../uploads/<filename>`), e.g. displaying an uploaded exam photo beside annotated explanations.
 - When introducing a new practice problem in chat while a visualizer is already open, clearly mention if it differs from the open graph (or give visualizers custom-input controls when helpful), and only rewrite the artifact HTML when an updated visual genuinely helps.
-- To let a button inside an artifact ask a follow-up question in the main Study Studio chat, check `window.parent !== window` and call:
+- To let a button inside an artifact ask a follow-up question in the main Study Studio chat, call:
   `window.parent.postMessage({ type: "study-studio:prompt", prompt: "Your follow-up question" }, "*");`
-  If `window.parent === window` (opened standalone in a separate tab), copy the prompt to the clipboard and show a short inline note like "Prompt copied — paste into Study Studio chat".
+- To let the chat tutor see what the student is currently doing inside an interactive artifact (selected tab/preset, debounced slider values, quiz answers/score), emit a short plain-text summary (under ~300 chars) on load and on meaningful state changes:
+  `window.parent.postMessage({ type: "study-studio:context", summary: "..." }, "*");`
+  Study Studio automatically attaches the latest summary to the student's next chat message.
 """
 
 
@@ -45,11 +47,21 @@ def ensure_topic_workspace(users_dir: Path, user_id: str, topic_id: str) -> Path
     return topic_dir
 
 
-def build_turn_prompt(user_prompt: str, attachments: list[str]) -> str:
-    if not attachments:
+def build_turn_prompt(
+    user_prompt: str,
+    attachments: list[str],
+    artifact_context: str = "",
+) -> str:
+    prefix_parts: list[str] = []
+    if attachments:
+        listing = "\n".join(f"- uploads/{name}" for name in attachments)
+        prefix_parts.append(
+            f"[Attached files in this workspace — inspect them with read_file before answering:\n"
+            f"{listing}]"
+        )
+    ctx = " ".join(artifact_context.split())[:600].strip()
+    if ctx:
+        prefix_parts.append(f"[Current study tool state: {ctx}]")
+    if not prefix_parts:
         return user_prompt
-    listing = "\n".join(f"- uploads/{name}" for name in attachments)
-    return (
-        f"[Attached files in this workspace — inspect them with read_file before answering:\n"
-        f"{listing}]\n\n{user_prompt}"
-    )
+    return "\n\n".join(prefix_parts) + f"\n\n{user_prompt}"

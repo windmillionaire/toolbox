@@ -30,6 +30,7 @@ const state = {
   artifactToken: "",
   artifactOrigin: boot.artifactOrigin || "",
   activePreviewPath: "",
+  artifactContext: "",
   pendingAttachments: [],
   streaming: false,
   dialogMode: "create",
@@ -232,6 +233,7 @@ async function deleteTopicById(topicId, title) {
       state.artifacts = [];
       state.uploads = [];
       state.activePreviewPath = "";
+      state.artifactContext = "";
       renderArtifacts();
       renderUploads();
     }
@@ -436,6 +438,7 @@ function renderArtifacts() {
 
 function openPreview(relPath, label = "") {
   state.activePreviewPath = relPath;
+  state.artifactContext = "";
   const url = previewUrl(relPath);
   if (!url) return;
   els.artifactEmpty.hidden = true;
@@ -573,6 +576,7 @@ function renderTurns() {
 async function selectTopic(topicId) {
   state.activeTopicId = topicId;
   state.activePreviewPath = "";
+  state.artifactContext = "";
   state.pendingAttachments = [];
   const data = await api(`/api/topics/${topicId}`);
   state.activeTopic = data.topic;
@@ -685,6 +689,7 @@ async function sendPrompt(promptText, opts = {}) {
       body: JSON.stringify({
         prompt,
         attachments,
+        artifact_context: state.artifactContext || "",
         model: els.modelSelect.value,
         effort: els.effortSelect.value,
       }),
@@ -785,6 +790,7 @@ async function sendPrompt(promptText, opts = {}) {
             if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
               openPreview(newest.path, newest.title);
             } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
+              state.artifactContext = "";
               els.artifactFrame.src = previewUrl(state.activePreviewPath);
             }
           }
@@ -974,6 +980,7 @@ window.addEventListener("keydown", (event) => {
 
 els.artifactReloadBtn.addEventListener("click", () => {
   if (state.activePreviewPath) {
+    state.artifactContext = "";
     els.artifactFrame.src = previewUrl(state.activePreviewPath);
   }
 });
@@ -989,7 +996,12 @@ els.turnList.addEventListener("click", (event) => {
 
 window.addEventListener("message", (event) => {
   if (event.source !== els.artifactFrame.contentWindow) return;
-  if (!event.data || event.data.type !== "study-studio:prompt") return;
+  if (!event.data || typeof event.data !== "object") return;
+  if (event.data.type === "study-studio:context") {
+    state.artifactContext = String(event.data.summary || "").trim().slice(0, 600);
+    return;
+  }
+  if (event.data.type !== "study-studio:prompt") return;
   const prompt = String(event.data.prompt || "").trim();
   if (!prompt || prompt.length > 4000) return;
   setArtifactExpanded(false);

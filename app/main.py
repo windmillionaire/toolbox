@@ -67,6 +67,7 @@ class TopicUpdateRequest(BaseModel):
 class TurnCreateRequest(BaseModel):
     prompt: str
     attachments: list[str] = []
+    artifact_context: str = ""
     model: str | None = None
     effort: str | None = None
 
@@ -364,7 +365,7 @@ def create_studio_app(
             model=model,
             effort=effort,
         )
-        effective_prompt = build_turn_prompt(prompt_text, attachments)
+        effective_prompt = build_turn_prompt(prompt_text, attachments, body.artifact_context)
 
         async def event_stream() -> AsyncIterator[str]:
             yield _sse("turn_started", {"turn_id": turn["id"], "attachments": attachments})

@@ -236,11 +236,12 @@ def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) 
 
     r2 = studio_client.post(
         f"/api/topics/{topic_id}/turns",
-        json={"prompt": "Follow up"},
+        json={"prompt": "Follow up", "artifact_context": "Preset: Asymptote (1/x^2), quiz score 2/3"},
         cookies=cookies,
         headers=hdrs,
     )
     assert r2.status_code == 200
+    assert "[Current study tool state: Preset: Asymptote (1/x^2), quiz score 2/3]" in runner.calls[1]["prompt"]
     r3 = studio_client.post(
         f"/api/topics/{topic_id}/turns",
         json={"prompt": "Over budget"},
@@ -254,3 +255,13 @@ def test_build_turn_prompt() -> None:
     assert build_turn_prompt("hi", []) == "hi"
     out = build_turn_prompt("review", ["p1.jpg", "notes.pdf"])
     assert "uploads/p1.jpg" in out and "uploads/notes.pdf" in out and out.endswith("review")
+
+
+def test_build_turn_prompt_with_artifact_context() -> None:
+    assert build_turn_prompt("hi", [], "   ") == "hi"
+    only_ctx = build_turn_prompt("why does this fail?", [], "Tab: Jump\n  x = 2.01")
+    assert only_ctx == "[Current study tool state: Tab: Jump x = 2.01]\n\nwhy does this fail?"
+    both = build_turn_prompt("check", ["exam.jpg"], "x" * 700)
+    assert "uploads/exam.jpg" in both
+    assert f"[Current study tool state: {'x' * 600}]" in both
+    assert both.endswith("check")
