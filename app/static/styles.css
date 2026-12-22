@@ -1102,7 +1102,13 @@ dialog h1 {
 }
 
 #usage-dialog[open] {
-  width: min(640px, calc(100vw - 2rem));
+  width: min(740px, calc(100vw - 2rem));
+}
+
+.usage-footnote {
+  margin: 0.65rem 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .app-shell.artifact-expanded .topbar {

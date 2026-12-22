@@ -265,3 +265,88 @@ def test_build_turn_prompt_with_artifact_context() -> None:
     assert "uploads/exam.jpg" in both
     assert f"[Current study tool state: {'x' * 600}]" in both
     assert both.endswith("check")
+
+
+class CumulativeAgentRunner(FakeAgentRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._cum = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0}
+
+    async def run_turn(
+        self,
+        *,
+        turn_id: str,
+        user_id: str,
+        user_role: str,
+        topic_id: str,
+        topic_dir: Path,
+        prompt: str,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+    ) -> AsyncIterator[dict[str, Any]]:
+        deltas = (
+            {"input_tokens": 40_000, "output_tokens": 20_000, "thinking_tokens": 4_000, "cache_read_tokens": 40_000}
+            if not conversation_id
+            else {"input_tokens": 4_000, "output_tokens": 1_000, "thinking_tokens": 400, "cache_read_tokens": 35_000}
+        )
+        for k, v in deltas.items():
+            self._cum[k] += v
+        yield {"type": "init", "conversation_id": conversation_id or "conv-cum", "model": model or "gemini-4-neon-high"}
+        yield {
+            "type": "result",
+            "conversation_id": conversation_id or "conv-cum",
+            "status": "SUCCESS",
+            "response": "ok",
+            "error": "",
+            "usage": dict(self._cum),
+            "usage_is_cumulative": bool(conversation_id),
+            "duration_seconds": 3.0,
+        }
+
+
+def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
+    from app.db import Database, estimate_turn_cost_usd
+
+    settings = make_settings(tmp_path)
+    app = create_studio_app(settings, runner=CumulativeAgentRunner())
+    client = TestClient(app)
+
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Caleb", role="admin")
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    t_res = client.post(
+        "/api/topics",
+        json={"title": "History", "model": "gemini-4-neon-high"},
+        cookies=auth_cookie(settings, son),
+        headers=hdrs,
+    )
+    topic_id = t_res.json()["topic"]["id"]
+
+    for msg in ("turn 1", "turn 2", "turn 3"):
+        r = client.post(
+            f"/api/topics/{topic_id}/turns",
+            json={"prompt": msg},
+            cookies=auth_cookie(settings, son),
+            headers=hdrs,
+        )
+        assert r.status_code == 200
+
+    turns = db.list_turns(topic_id)
+    assert [t["input_tokens"] for t in turns] == [40_000, 4_000, 4_000]
+    assert [t["output_tokens"] for t in turns] == [20_000, 1_000, 1_000]
+    assert [t["cache_read_tokens"] for t in turns] == [40_000, 35_000, 35_000]
+
+    usage = client.get("/api/usage/summary", cookies=auth_cookie(settings, admin)).json()["users"]
+    son_row = next(u for u in usage if u["email"] == "son@example.com")
+    assert son_row["turns"] == 3
+    assert son_row["input_tokens"] == 48_000
+    assert son_row["output_tokens"] == 22_000
+    assert son_row["cache_read_tokens"] == 110_000
+    # 48k*3 + 22k*15 + 110k*0.15 = 0.144 + 0.330 + 0.0165 = 0.4905 -> 0.49
+    assert son_row["estimated_cost_usd"] == 0.49
+
+    assert round(estimate_turn_cost_usd("gemini-4-hydrogen-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075
+    assert round(estimate_turn_cost_usd("gemini-4-carbon-high", 1_000_000, 1_000_000, 1_000_000), 2) == 24.20

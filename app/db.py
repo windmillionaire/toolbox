@@ -18,6 +18,35 @@ def current_month_prefix() -> str:
     return datetime.now(UTC).strftime("%Y-%m")
 
 
+# Paid Gemini API rates per 1M tokens: (input, output_incl_thinking, cache_read)
+MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
+    ("gemini-4-carbon", (4.00, 20.00, 0.20)),
+    ("gemini-4-neon", (3.00, 15.00, 0.15)),
+    ("gemini-4-hydrogen", (1.50, 7.50, 0.075)),
+    ("gemini-3.8-flash", (1.50, 7.50, 0.15)),
+)
+DEFAULT_PRICING_PER_1M: tuple[float, float, float] = (3.00, 15.00, 0.15)
+
+
+def estimate_turn_cost_usd(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+) -> float:
+    m = (model or "").lower()
+    in_rate, out_rate, cache_rate = DEFAULT_PRICING_PER_1M
+    for prefix, rates in MODEL_PRICING_PER_1M:
+        if prefix in m:
+            in_rate, out_rate, cache_rate = rates
+            break
+    return (
+        (input_tokens / 1_000_000) * in_rate
+        + (output_tokens / 1_000_000) * out_rate
+        + (cache_read_tokens / 1_000_000) * cache_rate
+    )
+
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -312,6 +341,27 @@ class Database:
             conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
             return dict(row)
 
+    def topic_token_totals(self, topic_id: str, *, exclude_turn_id: str = "") -> dict[str, int]:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens
+                FROM turns
+                WHERE topic_id = ? AND id != ?
+                """,
+                (topic_id, exclude_turn_id),
+            ).fetchone()
+            return {
+                "input_tokens": int(row["input_tokens"]),
+                "output_tokens": int(row["output_tokens"]),
+                "thinking_tokens": int(row["thinking_tokens"]),
+                "cache_read_tokens": int(row["cache_read_tokens"]),
+            }
+
     def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, int]:
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
@@ -334,21 +384,56 @@ class Database:
     def all_users_monthly_usage(self, month_prefix: str | None = None) -> list[dict[str, Any]]:
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
-            rows = conn.execute(
+            users = conn.execute(
+                "SELECT id, email, name, role FROM users ORDER BY role ASC, email ASC"
+            ).fetchall()
+            by_user: dict[str, dict[str, Any]] = {
+                u["id"]: {
+                    "id": u["id"],
+                    "email": u["email"],
+                    "name": u["name"],
+                    "role": u["role"],
+                    "turns": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                }
+                for u in users
+            }
+            model_rows = conn.execute(
                 """
                 SELECT
-                    u.id, u.email, u.name, u.role,
+                    t.user_id,
+                    tr.model,
                     COUNT(tr.id) AS turns,
                     COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
                     COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
                     COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
                     COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
-                FROM users u
-                LEFT JOIN topics t ON t.user_id = u.id
-                LEFT JOIN turns tr ON tr.topic_id = t.id AND tr.created_at LIKE ?
-                GROUP BY u.id
-                ORDER BY u.role ASC, u.email ASC
+                FROM turns tr
+                JOIN topics t ON t.id = tr.topic_id
+                WHERE tr.created_at LIKE ?
+                GROUP BY t.user_id, tr.model
                 """,
                 (prefix,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            for r in model_rows:
+                entry = by_user.get(r["user_id"])
+                if not entry:
+                    continue
+                inp = int(r["input_tokens"])
+                out = int(r["output_tokens"])
+                th = int(r["thinking_tokens"])
+                cache = int(r["cache_read_tokens"])
+                entry["turns"] += int(r["turns"])
+                entry["input_tokens"] += inp
+                entry["output_tokens"] += out
+                entry["thinking_tokens"] += th
+                entry["cache_read_tokens"] += cache
+                entry["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out, cache)
+            result = list(by_user.values())
+            for entry in result:
+                entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
+            return result

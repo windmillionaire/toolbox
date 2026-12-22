@@ -1133,10 +1133,11 @@ els.adminUsageBtn.addEventListener("click", async () => {
   try {
     const data = await api("/api/usage/summary");
     const table = document.createElement("table");
-    table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th></tr></thead>";
+    table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th><th>Est. Cost</th></tr></thead>";
     const tbody = document.createElement("tbody");
     for (const u of data.users) {
       const tr = document.createElement("tr");
+      const costStr = `$${Number(u.estimated_cost_usd || 0).toFixed(2)}${u.role === "admin" ? "*" : ""}`;
       const vals = [
         u.email,
         u.role,
@@ -1144,6 +1145,7 @@ els.adminUsageBtn.addEventListener("click", async () => {
         (u.input_tokens || 0).toLocaleString(),
         (u.output_tokens || 0).toLocaleString(),
         (u.cache_read_tokens || 0).toLocaleString(),
+        costStr,
       ];
       for (const val of vals) {
         const td = document.createElement("td");
@@ -1153,7 +1155,10 @@ els.adminUsageBtn.addEventListener("click", async () => {
       tbody.append(tr);
     }
     table.append(tbody);
-    els.usageTableWrap.replaceChildren(table);
+    const note = document.createElement("p");
+    note.className = "usage-footnote";
+    note.textContent = "* Estimated at paid Gemini API rates (admin turns use your Antigravity subscription).";
+    els.usageTableWrap.replaceChildren(table, note);
   } catch (err) {
     const errP = document.createElement("p");
     errP.className = "error-banner";

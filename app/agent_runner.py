@@ -190,6 +190,7 @@ class DockerAgyRunner:
                         "response": res.get("response", ""),
                         "error": res.get("error", ""),
                         "usage": res.get("usage") or {},
+                        "usage_is_cumulative": bool(conversation_id),
                         "duration_seconds": round(time.monotonic() - turn_started, 2),
                     }
 

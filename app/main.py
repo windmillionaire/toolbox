@@ -425,7 +425,19 @@ def create_studio_app(
                         final_status = str(ev.get("status") or "SUCCESS")
                         final_response = str(ev.get("response") or "".join(deltas))
                         final_error = str(ev.get("error") or "")
-                        usage_obj = ev.get("usage") or {}
+                        raw_usage = ev.get("usage") or {}
+                        if ev.get("usage_is_cumulative"):
+                            prior = db.topic_token_totals(topic_id, exclude_turn_id=turn["id"])
+                            usage_obj = {
+                                k: (
+                                    int(raw_usage.get(k) or 0) - prior[k]
+                                    if int(raw_usage.get(k) or 0) >= prior[k]
+                                    else int(raw_usage.get(k) or 0)
+                                )
+                                for k in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens")
+                            }
+                        else:
+                            usage_obj = raw_usage
                         duration_s = float(ev.get("duration_seconds") or 0.0)
             except Exception as exc:  # noqa: BLE001
                 sentry_sdk.capture_exception(exc)
