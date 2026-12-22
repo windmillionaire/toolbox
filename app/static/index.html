@@ -38,18 +38,20 @@
         <span id="active-topic-title" class="topbar-topic"></span>
       </div>
 
-      <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
-        <button type="button" class="tab-btn active" data-mobile-panel="chat">Chat</button>
-        <button type="button" class="tab-btn" data-mobile-panel="artifact">Study Tool <span id="mobile-artifact-count" class="count-pill" hidden>0</span></button>
-        <button type="button" class="tab-btn" data-mobile-panel="files">Files <span id="mobile-files-count" class="count-pill" hidden>0</span></button>
-      </nav>
+      <button id="mobile-new-topic-btn" type="button" class="primary-btn small mobile-only topbar-new-btn">+ New</button>
 
-      <div class="topbar-right">
+      <div class="topbar-right desktop-only">
         <button id="admin-usage-btn" type="button" class="ghost-btn" hidden>Usage</button>
         <span id="user-badge" class="user-badge"></span>
         <button id="logout-btn" type="button" class="ghost-btn">Sign out</button>
       </div>
     </header>
+
+    <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
+      <button type="button" class="tab-btn active" data-mobile-panel="chat" aria-current="page">Chat</button>
+      <button type="button" class="tab-btn" data-mobile-panel="artifact">Study Tool <span id="mobile-artifact-count" class="count-pill" hidden>0</span></button>
+      <button type="button" class="tab-btn" data-mobile-panel="files">Files <span id="mobile-files-count" class="count-pill" hidden>0</span></button>
+    </nav>
 
     <div class="workspace" data-mobile-view="chat">
       <!-- Left Sidebar -->
@@ -76,6 +78,14 @@
           </div>
           <ul id="upload-list" class="upload-list"></ul>
         </section>
+
+        <div class="sidebar-footer mobile-only">
+          <span id="mobile-user-badge" class="sidebar-user-badge"></span>
+          <div class="sidebar-footer-actions">
+            <button id="mobile-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
+            <button id="mobile-logout-btn" type="button" class="ghost-btn small">Sign out</button>
+          </div>
+        </div>
       </aside>
       <div id="drawer-scrim" class="drawer-scrim" hidden></div>
 
@@ -84,8 +94,8 @@
         <div id="topic-bar" class="topic-bar" hidden>
           <div class="topic-controls">
             <label class="inline-control">
-              <span>Model</span>
-              <select id="model-select">
+              <span class="control-label">Model</span>
+              <select id="model-select" aria-label="Model">
                 <option value="">Default</option>
               </select>
             </label>

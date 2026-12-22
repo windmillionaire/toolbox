@@ -51,9 +51,13 @@ const els = {
   drawerScrim: $("drawer-scrim"),
   activeTopicTitle: $("active-topic-title"),
   userBadge: $("user-badge"),
+  mobileUserBadge: $("mobile-user-badge"),
   adminUsageBtn: $("admin-usage-btn"),
+  mobileUsageBtn: $("mobile-usage-btn"),
   logoutBtn: $("logout-btn"),
+  mobileLogoutBtn: $("mobile-logout-btn"),
   newTopicBtn: $("new-topic-btn"),
+  mobileNewTopicBtn: $("mobile-new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicList: $("topic-list"),
   sidebarArtifactsSection: $("sidebar-artifacts-section"),
@@ -133,8 +137,26 @@ function previewUrl(relPath) {
 function setMobileView(panel) {
   els.workspace.dataset.mobileView = panel;
   for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
-    btn.classList.toggle("active", btn.dataset.mobilePanel === panel);
+    const active = btn.dataset.mobilePanel === panel;
+    btn.classList.toggle("active", active);
+    if (active) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
   }
+}
+
+function updateComposerPlaceholder() {
+  if (!state.activeTopic) {
+    els.promptInput.placeholder = "Ask a question, paste an image, or request a study helper…";
+    return;
+  }
+  const raw = (state.activeTopic.title || "this topic").trim();
+  const shortTitle = raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+  els.promptInput.placeholder = state.turns.length > 0
+    ? `Reply in "${shortTitle}"…`
+    : `Ask in "${shortTitle}" — question, photo, or study tool…`;
 }
 
 function setDrawerOpen(open) {
@@ -234,6 +256,9 @@ async function deleteTopicById(topicId, title) {
       state.uploads = [];
       state.activePreviewPath = "";
       state.artifactContext = "";
+      els.activeTopicTitle.textContent = "";
+      els.appShell.classList.remove("has-active-topic");
+      updateComposerPlaceholder();
       renderArtifacts();
       renderUploads();
     }
@@ -672,6 +697,8 @@ async function selectTopic(topicId) {
   els.chatScroll.hidden = false;
   els.composer.hidden = false;
   els.activeTopicTitle.textContent = data.topic.title;
+  els.appShell.classList.add("has-active-topic");
+  updateComposerPlaceholder();
   const topicModel = data.topic.model || state.defaultModel || "";
   if (topicModel && Array.from(els.modelSelect.options).some((o) => o.value === topicModel)) {
     els.modelSelect.value = topicModel;
@@ -897,6 +924,7 @@ async function sendPrompt(promptText, opts = {}) {
           }
           renderArtifacts();
           state.turns.push(liveTurn);
+          updateComposerPlaceholder();
         }
       }
     }
@@ -941,6 +969,7 @@ els.topicDialog.addEventListener("close", async () => {
     });
     state.activeTopic = res.topic;
     els.activeTopicTitle.textContent = res.topic.title;
+    updateComposerPlaceholder();
     const list = await api("/api/topics");
     state.topics = list.topics;
     renderTopicList();
@@ -956,6 +985,10 @@ els.topicDialog.addEventListener("close", async () => {
 });
 
 els.newTopicBtn.addEventListener("click", () => openTopicDialog("create"));
+els.mobileNewTopicBtn.addEventListener("click", () => {
+  setDrawerOpen(false);
+  openTopicDialog("create");
+});
 els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
 els.renameTopicBtn.addEventListener("click", () => openTopicDialog("rename"));
 
@@ -1120,14 +1153,16 @@ for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
   btn.addEventListener("click", () => setMobileView(btn.dataset.mobilePanel));
 }
 
-els.logoutBtn.addEventListener("click", async () => {
+async function handleLogout() {
+  setDrawerOpen(false);
   await api("/api/auth/logout", { method: "POST" });
   state.user = null;
   window.Sentry?.setUser(null);
   showAuthView();
-});
+}
 
-els.adminUsageBtn.addEventListener("click", async () => {
+async function openUsageDialog() {
+  setDrawerOpen(false);
   els.usageTableWrap.textContent = "Loading monthly usage…";
   if (!els.usageDialog.open) els.usageDialog.showModal();
   try {
@@ -1166,7 +1201,12 @@ els.adminUsageBtn.addEventListener("click", async () => {
     els.usageTableWrap.replaceChildren(errP);
     if (window.Sentry?.captureException) window.Sentry.captureException(err);
   }
-});
+}
+
+els.logoutBtn.addEventListener("click", handleLogout);
+els.mobileLogoutBtn.addEventListener("click", handleLogout);
+els.adminUsageBtn.addEventListener("click", openUsageDialog);
+els.mobileUsageBtn.addEventListener("click", openUsageDialog);
 
 els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = ""; });
 
@@ -1178,8 +1218,12 @@ async function bootAuthenticated() {
   renderModelOptions(me.available_models, state.defaultModel);
   els.authView.hidden = true;
   els.appShell.hidden = false;
-  els.userBadge.textContent = `${me.user.name} (${me.user.role})`;
-  els.adminUsageBtn.hidden = me.user.role !== "admin";
+  const badgeText = `${me.user.name} (${me.user.role})`;
+  els.userBadge.textContent = badgeText;
+  els.mobileUserBadge.textContent = badgeText;
+  const isAdmin = me.user.role === "admin";
+  els.adminUsageBtn.hidden = !isAdmin;
+  els.mobileUsageBtn.hidden = !isAdmin;
 
   const list = await api("/api/topics");
   state.topics = list.topics;
@@ -1187,6 +1231,9 @@ async function bootAuthenticated() {
   if (state.topics.length > 0) {
     await selectTopic(state.topics[0].id);
   } else {
+    els.activeTopicTitle.textContent = "";
+    els.appShell.classList.remove("has-active-topic");
+    updateComposerPlaceholder();
     els.emptyState.hidden = false;
     els.topicBar.hidden = true;
     els.chatScroll.hidden = true;
