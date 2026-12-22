@@ -25,11 +25,8 @@ if command -v sentry >/dev/null 2>&1; then
     --project study-studio-backend \
     --project study-studio-frontend
 
-  HEAD_SHA="$(git rev-parse HEAD)"
-  echo "==> Associating commits for windmillionaire/study-studio@${HEAD_SHA}..."
-  if ! sentry release set-commits "${ORG}/${VERSION}" --commit "windmillionaire/study-studio@${HEAD_SHA}"; then
-    sentry release set-commits "${ORG}/${VERSION}" --local
-  fi
+  echo "==> Associating commits from git history..."
+  sentry release set-commits "${ORG}/${VERSION}" --local
 
   echo "==> Finalizing release..."
   sentry release finalize "${ORG}/${VERSION}"
