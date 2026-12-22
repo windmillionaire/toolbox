@@ -221,7 +221,13 @@ def create_studio_app(
             model=body.model or default_model,
             effort=body.effort or default_effort,
         )
-        ensure_topic_workspace(cfg.users_dir, user["id"], topic["id"])
+        ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic["id"],
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
         return {"topic": topic}
 
     @app.get("/api/topics/{topic_id}")
@@ -232,7 +238,13 @@ def create_studio_app(
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
-        topic_dir = ensure_topic_workspace(cfg.users_dir, user["id"], topic_id)
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
         artifact_token = signer.sign_artifact_scope(user["id"], topic_id)
         return {
             "topic": topic,
@@ -260,6 +272,13 @@ def create_studio_app(
         )
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
+        ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
         return {"topic": topic}
 
     @app.delete("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
@@ -356,7 +375,13 @@ def create_studio_app(
 
         model = (body.model if body.model is not None else topic["model"]) or ""
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
-        topic_dir = ensure_topic_workspace(cfg.users_dir, user["id"], topic_id)
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+        )
 
         turn = db.create_turn(
             topic_id=topic_id,
@@ -365,7 +390,14 @@ def create_studio_app(
             model=model,
             effort=effort,
         )
-        effective_prompt = build_turn_prompt(prompt_text, attachments, body.artifact_context)
+        is_first_turn = not bool(topic["agy_conversation_id"])
+        effective_prompt = build_turn_prompt(
+            prompt_text,
+            attachments,
+            body.artifact_context,
+            topic_title=topic["title"] if is_first_turn else "",
+            topic_description=topic["description"] if is_first_turn else "",
+        )
 
         async def event_stream() -> AsyncIterator[str]:
             yield _sse("turn_started", {"turn_id": turn["id"], "attachments": attachments})

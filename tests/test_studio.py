@@ -265,6 +265,14 @@ def test_build_turn_prompt_with_artifact_context() -> None:
     assert "uploads/exam.jpg" in both
     assert f"[Current study tool state: {'x' * 600}]" in both
     assert both.endswith("check")
+    with_topic = build_turn_prompt(
+        "Help me research this topic",
+        [],
+        topic_title="New Deal",
+        topic_description="Focus on WPA and FDIC",
+    )
+    assert "[Topic: New Deal — Notes: Focus on WPA and FDIC]" in with_topic
+    assert with_topic.endswith("Help me research this topic")
 
 
 class CumulativeAgentRunner(FakeAgentRunner):

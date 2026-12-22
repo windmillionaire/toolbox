@@ -1035,6 +1035,28 @@ els.effortSelect.addEventListener("change", async () => {
   });
 });
 
+if (window.visualViewport) {
+  const syncViewportHeight = () => {
+    const vv = window.visualViewport;
+    const kbOpen = vv.height < window.innerHeight - 80;
+    document.documentElement.style.setProperty(
+      "--app-height",
+      kbOpen ? `${Math.round(vv.height)}px` : "100dvh",
+    );
+    if (kbOpen && document.activeElement === els.promptInput) {
+      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+    }
+  };
+  window.visualViewport.addEventListener("resize", syncViewportHeight);
+  window.visualViewport.addEventListener("scroll", syncViewportHeight);
+}
+
+els.promptInput.addEventListener("focus", () => {
+  setTimeout(() => {
+    els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+  }, 150);
+});
+
 els.promptInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();

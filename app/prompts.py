@@ -37,13 +37,34 @@ You are working inside a dedicated topic workspace for a college-level student o
 """
 
 
-def ensure_topic_workspace(users_dir: Path, user_id: str, topic_id: str) -> Path:
+def _render_agents_md(topic_title: str = "", topic_description: str = "") -> str:
+    title = " ".join((topic_title or "").split()).strip()
+    desc = " ".join((topic_description or "").split()).strip()
+    if not title and not desc:
+        return TOPIC_AGENTS_MD
+    lines = ["", "## Current Topic"]
+    if title:
+        lines.append(f"- Title: {title}")
+    if desc:
+        lines.append(f"- Focus / notes: {desc}")
+    return TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
+
+
+def ensure_topic_workspace(
+    users_dir: Path,
+    user_id: str,
+    topic_id: str,
+    *,
+    topic_title: str = "",
+    topic_description: str = "",
+) -> Path:
     topic_dir = (users_dir / user_id / "topics" / topic_id).resolve()
     (topic_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    desired = _render_agents_md(topic_title, topic_description)
     agents_md = topic_dir / "AGENTS.md"
-    if not agents_md.exists() or agents_md.read_text(encoding="utf-8") != TOPIC_AGENTS_MD:
-        agents_md.write_text(TOPIC_AGENTS_MD, encoding="utf-8")
+    if not agents_md.exists() or agents_md.read_text(encoding="utf-8") != desired:
+        agents_md.write_text(desired, encoding="utf-8")
     return topic_dir
 
 
@@ -51,8 +72,18 @@ def build_turn_prompt(
     user_prompt: str,
     attachments: list[str],
     artifact_context: str = "",
+    *,
+    topic_title: str = "",
+    topic_description: str = "",
 ) -> str:
     prefix_parts: list[str] = []
+    title = " ".join((topic_title or "").split()).strip()
+    desc = " ".join((topic_description or "").split()).strip()
+    if title or desc:
+        topic_line = f"Topic: {title}" if title else "Topic"
+        if desc:
+            topic_line += f" — Notes: {desc}"
+        prefix_parts.append(f"[{topic_line}]")
     if attachments:
         listing = "\n".join(f"- uploads/{name}" for name in attachments)
         prefix_parts.append(
