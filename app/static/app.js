@@ -784,7 +784,22 @@ async function sendPrompt(promptText, opts = {}) {
   };
   const ui = renderTurnElement(liveTurn);
   els.turnList.append(ui.wrap);
-  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+
+  let autoScrollTurn = true;
+  const disableAutoScroll = () => { autoScrollTurn = false; };
+  els.chatScroll.addEventListener("wheel", disableAutoScroll, { passive: true });
+  els.chatScroll.addEventListener("touchmove", disableAutoScroll, { passive: true });
+
+  const keepTurnTopInView = () => {
+    if (!autoScrollTurn) return;
+    const scroller = els.chatScroll;
+    const turnTop = scroller.scrollTop
+      + (ui.wrap.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+      - 12;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = Math.max(0, Math.min(maxScroll, turnTop));
+  };
+  keepTurnTopInView();
 
   const turnStartedAt = Date.now();
   const refreshLiveStatus = () => {
@@ -841,7 +856,7 @@ async function sendPrompt(promptText, opts = {}) {
       renderTimer = setTimeout(() => {
         renderTimer = null;
         renderMarkdown(ui.prose, liveTurn.response_md);
-        els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+        keepTurnTopInView();
       }, 65);
     };
 
@@ -878,7 +893,7 @@ async function sendPrompt(promptText, opts = {}) {
           }
           ui.renderSteps(liveTurn.steps);
           refreshLiveStatus();
-          els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+          keepTurnTopInView();
         } else if (evName === "error") {
           liveTurn.error = payload.error || "Agent error";
           const errP = document.createElement("p");
@@ -908,6 +923,7 @@ async function sendPrompt(promptText, opts = {}) {
             renderMarkdown(ui.prose, liveTurn.response_md);
           }
           ui.updateFooter(liveTurn);
+          keepTurnTopInView();
 
           const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
           state.artifacts = payload.artifacts || [];
@@ -936,6 +952,8 @@ async function sendPrompt(promptText, opts = {}) {
     ui.prose.append(errP);
   } finally {
     if (typeof cancelRenderTimer === "function") cancelRenderTimer();
+    els.chatScroll.removeEventListener("wheel", disableAutoScroll);
+    els.chatScroll.removeEventListener("touchmove", disableAutoScroll);
     stopLiveIndicators();
     state.streaming = false;
     els.sendBtn.disabled = false;
