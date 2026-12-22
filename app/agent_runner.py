@@ -78,7 +78,8 @@ class DockerAgyRunner:
         proc: asyncio.subprocess.Process | None = None
 
         try:
-            if user_role == "admin":
+            use_admin_oauth = user_role == "admin" and self.settings.admin_auth_mode != "api_key"
+            if use_admin_oauth:
                 gemini_dir = self.settings.admin_gemini_dir
                 gemini_dir.mkdir(parents=True, exist_ok=True)
                 agy_settings = {

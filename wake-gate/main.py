@@ -1,4 +1,4 @@
-"""Tiny Cloud Run gate that verifies Google Sign-In allowlist before waking devbox."""
+"""Tiny Cloud Run gate that verifies Google Sign-In allowlist before waking the host VM."""
 from __future__ import annotations
 
 import json
@@ -17,10 +17,10 @@ GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 ALLOWED_EMAILS = frozenset(
     e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()
 )
-GCP_PROJECT = os.environ.get("DEVBOX_PROJECT", "cwright-devbox")
-GCP_ZONE = os.environ.get("DEVBOX_ZONE", "us-central1-a")
-GCP_INSTANCE = os.environ.get("DEVBOX_INSTANCE", "devbox")
-STUDY_URL = os.environ.get("STUDY_URL", "https://study.cwright.esq").rstrip("/")
+GCP_PROJECT = os.environ.get("DEVBOX_PROJECT", "").strip()
+GCP_ZONE = os.environ.get("DEVBOX_ZONE", "us-central1-a").strip()
+GCP_INSTANCE = os.environ.get("DEVBOX_INSTANCE", "study-studio").strip()
+STUDY_URL = os.environ.get("STUDY_URL", "").strip().rstrip("/")
 
 
 class WakeRequest(BaseModel):
@@ -154,6 +154,8 @@ def home() -> HTMLResponse:
 
 @app.post("/api/wake")
 def wake(body: WakeRequest) -> dict[str, str]:
+    if not GCP_PROJECT or not GCP_INSTANCE:
+        raise HTTPException(status_code=500, detail="Wake gate VM settings are not configured.")
     try:
         info = id_token.verify_oauth2_token(
             body.credential, google_requests.Request(), GOOGLE_OAUTH_CLIENT_ID
@@ -173,6 +175,8 @@ def wake(body: WakeRequest) -> dict[str, str]:
 
 @app.get("/api/vm-status")
 def vm_status() -> dict[str, str]:
+    if not GCP_PROJECT or not GCP_INSTANCE:
+        raise HTTPException(status_code=500, detail="Wake gate VM settings are not configured.")
     client = compute_v1.InstancesClient()
     inst = client.get(project=GCP_PROJECT, zone=GCP_ZONE, instance=GCP_INSTANCE)
     return {"vm_status": inst.status}

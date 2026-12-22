@@ -13,6 +13,7 @@ from app.sentry_setup import init_sentry
 
 async def main() -> None:
     settings = load_settings()
+    settings.validate_runtime()
     init_sentry(settings)
     studio_port = int(os.environ.get("STUDIO_PORT", "8080"))
     artifact_port = int(os.environ.get("ARTIFACT_PORT", "8081"))

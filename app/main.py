@@ -232,16 +232,23 @@ def create_studio_app(
     @app.get("/api/me")
     def get_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
+        use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
         return {
             "user": user,
             "usage": usage,
             "monthly_limit": cfg.member_monthly_token_limit if user["role"] == "member" else 0,
-            "default_model": cfg.admin_default_model if user["role"] == "admin" else cfg.member_default_model,
+            "default_model": (
+                cfg.admin_default_model
+                if use_admin_models
+                else (cfg.admin_default_model or cfg.member_default_model)
+                if user["role"] == "admin"
+                else cfg.member_default_model
+            ),
             "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
             "default_level": normalize_study_level(user.get("default_level")),
             "available_models": [
                 {"id": mid, "label": label}
-                for mid, label in (ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS)
+                for mid, label in (ADMIN_MODELS if use_admin_models else MEMBER_MODELS)
             ],
             "available_levels": [
                 {"id": lid, "label": label}

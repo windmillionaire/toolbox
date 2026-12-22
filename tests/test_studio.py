@@ -72,17 +72,24 @@ class FakeAgentRunner:
         }
 
 
-def make_settings(tmp_path: Path, *, member_limit: int = 0) -> Settings:
+def make_settings(
+    tmp_path: Path,
+    *,
+    member_limit: int = 0,
+    admin_auth_mode: str = "antigravity",
+    app_secret_key: str = "test-secret-key-not-for-prod",
+    study_origin: str = "https://study.example.com",
+) -> Settings:
     data_dir = tmp_path / "data"
     (data_dir / "users").mkdir(parents=True, exist_ok=True)
     return Settings(
         root_dir=tmp_path,
         data_dir=data_dir,
-        study_origin="https://study.cwright.esq",
-        artifact_origin="https://artifacts.cwright.esq",
-        wake_origin="https://wake.cwright.esq",
+        study_origin=study_origin,
+        artifact_origin="https://artifacts.example.com",
+        wake_origin="https://wake.example.com",
         google_oauth_client_id="test-client-id.apps.googleusercontent.com",
-        app_secret_key="test-secret-key-not-for-prod",
+        app_secret_key=app_secret_key,
         admin_emails=frozenset({"admin@example.com"}),
         member_emails=frozenset({"son@example.com", "daughter@example.com"}),
         gemini_api_key="test-key",
@@ -92,6 +99,7 @@ def make_settings(tmp_path: Path, *, member_limit: int = 0) -> Settings:
         admin_default_effort="high",
         member_monthly_token_limit=member_limit,
         admin_gemini_dir=tmp_path / "admin-gemini",
+        admin_auth_mode=admin_auth_mode,
         agent_image="study-agent:latest",
         sandbox_network="study_sandbox_net",
         activity_touch_path=tmp_path / "last-active",
@@ -145,7 +153,7 @@ def test_user_isolation_and_admin_usage(tmp_path: Path) -> None:
 
     from app.db import Database
     db = Database(settings.db_path)
-    admin = db.upsert_user(email="admin@example.com", name="Caleb", role="admin")
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
     son = db.upsert_user(email="son@example.com", name="Son", role="member")
     daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
 
@@ -223,7 +231,7 @@ def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) 
     assert preview.status_code == 200
     assert "<h1>Exam Review</h1>" in preview.text
     assert preview.headers["x-content-type-options"] == "nosniff"
-    assert "frame-ancestors https://study.cwright.esq" in preview.headers["content-security-policy"]
+    assert "frame-ancestors https://study.example.com" in preview.headers["content-security-policy"]
 
     img_preview = artifact_client.get(f"/p/{token}/uploads/{uploaded_name}")
     assert img_preview.status_code == 200
@@ -321,7 +329,7 @@ def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
     client = TestClient(app)
 
     db = Database(settings.db_path)
-    admin = db.upsert_user(email="admin@example.com", name="Caleb", role="admin")
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
     son = db.upsert_user(email="son@example.com", name="Son", role="member")
     hdrs = {"X-Requested-With": "StudyStudio"}
 
@@ -753,3 +761,31 @@ def test_topic_levels_memory_mid_conversation_update_and_migration(tmp_path: Pat
         headers=hdrs,
     ).json()["topic"]
     assert t2["level"] == "elementary"
+
+
+def test_runtime_secret_guard_and_admin_api_key_mode(tmp_path: Path) -> None:
+    import pytest
+
+    from app.db import Database
+    from app.main import MEMBER_MODELS
+
+    insecure_https = make_settings(tmp_path, app_secret_key="dev-insecure-change-me")
+    with pytest.raises(RuntimeError, match="APP_SECRET_KEY"):
+        insecure_https.validate_runtime()
+
+    local_http = make_settings(
+        tmp_path,
+        app_secret_key="dev-insecure-change-me",
+        study_origin="http://127.0.0.1:8080",
+    )
+    local_http.validate_runtime()
+
+    api_key_settings = make_settings(tmp_path, admin_auth_mode="api_key")
+    api_key_settings.validate_runtime()
+    client = TestClient(create_studio_app(api_key_settings, runner=FakeAgentRunner()))
+    db = Database(api_key_settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+
+    me = client.get("/api/me", cookies=auth_cookie(api_key_settings, admin)).json()
+    assert [m["id"] for m in me["available_models"]] == [mid for mid, _ in MEMBER_MODELS]
+    assert me["default_model"] == "neon"

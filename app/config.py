@@ -55,6 +55,7 @@ class Settings:
     sandbox_network: str
     activity_touch_path: Path
     dev_bypass_email: str
+    admin_auth_mode: str = "antigravity"
     sentry_backend_dsn: str = ""
     sentry_frontend_dsn: str = ""
     sentry_environment: str = "development"
@@ -80,6 +81,16 @@ class Settings:
             return "member"
         return None
 
+    def validate_runtime(self) -> None:
+        weak_keys = {"", "dev-insecure-change-me", "replace-me"}
+        if self.secure_cookies and (
+            self.app_secret_key in weak_keys or len(self.app_secret_key) < 16
+        ):
+            raise RuntimeError(
+                "Refusing to start on HTTPS with a missing or default APP_SECRET_KEY. "
+                "Generate one with: python3 -c \"import secrets; print(secrets.token_hex(32))\""
+            )
+
 
 def load_settings(root_dir: Path | None = None) -> Settings:
     root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
@@ -91,12 +102,15 @@ def load_settings(root_dir: Path | None = None) -> Settings:
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "users").mkdir(parents=True, exist_ok=True)
 
+    raw_admin_auth = os.environ.get("ADMIN_AUTH_MODE", "antigravity").strip().lower()
+    admin_auth_mode = "api_key" if raw_admin_auth in {"api_key", "api-key", "gemini"} else "antigravity"
+
     return Settings(
         root_dir=root,
         data_dir=data_dir,
         study_origin=os.environ.get("STUDY_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
         artifact_origin=os.environ.get("ARTIFACT_ORIGIN", "http://127.0.0.1:8081").rstrip("/"),
-        wake_origin=os.environ.get("WAKE_ORIGIN", "https://wake.cwright.esq").rstrip("/"),
+        wake_origin=os.environ.get("WAKE_ORIGIN", "").rstrip("/"),
         google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
         app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
         admin_emails=_csv_emails(os.environ.get("ADMIN_EMAILS")),
@@ -110,6 +124,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         admin_gemini_dir=Path(
             os.environ.get("ADMIN_GEMINI_DIR", str(Path.home() / ".gemini-study-admin"))
         ).expanduser(),
+        admin_auth_mode=admin_auth_mode,
         agent_image=os.environ.get("STUDY_AGENT_IMAGE", "study-agent:latest").strip(),
         sandbox_network=os.environ.get("STUDY_SANDBOX_NETWORK", "study_sandbox_net").strip(),
         activity_touch_path=Path(

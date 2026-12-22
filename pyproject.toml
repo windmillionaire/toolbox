@@ -5,8 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "study-studio"
 version = "0.1.0"
-description = "Personal Research & Study Studio powered by Antigravity"
-requires-python = ">=3.14"
+description = "Self-hosted Research & Study Studio powered by Antigravity"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",

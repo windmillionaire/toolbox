@@ -1,4 +1,8 @@
 .env
+.env.*
+!.env.example
+*.swp
+*.swo
 .venv/
 __pycache__/
 *.pyc
@@ -10,5 +14,6 @@ data/
 *.db-shm
 
 *.egg-info/
+.wrangler/
 worker/node_modules/
 worker/.cloudflare/

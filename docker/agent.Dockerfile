@@ -21,11 +21,24 @@ RUN python3 -m venv /opt/study-venv \
 ENV PATH="/opt/study-venv/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV MPLBACKEND="Agg"
 
-# Match devbox swifty uid/gid (1001:1002) for clean workspace bind mounts
-RUN groupadd -g 1002 student \
-  && useradd -m -u 1001 -g 1002 -s /bin/bash student \
+# Match the host user's UID/GID for clean workspace bind mounts:
+#   docker build --build-arg HOST_UID=$(id -u) --build-arg HOST_GID=$(id -g) -f docker/agent.Dockerfile -t study-agent:latest .
+ARG HOST_UID=1000
+ARG HOST_GID=1000
+RUN existing_user="$(getent passwd "${HOST_UID}" | cut -d: -f1 || true)"; \
+  if [ -n "${existing_user}" ] && [ "${existing_user}" != "student" ]; then \
+    userdel -r "${existing_user}" 2>/dev/null || userdel "${existing_user}"; \
+  fi; \
+  existing_group="$(getent group "${HOST_GID}" | cut -d: -f1 || true)"; \
+  if [ -z "${existing_group}" ]; then \
+    groupadd -g "${HOST_GID}" student; \
+    target_group="student"; \
+  else \
+    target_group="${existing_group}"; \
+  fi; \
+  useradd -m -u "${HOST_UID}" -g "${target_group}" -s /bin/bash student \
   && mkdir -p /workspace /home/student/.gemini \
-  && chown -R 1001:1002 /workspace /home/student
+  && chown -R "${HOST_UID}:${HOST_GID}" /workspace /home/student
 
-USER 1001:1002
+USER ${HOST_UID}:${HOST_GID}
 WORKDIR /workspace
