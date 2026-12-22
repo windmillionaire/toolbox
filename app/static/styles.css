@@ -879,12 +879,16 @@ dialog h1 {
   width: min(640px, calc(100vw - 2rem));
 }
 
-.workspace.artifact-expanded {
+.app-shell.artifact-expanded .topbar {
+  display: none;
+}
+
+.app-shell.artifact-expanded .workspace {
   grid-template-columns: 1fr;
 }
 
-.workspace.artifact-expanded .sidebar,
-.workspace.artifact-expanded .chat-pane {
+.app-shell.artifact-expanded .sidebar,
+.app-shell.artifact-expanded .chat-pane {
   display: none;
 }
 

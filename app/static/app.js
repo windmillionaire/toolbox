@@ -79,7 +79,6 @@ const els = {
   artifactTabs: $("artifact-tabs"),
   artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
-  artifactOpenLink: $("artifact-open-link"),
   studioToast: $("studio-toast"),
   artifactEmpty: $("artifact-empty"),
   artifactFrame: $("artifact-frame"),
@@ -303,7 +302,6 @@ function renderArtifacts() {
     els.artifactEmpty.hidden = false;
     els.artifactExpandBtn.hidden = true;
     els.artifactReloadBtn.hidden = true;
-    els.artifactOpenLink.hidden = true;
     setArtifactExpanded(false);
   }
 }
@@ -317,9 +315,6 @@ function openPreview(relPath, label = "") {
   els.artifactFrame.src = url;
   els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
-  els.artifactOpenLink.hidden = false;
-  els.artifactOpenLink.href = url;
-  els.artifactOpenLink.title = label || relPath;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
     tab.classList.toggle("active", tab.textContent === label);
   }
@@ -511,7 +506,7 @@ function showToast(msg) {
 }
 
 function setArtifactExpanded(expanded) {
-  els.workspace.classList.toggle("artifact-expanded", expanded);
+  els.appShell.classList.toggle("artifact-expanded", expanded);
   els.artifactExpandBtn.textContent = expanded ? "Split view" : "Expand";
   els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
 }
@@ -835,8 +830,18 @@ for (const card of document.querySelectorAll(".starter-card")) {
 }
 
 els.artifactExpandBtn.addEventListener("click", () => {
-  const next = !els.workspace.classList.contains("artifact-expanded");
+  const next = !els.appShell.classList.contains("artifact-expanded");
   setArtifactExpanded(next);
+});
+
+window.addEventListener("keydown", (event) => {
+  if (
+    event.key === "Escape" &&
+    els.appShell.classList.contains("artifact-expanded") &&
+    !document.querySelector("dialog[open]")
+  ) {
+    setArtifactExpanded(false);
+  }
 });
 
 els.artifactReloadBtn.addEventListener("click", () => {
