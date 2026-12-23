@@ -28,8 +28,8 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 CSP_HEADER = (
     "default-src 'self'; "
-    "script-src 'self' https://accounts.google.com/gsi/client; "
-    "style-src 'self' https://accounts.google.com/gsi/style; "
+    "script-src 'self' https://accounts.google.com/gsi/client https://accounts.google.com/gsi/; "
+    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; "
     "frame-src https://accounts.google.com/gsi/; "
     "connect-src 'self' https://accounts.google.com/gsi/; "
     "img-src 'self' https://*.googleusercontent.com data:; "
@@ -128,6 +128,7 @@ def create_app(
         return user, snap
 
     @app.get("/healthz")
+    @app.get("/api/health")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
 
