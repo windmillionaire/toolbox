@@ -131,6 +131,16 @@ class TargetsReplaceRequest(BaseModel):
     buckets: list[TargetBucketPayload]
 
 
+class OutsideAssetPayload(BaseModel):
+    id: str = ""
+    name: str = Field(..., min_length=1, max_length=100)
+    category: str = "primary_residence"
+    estimated_value_usd: float = Field(default=0.0, ge=0.0)
+    debt_usd: float = Field(default=0.0, ge=0.0)
+    annual_cashflow_usd: float | None = None
+    notes: str = ""
+
+
 class PolicyUpdateRequest(BaseModel):
     review_cadence: str | None = None
     last_reviewed_at: str | None = None
@@ -144,6 +154,10 @@ class PolicyUpdateRequest(BaseModel):
     min_trade_usd: float | None = None
     legacy_handling_mode: str | None = None
     whatif_basis: str | None = None
+    current_age: int | None = Field(default=None, ge=1, le=120)
+    annual_spending_usd: float | None = Field(default=None, ge=0.0)
+    other_annual_income_usd: float | None = Field(default=None, ge=0.0)
+    outside_assets: list[OutsideAssetPayload] | None = None
     ips_notes: str | None = None
 
 
@@ -1069,7 +1083,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/api/policy")
     def update_policy(body: PolicyUpdateRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        policy = db.update_policy(user["id"], body.model_dump(exclude_none=True))
+        policy = db.update_policy(user["id"], body.model_dump(exclude_unset=True))
         return {"policy": policy}
 
     @app.put("/api/classifications")

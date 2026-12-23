@@ -86,6 +86,7 @@
 
         <div class="advisor-prompts">
           <button type="button" class="btn btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves.">Explain drift</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves.">Raise cash</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are.">Review bonds</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules.">Formalize plan</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?">Review What-If</button>
@@ -316,6 +317,39 @@
               <label for="pol-ips">Investment Policy Statement (IPS) Notes</label>
               <textarea id="pol-ips" placeholder="e.g., Rebalance quarterly using new cash first; keep flyers under 5% total and individual names under 2.5%; hold bonds in 401(k)/IRA."></textarea>
             </div>
+          </div>
+
+          <div class="card" id="outside-balance-card">
+            <div class="card-header">
+              <div>
+                <h2>Life Context &amp; Outside Balance Sheet (Optional)</h2>
+                <p class="muted">
+                  Excluded from brokerage allocation &amp; drift math — shared with the AI Advisor for safe spending rates, fixed-income runway, and real-estate exposure context.
+                </p>
+              </div>
+              <div class="row-inline">
+                <span id="outside-equity-pill" class="pill num">Outside Equity: $0</span>
+                <button type="button" id="add-outside-asset-btn" class="btn btn-sm">+ Add Real Estate / Asset</button>
+                <button type="button" id="save-context-btn" class="btn btn-primary btn-sm">Save Context</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="ctx-age">Current Age</label>
+                <input id="ctx-age" type="number" min="18" max="110" step="1" placeholder="e.g. 50">
+              </div>
+              <div class="field">
+                <label for="ctx-spending">Target Annual Spending ($/yr)</label>
+                <input id="ctx-spending" type="number" min="0" step="5000" placeholder="Optional — for safe withdrawal &amp; runway math">
+              </div>
+              <div class="field">
+                <label for="ctx-income">Other Annual Income ($/yr)</label>
+                <input id="ctx-income" type="number" min="0" step="1000" placeholder="e.g. rent, consulting, pension (0 if none)">
+              </div>
+            </div>
+
+            <div id="outside-assets-wrap"></div>
           </div>
         </section>
 

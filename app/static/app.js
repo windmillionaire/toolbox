@@ -28,6 +28,7 @@ const state = {
   chatAttachments: [],
   chatStreaming: false,
   bucketsDraft: [],
+  outsideAssetsDraft: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -462,6 +463,7 @@ function updatePricingButtons() {
 async function refreshOverview() {
   state.overview = await api(`/api/portfolio/overview?pricing_mode=${state.pricingMode}`);
   state.bucketsDraft = structuredClone(state.overview.target_buckets || []);
+  state.outsideAssetsDraft = structuredClone(state.overview.policy?.outside_assets || []);
   renderAllFromOverview();
 }
 
@@ -484,6 +486,7 @@ function renderAllFromOverview() {
   renderAccountsList();
   renderTargetsEditor();
   populatePolicyForm();
+  renderOutsideAssetsEditor();
   populateWhatIfSelectors();
 }
 
@@ -499,15 +502,21 @@ function renderOverviewTab() {
     .reduce((acc, tb) => acc + Number(tb.pct || 0), 0);
 
   const hasLegacy = Number(ov.legacy_value_usd || 0) > 0;
+  const outsideNetEquity = (ov.policy?.outside_assets || []).reduce(
+    (acc, a) => acc + Math.max(0, Number(a.estimated_value_usd || 0) - Number(a.debt_usd || 0)),
+    0,
+  );
+  const outsideNote = outsideNetEquity > 0 ? ` · +${fmtUsd(outsideNetEquity)} outside equity` : "";
   const kpiCards = [
     {
-      label: hasLegacy ? "Total Net Worth" : ov.pricing_mode === "live" ? "Estimated Live Value" : "Statement Value",
+      label: hasLegacy ? "Total Investable Net Worth" : ov.pricing_mode === "live" ? "Estimated Live Value" : "Statement Value",
       val: fmtUsd(ov.total_value_usd),
-      sub: hasLegacy
-        ? `Core ${fmtUsd(ov.core_value_usd)} · Legacy ${fmtUsd(ov.legacy_value_usd)} (${fmtPct(ov.legacy_pct_of_total)})`
-        : ov.pricing_mode === "live"
-          ? `${fmtUsd(ov.live_delta_usd, true)} vs statements (${ov.live_priced_count}/${ov.total_quoted_eligible} live)`
-          : `${ov.accounts.length} account(s) · ${ov.holdings.length} holding(s)`,
+      sub:
+        (hasLegacy
+          ? `Core ${fmtUsd(ov.core_value_usd)} · Legacy ${fmtUsd(ov.legacy_value_usd)} (${fmtPct(ov.legacy_pct_of_total)})`
+          : ov.pricing_mode === "live"
+            ? `${fmtUsd(ov.live_delta_usd, true)} vs statements (${ov.live_priced_count}/${ov.total_quoted_eligible} live)`
+            : `${ov.accounts.length} account(s) · ${ov.holdings.length} holding(s)`) + outsideNote,
     },
     {
       label: hasLegacy && ov.legacy_handling_mode === "carve_out" ? "Core Drift Status" : "Drift Status",
@@ -1697,6 +1706,51 @@ function wireTargetsAndPolicy() {
       showToast(err.message, true);
     }
   });
+
+  $("add-outside-asset-btn").addEventListener("click", () => {
+    state.outsideAssetsDraft.push({
+      id: "",
+      name: "",
+      category: "primary_residence",
+      estimated_value_usd: 0,
+      debt_usd: 0,
+      annual_cashflow_usd: null,
+      notes: "",
+    });
+    renderOutsideAssetsEditor();
+  });
+
+  $("save-context-btn").addEventListener("click", async () => {
+    const rawAge = $("ctx-age").value.trim();
+    const rawSpend = $("ctx-spending").value.trim();
+    const rawInc = $("ctx-income").value.trim();
+    const cleanAssets = state.outsideAssetsDraft
+      .filter((a) => (a.name || "").trim().length > 0)
+      .map((a) => ({
+        id: a.id || "",
+        name: (a.name || "").trim(),
+        category: a.category || "primary_residence",
+        estimated_value_usd: Math.max(0, Number(a.estimated_value_usd) || 0),
+        debt_usd: Math.max(0, Number(a.debt_usd) || 0),
+        annual_cashflow_usd: a.annual_cashflow_usd === "" || a.annual_cashflow_usd === null ? null : Number(a.annual_cashflow_usd),
+        notes: (a.notes || "").trim(),
+      }));
+    try {
+      await api("/api/policy", {
+        method: "PATCH",
+        body: {
+          current_age: rawAge === "" ? null : parseInt(rawAge, 10),
+          annual_spending_usd: rawSpend === "" ? null : parseFloat(rawSpend),
+          other_annual_income_usd: rawInc === "" ? 0 : parseFloat(rawInc),
+          outside_assets: cleanAssets,
+        },
+      });
+      await refreshOverview();
+      showToast("Saved life context & outside balance sheet.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 function updateTargetsSumPill() {
@@ -1832,6 +1886,135 @@ function populatePolicyForm() {
   $("pol-legacy-mode").value = p.legacy_handling_mode || "carve_out";
   $("pol-whatif-basis").value = p.whatif_basis || "core";
   $("pol-ips").value = p.ips_notes || "";
+  $("ctx-age").value = p.current_age != null ? String(p.current_age) : "";
+  $("ctx-spending").value = p.annual_spending_usd != null ? String(p.annual_spending_usd) : "";
+  $("ctx-income").value = p.other_annual_income_usd ? String(p.other_annual_income_usd) : "";
+}
+
+function updateOutsideEquityPill() {
+  const pill = $("outside-equity-pill");
+  if (!pill) return;
+  const netEq = (state.outsideAssetsDraft || []).reduce(
+    (acc, a) => acc + Math.max(0, Number(a.estimated_value_usd || 0) - Number(a.debt_usd || 0)),
+    0,
+  );
+  pill.textContent = `Outside Equity: ${fmtUsd(netEq)}`;
+}
+
+function renderOutsideAssetsEditor() {
+  const wrap = $("outside-assets-wrap");
+  if (!wrap) return;
+  wrap.replaceChildren();
+  updateOutsideEquityPill();
+
+  if (!state.outsideAssetsDraft.length) {
+    wrap.append(
+      el("p", {
+        className: "muted",
+        style: { fontSize: "0.84rem" },
+        textContent: "No outside real estate or illiquid assets listed yet. Click '+ Add Real Estate / Asset' above (or ask the AI Advisor to add them for you).",
+      }),
+    );
+    return;
+  }
+
+  const tbody = el("tbody");
+  state.outsideAssetsDraft.forEach((a, idx) => {
+    const nameIn = el("input", { type: "text", value: a.name || "", placeholder: "e.g. Primary Home, Condo" });
+    nameIn.addEventListener("input", () => { a.name = nameIn.value; });
+
+    const catSel = el(
+      "select",
+      {},
+      el("option", { value: "primary_residence", textContent: "Primary Residence" }),
+      el("option", { value: "secondary_residence", textContent: "Second Home / Condo" }),
+      el("option", { value: "investment_real_estate", textContent: "Investment Real Estate" }),
+      el("option", { value: "private_equity", textContent: "Private Equity / Business" }),
+      el("option", { value: "other", textContent: "Other Illiquid Asset" }),
+    );
+    catSel.value = a.category || "primary_residence";
+    catSel.addEventListener("change", () => { a.category = catSel.value; });
+
+    const valIn = el("input", { type: "number", step: "10000", min: "0", value: a.estimated_value_usd ?? "", placeholder: "Est. Value", style: { maxWidth: "130px" } });
+    valIn.addEventListener("input", () => {
+      a.estimated_value_usd = parseFloat(valIn.value) || 0;
+      updateOutsideEquityPill();
+    });
+
+    const debtIn = el("input", { type: "number", step: "5000", min: "0", value: a.debt_usd ?? 0, placeholder: "0", style: { maxWidth: "115px" } });
+    debtIn.addEventListener("input", () => {
+      a.debt_usd = parseFloat(debtIn.value) || 0;
+      updateOutsideEquityPill();
+    });
+
+    const cfIn = el("input", {
+      type: "number",
+      step: "1000",
+      value: a.annual_cashflow_usd ?? "",
+      placeholder: "-tax/HOA or +rent",
+      style: { maxWidth: "135px" },
+    });
+    cfIn.addEventListener("input", () => {
+      a.annual_cashflow_usd = cfIn.value === "" ? null : parseFloat(cfIn.value);
+    });
+
+    const noteIn = el("input", { type: "text", value: a.notes || "", placeholder: "Paid off, HOA/tax note..." });
+    noteIn.addEventListener("input", () => { a.notes = noteIn.value; });
+
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el("td", {}, nameIn),
+        el("td", {}, catSel),
+        el("td", {}, valIn),
+        el("td", {}, debtIn),
+        el("td", {}, cfIn),
+        el("td", {}, noteIn),
+        el(
+          "td",
+          {},
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm text-danger",
+            textContent: "✕",
+            "aria-label": `Remove ${a.name || "asset"}`,
+            onClick: () => {
+              state.outsideAssetsDraft.splice(idx, 1);
+              renderOutsideAssetsEditor();
+            },
+          }),
+        ),
+      ),
+    );
+  });
+
+  wrap.append(
+    el(
+      "div",
+      { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Outside real estate and illiquid assets" },
+      el(
+        "table",
+        {},
+        el(
+          "thead",
+          {},
+          el(
+            "tr",
+            {},
+            el("th", { textContent: "Asset" }),
+            el("th", { textContent: "Category" }),
+            el("th", { textContent: "Est. Value ($)" }),
+            el("th", { textContent: "Debt ($)" }),
+            el("th", { textContent: "Annual Cashflow ($)" }),
+            el("th", { textContent: "Notes" }),
+            el("th", { textContent: "" }),
+          ),
+        ),
+        tbody,
+      ),
+    ),
+  );
 }
 
 // ── Persistent Execution To-Do Checklists ─────────────────────────────────────

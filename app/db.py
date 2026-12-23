@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS policy_settings (
     min_trade_usd REAL NOT NULL DEFAULT 250.0,
     legacy_handling_mode TEXT NOT NULL DEFAULT 'carve_out',
     whatif_basis TEXT NOT NULL DEFAULT 'core',
+    current_age INTEGER,
+    annual_spending_usd REAL,
+    other_annual_income_usd REAL NOT NULL DEFAULT 0.0,
+    outside_assets_json TEXT NOT NULL DEFAULT '[]',
     ips_notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
@@ -374,6 +378,10 @@ class Database:
         migrations = [
             ("policy_settings", "legacy_handling_mode", "TEXT NOT NULL DEFAULT 'carve_out'"),
             ("policy_settings", "whatif_basis", "TEXT NOT NULL DEFAULT 'core'"),
+            ("policy_settings", "current_age", "INTEGER"),
+            ("policy_settings", "annual_spending_usd", "REAL"),
+            ("policy_settings", "other_annual_income_usd", "REAL NOT NULL DEFAULT 0.0"),
+            ("policy_settings", "outside_assets_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("accounts", "is_auto_rebalancing", "INTEGER NOT NULL DEFAULT 0"),
             ("holdings", "rebalance_policy", "TEXT NOT NULL DEFAULT 'normal'"),
             ("holdings", "daf_priority", "INTEGER NOT NULL DEFAULT 0"),
@@ -468,6 +476,46 @@ class Database:
 
     # ── Policy Settings ───────────────────────────────────────────────────────
 
+    @staticmethod
+    def _hydrate_policy(d: dict[str, Any]) -> dict[str, Any]:
+        raw_assets = d.pop("outside_assets_json", "[]")
+        try:
+            assets = json.loads(raw_assets or "[]")
+            d["outside_assets"] = assets if isinstance(assets, list) else []
+        except json.JSONDecodeError:
+            d["outside_assets"] = []
+        d["other_annual_income_usd"] = float(d.get("other_annual_income_usd") or 0.0)
+        return d
+
+    @staticmethod
+    def _normalize_outside_assets(items: Any) -> list[dict[str, Any]]:
+        if not isinstance(items, list):
+            return []
+        cleaned: list[dict[str, Any]] = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()[:100]
+            if not name:
+                continue
+            cat = str(raw.get("category") or "primary_residence").strip()[:40]
+            est_val = round(max(0.0, float(raw.get("estimated_value_usd") or 0.0)), 2)
+            debt = round(max(0.0, float(raw.get("debt_usd") or 0.0)), 2)
+            cf_raw = raw.get("annual_cashflow_usd")
+            cf = None if cf_raw in (None, "") else round(float(cf_raw), 2)
+            cleaned.append(
+                {
+                    "id": str(raw.get("id") or new_id("ast")),
+                    "name": name,
+                    "category": cat,
+                    "estimated_value_usd": est_val,
+                    "debt_usd": debt,
+                    "annual_cashflow_usd": cf,
+                    "notes": str(raw.get("notes") or "").strip()[:300],
+                }
+            )
+        return cleaned
+
     def get_policy(self, user_id: str) -> dict[str, Any]:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM policy_settings WHERE user_id = ?", (user_id,)).fetchone()
@@ -475,7 +523,7 @@ class Database:
                 now = utc_now()
                 self._ensure_user_defaults_in_tx(conn, user_id, now)
                 row = conn.execute("SELECT * FROM policy_settings WHERE user_id = ?", (user_id,)).fetchone()
-            return dict(row)
+            return self._hydrate_policy(dict(row))
 
     def update_policy(self, user_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         allowed = {
@@ -491,9 +539,24 @@ class Database:
             "min_trade_usd",
             "legacy_handling_mode",
             "whatif_basis",
+            "current_age",
+            "annual_spending_usd",
+            "other_annual_income_usd",
             "ips_notes",
         }
-        filtered = {k: v for k, v in patch.items() if k in allowed}
+        filtered: dict[str, Any] = {}
+        for k, v in patch.items():
+            if k in allowed:
+                if k == "current_age":
+                    filtered[k] = None if v in (None, "") else int(v)
+                elif k == "annual_spending_usd":
+                    filtered[k] = None if v in (None, "") else round(max(0.0, float(v)), 2)
+                elif k == "other_annual_income_usd":
+                    filtered[k] = 0.0 if v in (None, "") else round(max(0.0, float(v)), 2)
+                else:
+                    filtered[k] = v
+        if "outside_assets" in patch:
+            filtered["outside_assets_json"] = json.dumps(self._normalize_outside_assets(patch["outside_assets"]))
         filtered["updated_at"] = utc_now()
         with self._conn() as conn:
             self._ensure_user_defaults_in_tx(conn, user_id, filtered["updated_at"])
@@ -501,7 +564,7 @@ class Database:
             vals = list(filtered.values()) + [user_id]
             conn.execute(f"UPDATE policy_settings SET {cols} WHERE user_id = ?", vals)
             row = conn.execute("SELECT * FROM policy_settings WHERE user_id = ?", (user_id,)).fetchone()
-            return dict(row)
+            return self._hydrate_policy(dict(row))
 
     # ── Target Buckets ────────────────────────────────────────────────────────
 

@@ -158,6 +158,73 @@ def build_advisor_prompt(
             + (f"- Implied Breakeven Inflation: {be_s}\n" if be_s else "")
         )
 
+    # Life Context & Outside Balance Sheet (excluded from brokerage allocation math!)
+    outside_assets = policy.get("outside_assets") or []
+    cur_age = policy.get("current_age")
+    ann_spend = policy.get("annual_spending_usd")
+    other_inc = float(policy.get("other_annual_income_usd") or 0.0)
+    life_lines: list[str] = []
+    if cur_age is not None:
+        life_lines.append(f"- Current Age: {cur_age}")
+    if ann_spend is not None and float(ann_spend) > 0:
+        spend_f = float(ann_spend)
+        net_draw = max(0.0, spend_f - other_inc)
+        tot_inv = float(overview.get("total_value_usd") or 0.0)
+        core_inv = float(overview.get("core_value_usd") or tot_inv)
+        wr_tot = (net_draw / tot_inv * 100.0) if tot_inv > 0 else 0.0
+        wr_core = (net_draw / core_inv * 100.0) if core_inv > 0 else 0.0
+        # Estimate fixed-income + cash runway across investable holdings
+        fi_cash_usd = sum(
+            float(h.get("effective_value_usd") or 0.0)
+            for h in all_holdings
+            if h.get("is_cash")
+            or h.get("asset_kind") in {"bond", "cash"}
+            or any(
+                k in str(sp.get("bucket_name") or "").lower()
+                for sp in (h.get("splits") or [])
+                for k in ("bond", "treasur", "tips", "cash")
+            )
+        )
+        runway_txt = f" | Est. Fixed-Income + Cash Runway: {fi_cash_usd / net_draw:.1f} yrs (${fi_cash_usd:,.0f})" if net_draw > 0 else ""
+        inc_txt = f" (less ${other_inc:,.0f}/yr other income -> ${net_draw:,.0f}/yr net portfolio draw)" if other_inc > 0 else ""
+        life_lines.append(
+            f"- Target Annual Spending: ${spend_f:,.0f}/yr{inc_txt} | Implied Withdrawal Rate: {wr_tot:.2f}% of Total Investable (${wr_core:.2f}% of Core){runway_txt}"
+        )
+    elif other_inc > 0:
+        life_lines.append(f"- Other Annual Income: ${other_inc:,.0f}/yr")
+
+    if outside_assets:
+        total_out_val = 0.0
+        total_out_debt = 0.0
+        asset_lines: list[str] = []
+        for ast in outside_assets:
+            val = float(ast.get("estimated_value_usd") or 0.0)
+            debt = float(ast.get("debt_usd") or 0.0)
+            eq = max(0.0, val - debt)
+            total_out_val += val
+            total_out_debt += debt
+            cf = ast.get("annual_cashflow_usd")
+            cf_txt = f", cashflow {float(cf):+,.0f}/yr" if cf not in (None, 0, 0.0) else ""
+            debt_txt = f", debt ${debt:,.0f}" if debt > 0 else ", paid off"
+            note_txt = f" — {ast['notes']}" if ast.get("notes") else ""
+            asset_lines.append(
+                f"  - {ast['name']} ({ast.get('category', 'other')}): est. ${val:,.0f}{debt_txt} (net equity ${eq:,.0f}{cf_txt}){note_txt}"
+            )
+        net_outside = max(0.0, total_out_val - total_out_debt)
+        combined_nw = float(overview.get("total_value_usd") or 0.0) + net_outside
+        life_lines.append(
+            f"- Outside / Illiquid Assets (excluded from brokerage allocation targets): ${net_outside:,.0f} net equity (${total_out_val:,.0f} value, ${total_out_debt:,.0f} debt) | Combined Total Net Worth: ${combined_nw:,.0f}"
+        )
+        life_lines.extend(asset_lines)
+
+    life_block = (
+        "\n### Life Context & Outside Balance Sheet (Excluded from Brokerage Allocation)\n"
+        + "\n".join(life_lines)
+        + "\n"
+        if life_lines
+        else ""
+    )
+
     active_tab = (client_context or {}).get("active_tab", "overview")
 
     return f"""You are a sharp, candid personal Portfolio & Asset Allocation Advisor inside Portfolio Planner.
@@ -186,7 +253,7 @@ Never invent numbers — rely strictly on the verified deterministic portfolio s
 
 ### Policy Guardrail Checks
 {chr(10).join(guardrail_lines)}
-{curve_block}{plan_block}{whatif_block}{attach_block}
+{life_block}{curve_block}{plan_block}{whatif_block}{attach_block}
 
 ## Pasted Broker Tables / Bond Finder Screenshots
 When the user pastes a broker screener table, bond-finder output, or screenshot (e.g. Schwab Fixed Income / US Treasuries / TIPS / CDs / ETFs):
@@ -200,7 +267,7 @@ If (and ONLY if) the user asks to change their target buckets, update policy rul
 Allowed `proposal_type` values and payload shapes:
 1. `update_targets`: `{{"buckets": [...]}}` — supports flat OR nested parent/child buckets using `parent_slug`!
    - IMPORTANT for nested plans (e.g., `Equities 70%` with child `US Large Cap 10% of Equities`): emit the parent bucket (`{{"slug": "equities", "name": "Equities", "target_pct": 70, "color": "#1c6b5e"}}`) AND each child bucket with `"parent_slug": "equities"` and its **total-portfolio `target_pct`** (`0.70 * 10 = 7.0`). All leaf buckets' `target_pct` MUST sum to 100.0! Include helpful `proxy_tickers` for each leaf bucket when obvious (e.g. `VOO`/`SCHX`, `AVUV`/`VBR`, `SCHP`/`TIP`).
-2. `update_policy`: `{{"review_cadence": "annual", "drift_abs_threshold_pct": 3.0, "max_flyer_sleeve_pct": 5.0, "max_single_stock_pct": 2.5, "ips_notes": "..."}}` (capture any rebalancing methodology, withdrawal rules, or TLH notes in `ips_notes`!)
+2. `update_policy`: `{{"review_cadence": "annual", "drift_abs_threshold_pct": 3.0, "max_flyer_sleeve_pct": 5.0, "max_single_stock_pct": 2.5, "current_age": 48, "annual_spending_usd": 200000, "other_annual_income_usd": 0, "outside_assets": [{{"name": "Primary Home", "category": "primary_residence", "estimated_value_usd": 1200000, "debt_usd": 0, "annual_cashflow_usd": -18000, "notes": "Paid off"}}], "ips_notes": "..."}}` (you can update planning profile, outside real-estate/illiquid assets, or IPS notes in 1 click!)
 3. `classify_holding`: `{{"symbol_key": "VFIFX", "display_name": "Vanguard Target Retirement 2050", "asset_kind": "target_date", "splits": [{{"bucket_slug": "us_equity", "weight_pct": 54}}, {{"bucket_slug": "intl_equity", "weight_pct": 36}}, {{"bucket_slug": "bonds", "weight_pct": 10}}]}}`
 4. `create_whatif`: `{{"name": "MU 1.5% Flyer", "ticker": "MU", "funding_source": "new_cash", "sizing_mode": "pct_portfolio", "sizing_value": 1.5}}`
 5. `add_rebalance_action`: `{{"account_id": "...", "action": "buy", "ticker": "MU", "bucket_name": "Flyers", "amount_usd": 3000, "rationale": "...", "tax_note": "..."}}`

@@ -386,5 +386,69 @@ def test_chat_thread_history_switch_and_delete(tmp_path: Path) -> None:
     assert deleted.json()["thread"]["id"] == t1["id"]
 
 
+def test_life_context_outside_assets_policy_and_advisor_runway(tmp_path: Path) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # Seed sample brokerage portfolio (~$230k investable)
+    client.post("/api/demo/seed")
+    ov_before = client.get("/api/portfolio/overview").json()
+    investable_before = ov_before["total_value_usd"]
+
+    patch = client.patch(
+        "/api/policy",
+        json={
+            "current_age": 50,
+            "annual_spending_usd": 120000.0,
+            "other_annual_income_usd": 20000.0,
+            "outside_assets": [
+                {
+                    "name": "Primary Home",
+                    "category": "primary_residence",
+                    "estimated_value_usd": 900000.0,
+                    "debt_usd": 0.0,
+                    "annual_cashflow_usd": -14000.0,
+                    "notes": "Paid off",
+                },
+                {
+                    "name": "City Condo",
+                    "category": "secondary_residence",
+                    "estimated_value_usd": 600000.0,
+                    "debt_usd": 0.0,
+                    "annual_cashflow_usd": -12000.0,
+                    "notes": "Paid off",
+                },
+            ],
+        },
+    )
+    assert patch.status_code == 200
+    pol = patch.json()["policy"]
+    assert pol["current_age"] == 50
+    assert pol["annual_spending_usd"] == 120000.0
+    assert len(pol["outside_assets"]) == 2
+
+    # Outside assets MUST NOT alter investable brokerage totals or allocation percentages
+    ov_after = client.get("/api/portfolio/overview").json()
+    assert ov_after["total_value_usd"] == investable_before
+
+    # Advisor prompt includes outside equity, combined net worth, withdrawal rate, and fixed-income runway
+    prompt = build_advisor_prompt(
+        user_message="How much can I spend per year without worrying?",
+        overview=ov_after,
+        policy=pol,
+        target_buckets=ov_after["target_buckets"],
+        active_plan=None,
+        client_context={},
+    )
+    assert "Life Context & Outside Balance Sheet" in prompt
+    assert "Current Age: 50" in prompt
+    assert "Target Annual Spending: $120,000/yr" in prompt
+    assert "Fixed-Income + Cash Runway" in prompt
+    assert "$1,500,000 net equity" in prompt
+    assert "Primary Home" in prompt and "City Condo" in prompt
+
+
+
 
 
