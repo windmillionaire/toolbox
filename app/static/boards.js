@@ -87,6 +87,14 @@ export function authorColor(email = "") {
   return AUTHOR_PALETTE[Math.abs(hash) % AUTHOR_PALETTE.length];
 }
 
+const NO_AUTOFILL_ATTRS = {
+  autocomplete: "off",
+  "data-1p-ignore": "true",
+  "data-lpignore": "true",
+  "data-bwignore": "true",
+  "data-form-type": "other",
+};
+
 export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }) {
   const box = el("div", { className: "quick-ask-box" });
   if (presets.length) {
@@ -106,7 +114,7 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
     }
     box.append(presetRow);
   }
-  const input = el("input", { type: "text", placeholder, maxlength: 500 });
+  const input = el("input", { type: "text", placeholder, maxlength: 500, ...NO_AUTOFILL_ATTRS });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.stopPropagation();
@@ -117,6 +125,7 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
   });
   const form = el("form", {
     className: "comment-form",
+    autocomplete: "off",
     onSubmit: (ev) => {
       ev.preventDefault();
       const q = input.value.trim();
@@ -166,7 +175,7 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
     }
     box.append(list);
   }
-  const input = el("input", { type: "text", placeholder, maxlength: 1000 });
+  const input = el("input", { type: "text", placeholder, maxlength: 1000, ...NO_AUTOFILL_ATTRS });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       if (event.isComposing || event.keyCode === 229) {
@@ -176,6 +185,7 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
   });
   const form = el("form", {
     className: "comment-form",
+    autocomplete: "off",
     onSubmit: async (ev) => {
       ev.preventDefault();
       const txt = input.value.trim();

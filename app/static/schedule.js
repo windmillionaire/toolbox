@@ -211,13 +211,23 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks }) {
     }
     box.append(list);
   }
-    const input = el("input", { type: "text", placeholder: "Comment...", maxlength: 800 });
+    const input = el("input", {
+      type: "text",
+      placeholder: "Comment...",
+      maxlength: 800,
+      autocomplete: "off",
+      "data-1p-ignore": "true",
+      "data-lpignore": "true",
+      "data-bwignore": "true",
+      "data-form-type": "other",
+    });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
     });
     box.append(
       el("form", {
         className: "comment-form",
+        autocomplete: "off",
         onSubmit: async (ev) => {
           ev.preventDefault();
           const txt = input.value.trim();

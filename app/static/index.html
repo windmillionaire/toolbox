@@ -192,7 +192,7 @@
           <div id="turn-list" class="turn-list"></div>
         </div>
 
-        <form id="composer" class="composer" hidden>
+        <form id="composer" class="composer" autocomplete="off" hidden>
           <div id="pending-attachments" class="attachment-chips" hidden></div>
           <div class="composer-row">
             <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
@@ -200,6 +200,11 @@
               id="prompt-input"
               placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3..."
               rows="2"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
             ></textarea>
           </div>
           <div class="composer-toolbar">
@@ -239,15 +244,15 @@
   <!-- Create / Edit Trip & Access Dialog (Admin) -->
   <dialog id="trip-dialog" closedby="any" aria-labelledby="trip-dialog-title">
     <h1 id="trip-dialog-title">New Trip</h1>
-    <form id="trip-form" method="dialog">
+    <form id="trip-form" method="dialog" autocomplete="off">
       <label class="field" for="trip-title-input">
         <span>Trip name</span>
-        <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autofocus>
+        <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
       </label>
       <div class="field-row">
         <label class="field" for="trip-origin-input">
           <span>Home / departure city</span>
-          <input id="trip-origin-input" name="home_origin" type="text" maxlength="100" placeholder="e.g. NYC (JFK/EWR)">
+          <input id="trip-origin-input" name="home_origin" type="text" maxlength="100" placeholder="e.g. NYC (JFK/EWR)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="trip-stage-select">
           <span>Starting stage</span>
@@ -261,11 +266,11 @@
       </div>
       <label class="field" for="trip-budget-input">
         <span>Budget &amp; travel style notes (optional)</span>
-        <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days">
+        <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <label class="field" for="trip-desc-input">
         <span>Overview / constraints (optional)</span>
-        <textarea id="trip-desc-input" name="description" rows="2" maxlength="500" placeholder="Dates window, who is traveling, must-haves..."></textarea>
+        <textarea id="trip-desc-input" name="description" rows="2" maxlength="500" placeholder="Dates window, who is traveling, must-haves..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
       </label>
       <fieldset class="field-group">
         <legend>Participants from App Allowlist</legend>
@@ -283,7 +288,7 @@
   <dialog id="artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
     <h1 id="artifact-dialog-title">Generate Travel Board</h1>
     <p id="artifact-dialog-subtitle" class="dialog-subtitle"></p>
-    <form id="artifact-form" method="dialog">
+    <form id="artifact-form" method="dialog" autocomplete="off">
       <label class="field" for="art-template-select" id="art-template-wrap">
         <span>Template</span>
         <select id="art-template-select" name="template_type" autofocus></select>
@@ -306,7 +311,7 @@
       </div>
       <label class="field" for="art-focus-input">
         <span>Constraints / instructions (optional)</span>
-        <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..."></textarea>
+        <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
@@ -318,28 +323,28 @@
   <!-- Manual Add Option Dialog -->
   <dialog id="option-dialog" closedby="any" aria-labelledby="option-dialog-title">
     <h1 id="option-dialog-title">Add Option Manually</h1>
-    <form id="option-form" method="dialog">
+    <form id="option-form" method="dialog" autocomplete="off">
       <label class="field" for="opt-name-input">
         <span>Name / title</span>
-        <input id="opt-name-input" name="name" type="text" required maxlength="140" autofocus>
+        <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
       </label>
       <div class="field-row">
         <label class="field" for="opt-sub-input">
           <span id="opt-sub-label">Subtitle / location / carrier</span>
-          <input id="opt-sub-input" name="subtitle" type="text" maxlength="140">
+          <input id="opt-sub-input" name="subtitle" type="text" maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="opt-price-input">
           <span>Estimated price (optional)</span>
-          <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280">
+          <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <label class="field" for="opt-url-input">
         <span>Link / booking URL (optional)</span>
-        <input id="opt-url-input" name="url" type="url" placeholder="https://...">
+        <input id="opt-url-input" name="url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <label class="field" for="opt-notes-input">
         <span>Notes / highlights</span>
-        <textarea id="opt-notes-input" name="notes" rows="3" maxlength="400"></textarea>
+        <textarea id="opt-notes-input" name="notes" rows="3" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
@@ -351,14 +356,14 @@
   <!-- Lock / Edit Decision Dialog (Admin) -->
   <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
     <h1 id="decision-dialog-title">Save Trip Decision</h1>
-    <form id="decision-form" method="dialog">
+    <form id="decision-form" method="dialog" autocomplete="off">
       <label class="field" for="dec-title-input">
         <span>Decision title</span>
-        <input id="dec-title-input" name="title" type="text" required maxlength="160" autofocus>
+        <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
       </label>
       <label class="field" for="dec-summary-input">
         <span>Summary / notes</span>
-        <input id="dec-summary-input" name="summary" type="text" maxlength="300">
+        <input id="dec-summary-input" name="summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <div id="dec-apply-legs-box" class="checkbox-box" hidden>
         <label class="checkbox-inline">
@@ -367,7 +372,7 @@
         </label>
         <label class="field" for="dec-start-date-input">
           <span>Trip start date (optional — auto-fills calendar dates)</span>
-          <input id="dec-start-date-input" type="date">
+          <input id="dec-start-date-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <div class="field-row">
@@ -387,17 +392,17 @@
       <div class="field-row">
         <label class="field" for="dec-conf-input">
           <span>Confirmation code (optional)</span>
-          <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123">
+          <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="dec-cost-input">
           <span>Estimated / paid cost</span>
-          <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0">
+          <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <div class="field-row">
         <label class="field" for="dec-url-input">
           <span>Booking URL</span>
-          <input id="dec-url-input" name="booking_url" type="url" placeholder="https://...">
+          <input id="dec-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="dec-attach-select">
           <span>Attached confirmation file</span>
@@ -414,34 +419,34 @@
   <!-- Add / Edit Leg Dialog (Admin) -->
   <dialog id="leg-dialog" closedby="any" aria-labelledby="leg-dialog-title">
     <h1 id="leg-dialog-title">Trip Stop / Leg</h1>
-    <form id="leg-form" method="dialog">
+    <form id="leg-form" method="dialog" autocomplete="off">
       <div class="field-row">
         <label class="field" for="leg-name-input">
           <span>City / stop name</span>
-          <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autofocus>
+          <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
         </label>
         <label class="field" for="leg-country-input">
           <span>Country</span>
-          <input id="leg-country-input" name="country" type="text" maxlength="80" placeholder="e.g. Japan">
+          <input id="leg-country-input" name="country" type="text" maxlength="80" placeholder="e.g. Japan" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <div class="field-row three">
         <label class="field" for="leg-start-input">
           <span>Start date</span>
-          <input id="leg-start-input" name="start_date" type="date">
+          <input id="leg-start-input" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="leg-end-input">
           <span>End date</span>
-          <input id="leg-end-input" name="end_date" type="date">
+          <input id="leg-end-input" name="end_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="leg-nights-input">
           <span>Nights</span>
-          <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3">
+          <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <label class="field" for="leg-notes-input">
         <span>Notes</span>
-        <input id="leg-notes-input" name="notes" type="text" maxlength="240">
+        <input id="leg-notes-input" name="notes" type="text" maxlength="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
@@ -453,10 +458,10 @@
   <!-- Add / Edit Schedule Item Dialog -->
   <dialog id="schedule-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
     <h1 id="schedule-dialog-title">Schedule Item</h1>
-    <form id="schedule-form" method="dialog">
+    <form id="schedule-form" method="dialog" autocomplete="off">
       <label class="field" for="sched-title-input">
         <span>Activity / restaurant / stop</span>
-        <input id="sched-title-input" name="title" type="text" required maxlength="140" autofocus>
+        <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
       </label>
       <div class="field-row">
         <label class="field" for="sched-day-select">
@@ -477,7 +482,7 @@
       <div class="field-row three">
         <label class="field" for="sched-start-input">
           <span>Start time</span>
-          <input id="sched-start-input" name="start_time" type="time">
+          <input id="sched-start-input" name="start_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="sched-category-select">
           <span>Category</span>
@@ -503,21 +508,21 @@
       <div class="field-row">
         <label class="field" for="sched-loc-input">
           <span>Venue / neighborhood</span>
-          <input id="sched-loc-input" name="location_name" type="text" maxlength="120">
+          <input id="sched-loc-input" name="location_name" type="text" maxlength="120" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="sched-addr-input">
           <span>Address</span>
-          <input id="sched-addr-input" name="address" type="text" maxlength="220">
+          <input id="sched-addr-input" name="address" type="text" maxlength="220" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <div class="field-row three">
         <label class="field" for="sched-conf-input">
           <span>Confirmation code</span>
-          <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80">
+          <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="sched-cost-input">
           <span>Est. cost</span>
-          <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0">
+          <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <label class="field" for="sched-attach-select">
           <span>Attachment</span>
@@ -526,11 +531,11 @@
       </div>
       <label class="field" for="sched-url-input">
         <span>Booking / reference link</span>
-        <input id="sched-url-input" name="booking_url" type="url" placeholder="https://...">
+        <input id="sched-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <label class="field" for="sched-notes-input">
         <span>Notes</span>
-        <textarea id="sched-notes-input" name="notes" rows="2" maxlength="400"></textarea>
+        <textarea id="sched-notes-input" name="notes" rows="2" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
