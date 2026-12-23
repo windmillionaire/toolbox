@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Wake Hub</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <!-- Unauthenticated Sign-In View -->
+  <div id="signin-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1 id="signin-title">Wake Hub</h1>
+      <p class="muted">Sign in with your Google account to continue.</p>
+      <div id="gsi-slot" class="gsi-slot"></div>
+      <div id="signin-error" class="banner banner--error" role="alert" hidden></div>
+    </main>
+  </div>
+
+  <!-- Focused Waking / Auto-Redirect View -->
+  <div id="waking-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1 id="waking-title">Starting server</h1>
+      <p id="waking-message" class="muted">Checking server status…</p>
+      <progress id="waking-progress" class="wake-progress" aria-label="Server startup progress"></progress>
+      <div id="waking-error" class="banner banner--error" role="alert" hidden></div>
+      <div class="status-bar-actions waking-actions">
+        <a id="waking-direct-link" class="btn btn--primary" href="/" hidden>Open App</a>
+        <button id="waking-back-btn" type="button" class="btn" hidden>Back to Apps</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Multi-App / Super-Admin Chooser View -->
+  <div id="chooser-view" class="shell" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <h1 id="hub-title">Wake Hub</h1>
+        <span id="user-email" class="topbar-user"></span>
+      </div>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a id="admin-link" class="btn btn--sm" href="/admin" hidden>Manage Allowlists</a>
+        <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
+      </nav>
+    </header>
+
+    <main>
+      <div id="chooser-banner" class="banner" role="status" hidden></div>
+
+      <div class="status-bar">
+        <div class="status-bar-left">
+          <span id="vm-badge" class="badge">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="vm-badge-text">Checking VM…</span>
+          </span>
+          <span id="vm-hint" class="muted"></span>
+        </div>
+        <div class="status-bar-actions">
+          <button id="wake-vm-btn" type="button" class="btn btn--primary btn--sm" hidden>Wake VM</button>
+          <button id="refresh-status-btn" type="button" class="btn btn--sm">Refresh</button>
+        </div>
+      </div>
+
+      <ul id="app-grid" class="app-grid" role="list"></ul>
+      <div id="empty-apps" class="card center-card" hidden>
+        <p class="muted">No apps are configured for your account yet.</p>
+        <a id="empty-admin-link" class="btn btn--primary" href="/admin" hidden>Configure Apps in Admin</a>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

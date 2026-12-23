@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically sync per-app allowlists from Wake Hub
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=wake-hub-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Check devbox idle state and shut down when unused
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/devbox-idle-shutdown

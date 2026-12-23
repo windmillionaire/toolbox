@@ -1,0 +1,16 @@
+[Unit]
+Description=Sync per-app allowlists from Wake Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=YOUR_USER
+Group=YOUR_USER
+EnvironmentFile=/etc/wake-hub/sync.env
+StateDirectory=wake-hub
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/bin/wake-hub-sync --output-dir /var/lib/wake-hub/allowlists
+
+[Install]
+WantedBy=multi-user.target

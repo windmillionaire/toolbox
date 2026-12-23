@@ -1,0 +1,10 @@
+[Unit]
+Description=Run devbox idle shutdown check every 5 minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=5min
+Unit=devbox-idle-shutdown.service
+
+[Install]
+WantedBy=timers.target

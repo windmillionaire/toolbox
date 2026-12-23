@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Admin | Wake Hub</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="/static/admin.js" defer></script>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <!-- Unauthenticated Sign-In View -->
+  <div id="signin-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1 id="signin-title">Admin Sign-In</h1>
+      <p class="muted">Sign in with a super-admin Google account to manage apps and allowlists.</p>
+      <div id="gsi-slot" class="gsi-slot"></div>
+      <div id="signin-error" class="banner banner--error" role="alert" hidden></div>
+    </main>
+  </div>
+
+  <!-- Forbidden View -->
+  <div id="forbidden-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1>Access Denied</h1>
+      <p class="muted">Your account does not have super-admin permissions.</p>
+      <p><a class="btn" href="/">Back to Apps</a></p>
+    </main>
+  </div>
+
+  <!-- Admin Dashboard View -->
+  <div id="admin-view" class="shell" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <h1 id="admin-heading">Allowlists &amp; Apps</h1>
+        <span id="admin-user-email" class="topbar-user"></span>
+      </div>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a class="btn btn--sm" href="/">App Chooser</a>
+        <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
+      </nav>
+    </header>
+
+    <main>
+      <div id="admin-banner" class="banner" role="status" hidden></div>
+      <div id="admin-error" class="banner banner--error" role="alert" hidden></div>
+
+      <div class="status-bar">
+        <div class="status-bar-left">
+          <span id="vm-badge" class="badge">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="vm-badge-text">Checking VM…</span>
+          </span>
+          <span class="muted">Editing allowlists works even while the VM is asleep.</span>
+        </div>
+        <div class="status-bar-actions">
+          <button id="wake-vm-btn" type="button" class="btn btn--sm" hidden>Wake VM</button>
+          <button id="refresh-status-btn" type="button" class="btn btn--sm">Refresh status</button>
+          <button id="add-app-btn" type="button" class="btn btn--primary btn--sm">Add App</button>
+        </div>
+      </div>
+
+      <div id="admin-apps-list" class="admin-list"></div>
+
+      <div id="admin-empty" class="card center-card" hidden>
+        <p class="muted">No apps configured yet. Add your first app to start managing allowlists.</p>
+      </div>
+
+      <div class="footer-actions">
+        <div>
+          <span id="unsaved-badge" class="badge badge--warn" hidden>Unsaved changes</span>
+          <span id="meta-info" class="meta-note"></span>
+        </div>
+        <div class="status-bar-actions">
+          <button id="reload-config-btn" type="button" class="btn">Reload</button>
+          <button id="save-config-btn" type="button" class="btn btn--primary">Save Changes</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Add App Modal Dialog -->
+  <dialog id="add-app-dialog" closedby="any" aria-labelledby="add-app-title">
+    <h1 id="add-app-title">Add App</h1>
+    <form id="add-app-form" class="stack" novalidate>
+      <div class="field">
+        <label for="new-app-key">App key (slug) <span aria-hidden="true">*</span></label>
+        <span id="new-app-key-hint" class="hint">Lowercase letters, digits, hyphens (e.g. study, notes). Used in ?next= and sync filenames.</span>
+        <input
+          id="new-app-key"
+          name="key"
+          type="text"
+          required
+          pattern="[a-z0-9][a-z0-9-]{0,31}"
+          maxlength="32"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-invalid="false"
+          aria-describedby="new-app-key-hint"
+          data-error="new-app-key-error"
+          autofocus
+        >
+        <div id="new-app-key-error" class="error-msg">
+          <span role="img" aria-label="Error">❌</span> Use 1–32 lowercase letters, numbers, or hyphens starting with a letter or number.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="new-app-name">Display name <span aria-hidden="true">*</span></label>
+        <input
+          id="new-app-name"
+          name="name"
+          type="text"
+          required
+          maxlength="80"
+          aria-invalid="false"
+          data-error="new-app-name-error"
+        >
+        <div id="new-app-name-error" class="error-msg">
+          <span role="img" aria-label="Error">❌</span> Enter a display name for this app.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="new-app-desc">Description</label>
+        <input
+          id="new-app-desc"
+          name="description"
+          type="text"
+          maxlength="240"
+        >
+      </div>
+
+      <div class="field">
+        <label for="new-app-url">App URL <span aria-hidden="true">*</span></label>
+        <span id="new-app-url-hint" class="hint">Format: https://app.example.com</span>
+        <input
+          id="new-app-url"
+          name="url"
+          type="url"
+          required
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-invalid="false"
+          aria-describedby="new-app-url-hint"
+          data-error="new-app-url-error"
+        >
+        <div id="new-app-url-error" class="error-msg">
+          <span role="img" aria-label="Error">❌</span> Enter a valid URL starting with https://.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="new-app-health">Health URL (optional)</label>
+        <span id="new-app-health-hint" class="hint">Defaults to &lt;App URL&gt;/healthz if left blank.</span>
+        <input
+          id="new-app-health"
+          name="health_url"
+          type="url"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-invalid="false"
+          aria-describedby="new-app-health-hint"
+          data-error="new-app-health-error"
+        >
+        <div id="new-app-health-error" class="error-msg">
+          <span role="img" aria-label="Error">❌</span> Leave blank or enter a valid https:// URL.
+        </div>
+      </div>
+
+      <div id="add-app-form-error" class="banner banner--error" role="alert" hidden></div>
+
+      <div class="dialog-actions">
+        <button id="add-app-cancel" type="button" class="btn">Cancel</button>
+        <button type="submit" class="btn btn--primary">Add App</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete App Modal Dialog -->
+  <dialog id="delete-app-dialog" closedby="any" aria-labelledby="delete-app-title">
+    <h1 id="delete-app-title">Remove app?</h1>
+    <p id="delete-app-message" class="muted"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+      <button type="submit" value="delete" class="btn btn--danger">Remove App</button>
+    </form>
+  </dialog>
+</body>
+</html>
