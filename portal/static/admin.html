@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Admin | Wake Hub</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="/static/admin.js?v=3" defer></script>
+  <script src="/static/admin.js?v=4" defer></script>
 </head>
 <body>
   <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
@@ -32,7 +32,7 @@
   </div>
 
   <!-- Admin Dashboard View -->
-  <div id="admin-view" class="shell" hidden>
+  <div id="admin-view" class="shell shell--wide" hidden>
     <header class="topbar">
       <div class="topbar-brand">
         <h1 id="admin-heading">Allowlists &amp; Apps</h1>
@@ -85,7 +85,7 @@
   <!-- Add App Modal Dialog -->
   <dialog id="add-app-dialog" closedby="any" aria-labelledby="add-app-title">
     <h1 id="add-app-title">Add App</h1>
-    <form id="add-app-form" class="stack" novalidate>
+    <form id="add-app-form" class="stack" autocomplete="off" novalidate>
       <div class="field">
         <label for="new-app-key">App key (slug) <span aria-hidden="true">*</span></label>
         <span id="new-app-key-hint" class="hint">Lowercase letters, digits, hyphens (e.g. study, notes). Used in ?next= and sync filenames.</span>
@@ -96,6 +96,11 @@
           required
           pattern="[a-z0-9][a-z0-9-]{0,31}"
           maxlength="32"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           autocorrect="off"
           autocapitalize="none"
           spellcheck="false"
@@ -117,6 +122,11 @@
           type="text"
           required
           maxlength="80"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           aria-invalid="false"
           data-error="new-app-name-error"
         >
@@ -132,6 +142,11 @@
           name="description"
           type="text"
           maxlength="240"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
         >
       </div>
 
@@ -143,6 +158,11 @@
           name="url"
           type="url"
           required
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           autocorrect="off"
           autocapitalize="none"
           spellcheck="false"
@@ -162,6 +182,11 @@
           id="new-app-health"
           name="health_url"
           type="url"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           autocorrect="off"
           autocapitalize="none"
           spellcheck="false"

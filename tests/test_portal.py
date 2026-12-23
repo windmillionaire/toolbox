@@ -357,7 +357,7 @@ def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path
             "app_monthly_token_limit": 0,
         },
         "model_defaults": {
-            "member_chat": "gemini-4-hydrogen-high",
+            "member_chat": "gemini-helium-high",
             "member_heavy": "gemini-4-neon-high",
             "admin_chat": "gemini-4-neon-medium",
             "admin_heavy": "",
@@ -371,7 +371,7 @@ def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path
     assert res.status_code == 200
     saved_study = res.json()["apps"]["study"]
     assert saved_study["limits"]["member_monthly_usd_limit"] == 5.5
-    assert saved_study["model_defaults"]["member_chat"] == "gemini-4-hydrogen-high"
+    assert saved_study["model_defaults"]["member_chat"] == "gemini-helium-high"
 
     # /internal/allowlists includes non-zero limits and non-empty model_defaults
     sync_resp = client.get(
@@ -386,7 +386,7 @@ def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path
         "member_monthly_token_limit": 1_500_000,
     }
     assert study_sync["model_defaults"] == {
-        "member_chat": "gemini-4-hydrogen-high",
+        "member_chat": "gemini-helium-high",
         "member_heavy": "gemini-4-neon-high",
         "admin_chat": "gemini-4-neon-medium",
     }

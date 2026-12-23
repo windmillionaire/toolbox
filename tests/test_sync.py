@@ -135,7 +135,7 @@ def test_sync_preserves_limits_and_model_defaults(tmp_path: Path) -> None:
                 "admins": ["admin@example.com"],
                 "members": ["guest@example.com"],
                 "limits": {"member_monthly_usd_limit": 8.0, "app_monthly_usd_limit": 25.0},
-                "model_defaults": {"member_chat": "gemini-4-hydrogen-high"},
+                "model_defaults": {"member_chat": "gemini-helium-high"},
             },
         },
     }
@@ -146,7 +146,7 @@ def test_sync_preserves_limits_and_model_defaults(tmp_path: Path) -> None:
         assert res["status"] == "updated"
         doc = json.loads((out_dir / "travel.json").read_text(encoding="utf-8"))
         assert doc["limits"] == {"member_monthly_usd_limit": 8.0, "app_monthly_usd_limit": 25.0}
-        assert doc["model_defaults"] == {"member_chat": "gemini-4-hydrogen-high"}
+        assert doc["model_defaults"] == {"member_chat": "gemini-helium-high"}
     finally:
         server.shutdown()
         server.server_close()

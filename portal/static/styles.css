@@ -130,6 +130,10 @@ a {
   padding: 1.5rem 1.25rem 3rem;
 }
 
+.shell--wide {
+  max-width: 1100px;
+}
+
 .shell--narrow {
   max-width: 460px;
   min-height: 100dvh;
@@ -455,9 +459,15 @@ a {
 
 .field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.25rem;
   margin-block-end: 1.25rem;
+}
+
+@media (max-width: 640px) {
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .field {
@@ -491,35 +501,84 @@ a {
 }
 
 .policy-details {
-  margin-top: 1.15rem;
+  margin-top: 1.25rem;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--bg);
-  padding: 0.75rem 0.9rem;
+  padding: 1rem 1.25rem 1.2rem;
 }
 
 .policy-details summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 0.92rem;
+  font-size: 0.98rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
 }
 
 .policy-details[open] summary {
-  margin-bottom: 0.85rem;
-  padding-bottom: 0.6rem;
+  margin-bottom: 1.1rem;
+  padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border);
 }
 
+.policy-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.policy-section + .policy-section {
+  margin-top: 1.35rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--border);
+}
+
 .policy-subheading {
-  margin: 0.65rem 0 0.45rem;
-  font-size: 0.82rem;
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
+}
+
+.policy-row {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.95rem 1.05rem;
+}
+
+.policy-row-label {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text);
+  margin: 0 0 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.policy-row-note {
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.policy-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.25rem;
+}
+
+@media (max-width: 640px) {
+  .policy-grid-2 {
+    grid-template-columns: 1fr;
+  }
 }
 
 .error-msg {

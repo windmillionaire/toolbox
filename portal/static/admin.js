@@ -322,6 +322,7 @@
     input.autocorrect = "off";
     input.autocapitalize = "none";
     input.spellcheck = false;
+    suppressPasswordManagers(input);
     input.dataset.error = errId;
     input.setAttribute("aria-invalid", "false");
 
@@ -370,25 +371,50 @@
     ["gemini-4-neon-medium", "Gemini Neon (Medium)"],
     ["gemini-4-neon-high", "Gemini Neon (High)"],
     ["gemini-4-neon-xhigh", "Gemini Neon (Extra High)"],
-    ["gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"],
-    ["gemini-4-hydrogen-high", "Gemini Hydrogen (High)"],
-    ["gemini-4-carbon-high", "Gemini Carbon (High)"],
+    ["gemini-helium-low", "Gemini Helium (Low)"],
+    ["gemini-helium-medium", "Gemini Helium (Medium)"],
     ["gemini-helium-high", "Gemini Helium (High)"],
     ["gemini-helium-xhigh", "Gemini Helium (Extra High)"],
-    ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"],
   ];
 
   const MEMBER_MODEL_CHOICES = [
     ["", "App built-in Auto default"],
-    ["gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium) — lowest API cost"],
-    ["gemini-4-hydrogen-high", "Gemini Hydrogen (High) — fast & value"],
+    ["gemini-helium-low", "Gemini Helium (Low) — fastest & lowest API cost"],
+    ["gemini-helium-medium", "Gemini Helium (Medium) — fast & low API cost"],
+    ["gemini-helium-high", "Gemini Helium (High) — balanced value"],
+    ["gemini-helium-xhigh", "Gemini Helium (Extra High)"],
     ["gemini-4-neon-low", "Gemini Neon (Low)"],
     ["gemini-4-neon-medium", "Gemini Neon (Medium)"],
     ["gemini-4-neon-high", "Gemini Neon (High)"],
     ["gemini-4-neon-xhigh", "Gemini Neon (Extra High)"],
-    ["gemini-4-carbon-high", "Gemini Carbon (High)"],
-    ["gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"],
   ];
+
+  function suppressPasswordManagers(input) {
+    input.autocomplete = "off";
+    input.setAttribute("data-1p-ignore", "true");
+    input.setAttribute("data-lpignore", "true");
+    input.setAttribute("data-bwignore", "true");
+    input.setAttribute("data-form-type", "other");
+  }
+
+  function buildPolicyRow(titleText, noteText, fields) {
+    const row = document.createElement("div");
+    row.className = "policy-row";
+    const heading = document.createElement("div");
+    heading.className = "policy-row-label";
+    heading.textContent = titleText;
+    if (noteText) {
+      const note = document.createElement("span");
+      note.className = "policy-row-note";
+      note.textContent = noteText;
+      heading.append(note);
+    }
+    const grid = document.createElement("div");
+    grid.className = "policy-grid-2";
+    for (const f of fields) grid.append(f);
+    row.append(heading, grid);
+    return row;
+  }
 
   function buildPolicySection(appKey, app) {
     if (!app.limits || typeof app.limits !== "object") {
@@ -442,21 +468,7 @@
     summary.append(summaryTitle, summaryHint);
     details.append(summary);
 
-    const limHeading = document.createElement("div");
-    limHeading.className = "policy-subheading";
-    limHeading.textContent = "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
-    details.append(limHeading);
-
-    const limGrid = document.createElement("div");
-    limGrid.className = "field-grid";
-
-    const limSpecs = [
-      { key: "member_monthly_usd_limit", label: "Per-member USD / month", step: "0.5", placeholder: "0 (e.g. 5.00)" },
-      { key: "app_monthly_usd_limit", label: "App-wide USD / month", step: "1", placeholder: "0 (e.g. 20.00)" },
-      { key: "member_monthly_token_limit", label: "Per-member tokens / month", step: "100000", placeholder: "0 (e.g. 2000000)", isInt: true },
-      { key: "app_monthly_token_limit", label: "App-wide tokens / month", step: "100000", placeholder: "0 (e.g. 10000000)", isInt: true },
-    ];
-    for (const spec of limSpecs) {
+    const makeLimitField = (spec) => {
       const f = document.createElement("div");
       f.className = "field";
       const id = `app-${appKey}-lim-${spec.key}`;
@@ -469,6 +481,7 @@
       inp.min = "0";
       inp.step = spec.step;
       inp.placeholder = spec.placeholder;
+      suppressPasswordManagers(inp);
       const cur = app.limits[spec.key];
       inp.value = cur && Number(cur) > 0 ? String(cur) : "";
       inp.addEventListener("input", () => {
@@ -477,25 +490,28 @@
         setDirty(true);
       });
       f.append(lbl, inp);
-      limGrid.append(f);
-    }
-    details.append(limGrid);
+      return f;
+    };
 
-    const modHeading = document.createElement("div");
-    modHeading.className = "policy-subheading";
-    modHeading.textContent = "Auto Model Defaults (used when Model selector is set to Auto)";
-    details.append(modHeading);
+    const limSection = document.createElement("div");
+    limSection.className = "policy-section";
+    const limHeading = document.createElement("div");
+    limHeading.className = "policy-subheading";
+    limHeading.textContent = "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
+    limSection.append(
+      limHeading,
+      buildPolicyRow("Per-member limits", "Applies individually to each allowlisted member", [
+        makeLimitField({ key: "member_monthly_usd_limit", label: "USD / month", step: "0.5", placeholder: "0 (e.g. 5.00)" }),
+        makeLimitField({ key: "member_monthly_token_limit", label: "Tokens / month", step: "100000", placeholder: "0 (e.g. 2000000)", isInt: true }),
+      ]),
+      buildPolicyRow("App-wide limits", "Combined across all members in this app", [
+        makeLimitField({ key: "app_monthly_usd_limit", label: "USD / month", step: "1", placeholder: "0 (e.g. 20.00)" }),
+        makeLimitField({ key: "app_monthly_token_limit", label: "Tokens / month", step: "100000", placeholder: "0 (e.g. 10000000)", isInt: true }),
+      ]),
+    );
+    details.append(limSection);
 
-    const modGrid = document.createElement("div");
-    modGrid.className = "field-grid";
-
-    const modSpecs = [
-      { key: "member_chat", label: "Member · Chat / Refinements", choices: MEMBER_MODEL_CHOICES },
-      { key: "member_heavy", label: "Member · Heavy (Boards / Tests / Grading)", choices: MEMBER_MODEL_CHOICES },
-      { key: "admin_chat", label: "Admin · Chat / Refinements", choices: ADMIN_MODEL_CHOICES },
-      { key: "admin_heavy", label: "Admin · Heavy (Boards / Tests / Grading)", choices: ADMIN_MODEL_CHOICES },
-    ];
-    for (const spec of modSpecs) {
+    const makeModelField = (spec) => {
       const f = document.createElement("div");
       f.className = "field";
       const id = `app-${appKey}-mod-${spec.key}`;
@@ -523,9 +539,26 @@
         setDirty(true);
       });
       f.append(lbl, sel);
-      modGrid.append(f);
-    }
-    details.append(modGrid);
+      return f;
+    };
+
+    const modSection = document.createElement("div");
+    modSection.className = "policy-section";
+    const modHeading = document.createElement("div");
+    modHeading.className = "policy-subheading";
+    modHeading.textContent = "Auto Model Defaults (used when Model selector is set to Auto)";
+    modSection.append(
+      modHeading,
+      buildPolicyRow("Member", "Gemini API key", [
+        makeModelField({ key: "member_chat", label: "Chat / Refinements", choices: MEMBER_MODEL_CHOICES }),
+        makeModelField({ key: "member_heavy", label: "Heavy (Boards / Tests / Grading)", choices: MEMBER_MODEL_CHOICES }),
+      ]),
+      buildPolicyRow("Admin", "Antigravity subscription", [
+        makeModelField({ key: "admin_chat", label: "Chat / Refinements", choices: ADMIN_MODEL_CHOICES }),
+        makeModelField({ key: "admin_heavy", label: "Heavy (Boards / Tests / Grading)", choices: ADMIN_MODEL_CHOICES }),
+      ]),
+    );
+    details.append(modSection);
 
     return details;
   }
@@ -609,6 +642,7 @@
         input.maxLength = spec.max;
         input.required = spec.required;
         input.setAttribute("aria-invalid", "false");
+        suppressPasswordManagers(input);
         if (spec.identifier) {
           input.autocorrect = "off";
           input.autocapitalize = "none";
