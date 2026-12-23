@@ -770,8 +770,8 @@ async function selectTopic(topicId) {
   els.sidebarActiveTopicGroup.hidden = false;
   els.appShell.classList.add("has-active-topic");
   updateComposerPlaceholder();
-  const topicModel = data.topic.model || state.defaultModel || "";
-  if (topicModel && Array.from(els.modelSelect.options).some((o) => o.value === topicModel)) {
+  const topicModel = data.topic.model ?? state.defaultModel ?? "";
+  if (Array.from(els.modelSelect.options).some((o) => o.value === topicModel)) {
     els.modelSelect.value = topicModel;
   } else if (els.modelSelect.options.length > 0) {
     els.modelSelect.selectedIndex = 0;
@@ -1269,22 +1269,25 @@ els.deleteTopicBtn.addEventListener("click", async () => {
 function syncEffortVisibility() {
   const wrap = els.effortSelect.closest(".inline-control");
   if (!wrap) return;
-  const hasTier = /-(low|medium|high|xhigh)$/.test(els.modelSelect.value || "");
+  const val = els.modelSelect.value || "";
+  const hasTier = !val || /-(low|medium|high|xhigh)$/.test(val);
   wrap.hidden = hasTier;
 }
 
 function renderModelOptions(models, defaultModel) {
   els.modelSelect.replaceChildren();
-  const list = Array.isArray(models) && models.length ? models : [{ id: "", label: "Default" }];
+  const list = [
+    { id: "", label: "Auto (by task)" },
+    ...(Array.isArray(models) ? models : []),
+  ];
   for (const m of list) {
     const opt = document.createElement("option");
     opt.value = m.id;
     opt.textContent = m.label;
     els.modelSelect.append(opt);
   }
-  if (defaultModel && list.some((m) => m.id === defaultModel)) {
-    els.modelSelect.value = defaultModel;
-  }
+  const target = defaultModel && list.some((m) => m.id === defaultModel) ? defaultModel : "";
+  els.modelSelect.value = target;
   syncEffortVisibility();
 }
 
@@ -1547,7 +1550,23 @@ async function openUsageDialog() {
     note.textContent = adminUsesAntigravity
       ? "* Estimated at paid Gemini API rates (admin turns use your Antigravity subscription)."
       : "Estimated at paid Gemini API rates (all roles use GEMINI_API_KEY).";
-    els.usageTableWrap.replaceChildren(table, note);
+    const lim = data.limits || {};
+    const appUse = data.app_api_usage || {};
+    const limBits = [];
+    if (appUse.estimated_cost_usd !== undefined) {
+      limBits.push(`Member API spend: $${Number(appUse.estimated_cost_usd).toFixed(2)}`);
+    }
+    if (lim.app_monthly_usd_limit > 0) limBits.push(`App cap: $${Number(lim.app_monthly_usd_limit).toFixed(2)}/mo`);
+    if (lim.member_monthly_usd_limit > 0) limBits.push(`Per-member cap: $${Number(lim.member_monthly_usd_limit).toFixed(2)}/mo`);
+    if (lim.member_monthly_token_limit > 0) limBits.push(`Per-member tokens: ${Number(lim.member_monthly_token_limit).toLocaleString()}/mo`);
+    if (lim.app_monthly_token_limit > 0) limBits.push(`App tokens: ${Number(lim.app_monthly_token_limit).toLocaleString()}/mo`);
+    const limLine = document.createElement("p");
+    limLine.className = "usage-footnote";
+    limLine.style.margin = "0 0 0.65rem";
+    limLine.textContent = limBits.length
+      ? `${limBits.join(" · ")} (Manage limits in Wake Hub Admin)`
+      : "No monthly API caps set (manage limits in Wake Hub Admin).";
+    els.usageTableWrap.replaceChildren(limLine, table, note);
   } catch (err) {
     const errP = document.createElement("p");
     errP.className = "error-banner";

@@ -20,6 +20,8 @@ class _AllowlistCache:
         self.size: int | None = None
         self.admins: frozenset[str] | None = None
         self.members: frozenset[str] | None = None
+        self.limits: dict[str, int | float] = {}
+        self.model_defaults: dict[str, str] = {}
 
 
 def _csv_emails(raw: str | None) -> frozenset[str]:
@@ -69,6 +71,13 @@ class Settings:
     sandbox_network: str
     activity_touch_path: Path
     dev_bypass_email: str
+    member_monthly_usd_limit: float = 0.0
+    app_monthly_token_limit: int = 0
+    app_monthly_usd_limit: float = 0.0
+    admin_chat_model: str = ""
+    admin_heavy_model: str = ""
+    member_chat_model: str = ""
+    member_heavy_model: str = ""
     admin_auth_mode: str = "antigravity"
     sentry_backend_dsn: str = ""
     sentry_frontend_dsn: str = ""
@@ -91,9 +100,11 @@ class Settings:
     def secure_cookies(self) -> bool:
         return self.study_origin.startswith("https://")
 
-    def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
+    def effective_policy(
+        self,
+    ) -> tuple[frozenset[str], frozenset[str], dict[str, int | float], dict[str, str]]:
         if self.allowlist_file is None:
-            return self.admin_emails, self.member_emails
+            return self.admin_emails, self.member_emails, {}, {}
         cache = self._allowlist_cache
         with cache.lock:
             try:
@@ -101,8 +112,8 @@ class Settings:
             except OSError as exc:
                 logger.warning("Allowlist file %s unavailable: %s", self.allowlist_file, exc)
                 if cache.admins is not None and cache.members is not None:
-                    return cache.admins, cache.members
-                return self.admin_emails, self.member_emails
+                    return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
+                return self.admin_emails, self.member_emails, {}, {}
 
             if (
                 cache.mtime_ns == st.st_mtime_ns
@@ -110,7 +121,7 @@ class Settings:
                 and cache.admins is not None
                 and cache.members is not None
             ):
-                return cache.admins, cache.members
+                return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
 
             try:
                 raw = json.loads(self.allowlist_file.read_text(encoding="utf-8"))
@@ -127,17 +138,77 @@ class Settings:
                     frozenset(str(e).strip().lower() for e in raw_members if str(e).strip())
                     - admins
                 )
+                raw_limits = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
+                limits: dict[str, int | float] = {}
+                for k in ("member_monthly_token_limit", "app_monthly_token_limit"):
+                    if k in raw_limits and raw_limits[k] not in (None, ""):
+                        limits[k] = max(0, int(raw_limits[k]))
+                for k in ("member_monthly_usd_limit", "app_monthly_usd_limit"):
+                    if k in raw_limits and raw_limits[k] not in (None, ""):
+                        limits[k] = max(0.0, float(raw_limits[k]))
+                raw_models = raw.get("model_defaults") if isinstance(raw.get("model_defaults"), dict) else {}
+                model_defaults = {
+                    str(k): str(v).strip()
+                    for k, v in raw_models.items()
+                    if k in {"admin_chat", "admin_heavy", "member_chat", "member_heavy"} and str(v or "").strip()
+                }
             except (OSError, ValueError, TypeError) as exc:
                 logger.warning("Failed to parse allowlist file %s: %s", self.allowlist_file, exc)
                 if cache.admins is not None and cache.members is not None:
-                    return cache.admins, cache.members
-                return self.admin_emails, self.member_emails
+                    return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
+                return self.admin_emails, self.member_emails, {}, {}
 
             cache.mtime_ns = st.st_mtime_ns
             cache.size = st.st_size
             cache.admins = admins
             cache.members = members
-            return admins, members
+            cache.limits = limits
+            cache.model_defaults = model_defaults
+            return admins, members, dict(limits), dict(model_defaults)
+
+    def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
+        admins, members, _, _ = self.effective_policy()
+        return admins, members
+
+    def effective_limits(self) -> dict[str, int | float]:
+        _, _, file_limits, _ = self.effective_policy()
+        return {
+            "member_monthly_token_limit": int(
+                file_limits.get("member_monthly_token_limit") or self.member_monthly_token_limit or 0
+            ),
+            "member_monthly_usd_limit": float(
+                file_limits.get("member_monthly_usd_limit") or self.member_monthly_usd_limit or 0.0
+            ),
+            "app_monthly_token_limit": int(
+                file_limits.get("app_monthly_token_limit") or self.app_monthly_token_limit or 0
+            ),
+            "app_monthly_usd_limit": float(
+                file_limits.get("app_monthly_usd_limit") or self.app_monthly_usd_limit or 0.0
+            ),
+        }
+
+    def effective_model_defaults(self) -> dict[str, str]:
+        _, _, _, file_models = self.effective_policy()
+        return {
+            "admin_chat": file_models.get("admin_chat") or self.admin_chat_model or "gemini-4-neon-medium",
+            "admin_heavy": file_models.get("admin_heavy") or self.admin_heavy_model or "gemini-4-neon-high",
+            "member_chat": file_models.get("member_chat") or self.member_chat_model or "gemini-4-hydrogen-high",
+            "member_heavy": file_models.get("member_heavy") or self.member_heavy_model or "gemini-4-neon-high",
+            "_has_admin_heavy_override": "1" if (file_models.get("admin_heavy") or self.admin_heavy_model) else "",
+        }
+
+    def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
+        defaults = self.effective_model_defaults()
+        is_admin_sub = role == "admin" and self.admin_auth_mode != "api_key"
+        if is_admin_sub:
+            if workflow == "chat":
+                return defaults["admin_chat"]
+            if workflow == "test_grade" and not defaults["_has_admin_heavy_override"]:
+                return "gemini-4-neon-xhigh"
+            return defaults["admin_heavy"]
+        if workflow == "chat":
+            return defaults["member_chat"]
+        return defaults["member_heavy"]
 
     def role_for_email(self, email: str) -> str | None:
         normalized = email.strip().lower()
@@ -193,6 +264,13 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         admin_default_model=os.environ.get("ADMIN_DEFAULT_MODEL", "").strip(),
         admin_default_effort=os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip(),
         member_monthly_token_limit=int(os.environ.get("MEMBER_MONTHLY_TOKEN_LIMIT", "0") or "0"),
+        member_monthly_usd_limit=float(os.environ.get("MEMBER_MONTHLY_USD_LIMIT", "0") or "0"),
+        app_monthly_token_limit=int(os.environ.get("APP_MONTHLY_TOKEN_LIMIT", "0") or "0"),
+        app_monthly_usd_limit=float(os.environ.get("APP_MONTHLY_USD_LIMIT", "0") or "0"),
+        admin_chat_model=os.environ.get("ADMIN_CHAT_MODEL", "").strip(),
+        admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
+        member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
+        member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
         admin_gemini_dir=Path(
             os.environ.get("ADMIN_GEMINI_DIR", str(Path.home() / ".gemini-study-admin"))
         ).expanduser(),

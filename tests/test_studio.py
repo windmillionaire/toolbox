@@ -903,3 +903,111 @@ def test_allowlist_file_live_reload_role_update_and_fallback(tmp_path: Path) -> 
     )
     assert client.get("/api/me", cookies=cookie).status_code == 401
 
+
+
+def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> None:
+    import dataclasses
+    import json
+    import os
+
+    from app.db import Database
+
+    allow_file = tmp_path / "study.json"
+    allow_file.write_text(
+        json.dumps({
+            "admins": ["admin@example.com"],
+            "members": ["student@example.com"],
+            "limits": {"member_monthly_usd_limit": 0.02, "app_monthly_usd_limit": 0.05},
+            "model_defaults": {"member_chat": "gemini-4-hydrogen-medium"},
+        }),
+        encoding="utf-8",
+    )
+    settings = dataclasses.replace(
+        make_settings(tmp_path),
+        allowlist_file=allow_file,
+        admin_default_model="auto",
+        member_default_model="auto",
+    )
+
+    class _ModelTrackingRunner(FakeAgentRunner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen_models: list[str] = []
+
+        async def run_turn(self, **kwargs: Any):
+            self.seen_models.append(kwargs.get("model", ""))
+            yield {"type": "init", "conversation_id": "c-auto", "model": kwargs.get("model", "")}
+            yield {"type": "delta", "text": "Done"}
+            yield {
+                "type": "result",
+                "conversation_id": "c-auto",
+                "status": "SUCCESS",
+                "response": "Done",
+                "error": "",
+                "usage": {"input_tokens": 5000, "output_tokens": 3000, "thinking_tokens": 0, "cache_read_tokens": 0},
+                "duration_seconds": 0.2,
+            }
+
+    runner = _ModelTrackingRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    student = db.upsert_user(email="student@example.com", name="Student", role="member")
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    # Admin topic defaults to "" (Auto)
+    a_topic = client.post("/api/topics", json={"title": "Calc"}, cookies=auth_cookie(settings, admin), headers=hdrs).json()["topic"]
+    assert a_topic["model"] == ""
+    assert client.post(
+        f"/api/topics/{a_topic['id']}/turns",
+        json={"prompt": "Hint please"},
+        cookies=auth_cookie(settings, admin),
+        headers=hdrs,
+    ).status_code == 200
+    assert runner.seen_models[-1] == "gemini-4-neon-medium"
+
+    assert client.post(
+        f"/api/topics/{a_topic['id']}/tests/generate",
+        json={"question_count": 5},
+        cookies=auth_cookie(settings, admin),
+        headers=hdrs,
+    ).status_code == 200
+    assert runner.seen_models[-1] == "gemini-4-neon-high"
+
+    # Student Auto chat uses live Wake Hub override (gemini-4-hydrogen-medium) and enforces USD cap
+    s_topic = client.post("/api/topics", json={"title": "Bio"}, cookies=auth_cookie(settings, student), headers=hdrs).json()["topic"]
+    assert client.post(
+        f"/api/topics/{s_topic['id']}/turns",
+        json={"prompt": "Explain mitosis"},
+        cookies=auth_cookie(settings, student),
+        headers=hdrs,
+    ).status_code == 200
+    assert runner.seen_models[-1] == "gemini-4-hydrogen-medium"
+
+    blocked = client.post(
+        f"/api/topics/{s_topic['id']}/turns",
+        json={"prompt": "Another turn"},
+        cookies=auth_cookie(settings, student),
+        headers=hdrs,
+    )
+    assert blocked.status_code == 429
+    assert "budget" in blocked.json()["detail"].lower()
+
+    # Raising USD limit in synced allowlist file immediately unblocks
+    allow_file.write_text(
+        json.dumps({
+            "admins": ["admin@example.com"],
+            "members": ["student@example.com"],
+            "limits": {"member_monthly_usd_limit": 5.0},
+        }),
+        encoding="utf-8",
+    )
+    st = allow_file.stat()
+    os.utime(allow_file, ns=(st.st_atime_ns + 5_000_000, st.st_mtime_ns + 5_000_000))
+    assert client.post(
+        f"/api/topics/{s_topic['id']}/turns",
+        json={"prompt": "Unblocked turn"},
+        cookies=auth_cookie(settings, student),
+        headers=hdrs,
+    ).status_code == 200
+    assert runner.seen_models[-1] == "gemini-4-hydrogen-high"

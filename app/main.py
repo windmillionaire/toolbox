@@ -43,22 +43,26 @@ from app.prompts import (
 from app.uploads import UploadError, discover_artifacts, save_upload
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
+    ("gemini-4-neon-low", "Gemini Neon (Low)"),
+    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
     ("gemini-4-neon-high", "Gemini Neon (High)"),
     ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+    ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
     ("gemini-helium-high", "Gemini Helium (High)"),
     ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
     ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
     ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
 )
 
 MEMBER_MODELS: tuple[tuple[str, str], ...] = (
+    ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+    ("gemini-4-neon-low", "Gemini Neon (Low)"),
+    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
     ("gemini-4-neon-high", "Gemini Neon (High)"),
     ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
     ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
     ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
 )
 
@@ -242,19 +246,34 @@ def create_studio_app(
 
     def _default_model_for(user: dict[str, Any]) -> str:
         if user["role"] != "admin":
-            return cfg.member_default_model
-        if cfg.admin_auth_mode == "api_key":
-            return cfg.admin_default_model or cfg.member_default_model
-        return cfg.admin_default_model
+            raw = cfg.member_default_model
+        elif cfg.admin_auth_mode == "api_key":
+            raw = cfg.admin_default_model or cfg.member_default_model
+        else:
+            raw = cfg.admin_default_model
+        return "" if raw.strip().lower() == "auto" else raw.strip()
+
+    def _resolve_model(user: dict[str, Any], requested: str | None, topic_model: str, workflow: str) -> str:
+        chosen = (requested if requested is not None else topic_model) or ""
+        chosen = chosen.strip()
+        if chosen and chosen.lower() != "auto":
+            return chosen
+        return cfg.resolve_auto_model(user["role"], workflow)
 
     @app.get("/api/me")
     def get_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
+        limits = cfg.effective_limits()
+        model_defaults = {
+            k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
+        }
         use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
         return {
             "user": user,
             "usage": usage,
-            "monthly_limit": cfg.member_monthly_token_limit if user["role"] == "member" else 0,
+            "monthly_limit": limits["member_monthly_token_limit"] if user["role"] == "member" else 0,
+            "limits": limits,
+            "model_defaults": model_defaults,
             "default_model": _default_model_for(user),
             "default_effort": cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
             "default_level": normalize_study_level(user.get("default_level")),
@@ -442,13 +461,42 @@ def create_studio_app(
         return {"canceled": canceled}
 
     def _check_member_budget(user: dict[str, Any]) -> None:
-        if user["role"] == "member" and cfg.member_monthly_token_limit > 0:
+        if user["role"] != "member":
+            return
+        limits = cfg.effective_limits()
+        mem_tok_lim = int(limits["member_monthly_token_limit"])
+        mem_usd_lim = float(limits["member_monthly_usd_limit"])
+        app_tok_lim = int(limits["app_monthly_token_limit"])
+        app_usd_lim = float(limits["app_monthly_usd_limit"])
+
+        if mem_tok_lim > 0 or mem_usd_lim > 0:
             usage = db.user_monthly_usage(user["id"])
-            used = usage["input_tokens"] + usage["output_tokens"]
-            if used >= cfg.member_monthly_token_limit:
+            used_tok = int(usage["input_tokens"]) + int(usage["output_tokens"])
+            used_usd = float(usage["estimated_cost_usd"])
+            if mem_tok_lim > 0 and used_tok >= mem_tok_lim:
                 raise HTTPException(
                     status_code=429,
                     detail="Monthly token limit reached for this account. Ask your Study Studio admin to raise the limit.",
+                )
+            if mem_usd_lim > 0 and used_usd >= mem_usd_lim:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Monthly API budget (${mem_usd_lim:.2f}) reached for this account. Ask your admin to raise the limit.",
+                )
+
+        if app_tok_lim > 0 or app_usd_lim > 0:
+            app_usage = db.app_monthly_member_usage()
+            app_tok = int(app_usage["input_tokens"]) + int(app_usage["output_tokens"])
+            app_usd = float(app_usage["estimated_cost_usd"])
+            if app_tok_lim > 0 and app_tok >= app_tok_lim:
+                raise HTTPException(
+                    status_code=429,
+                    detail="App-wide monthly API token limit reached. Ask your admin to raise the limit in Wake Hub.",
+                )
+            if app_usd_lim > 0 and app_usd >= app_usd_lim:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"App-wide monthly API budget (${app_usd_lim:.2f}) reached. Ask your admin to raise the limit in Wake Hub.",
                 )
 
     def _stream_topic_turn(
@@ -619,7 +667,7 @@ def create_studio_app(
         known_files = {u["filename"] for u in db.list_uploads(topic_id)}
         attachments = [name for name in body.attachments if name in known_files]
 
-        model = (body.model if body.model is not None else topic["model"]) or ""
+        model = _resolve_model(user, body.model, topic["model"], "chat")
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -669,7 +717,7 @@ def create_studio_app(
         _check_member_budget(user)
 
         question_count = max(3, min(15, int(body.question_count or 5)))
-        model = (body.model if body.model is not None else topic["model"]) or ""
+        model = _resolve_model(user, body.model, topic["model"], "test_generate")
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -742,7 +790,7 @@ def create_studio_app(
 
         _check_member_budget(user)
 
-        model = (body.model if body.model is not None else topic["model"]) or ""
+        model = _resolve_model(user, body.model, topic["model"], "test_grade")
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -816,7 +864,14 @@ def create_studio_app(
     def admin_usage(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         if user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Admin access required.")
-        return {"users": db.all_users_monthly_usage()}
+        return {
+            "users": db.all_users_monthly_usage(),
+            "app_api_usage": db.app_monthly_member_usage(),
+            "limits": cfg.effective_limits(),
+            "model_defaults": {
+                k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
+            },
+        }
 
 
     return app

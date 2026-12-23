@@ -392,12 +392,13 @@ class Database:
                 "cache_read_tokens": int(row["cache_read_tokens"]),
             }
 
-    def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, int]:
+    def user_monthly_usage(self, user_id: str, month_prefix: str | None = None) -> dict[str, Any]:
         prefix = (month_prefix or current_month_prefix()) + "%"
         with self.connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
                 SELECT
+                    tr.model,
                     COUNT(tr.id) AS turns,
                     COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
                     COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
@@ -406,10 +407,73 @@ class Database:
                 FROM turns tr
                 JOIN topics t ON t.id = tr.topic_id
                 WHERE t.user_id = ? AND tr.created_at LIKE ?
+                GROUP BY tr.model
                 """,
                 (user_id, prefix),
-            ).fetchone()
-            return dict(row)
+            ).fetchall()
+            out: dict[str, Any] = {
+                "turns": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "cache_read_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+            for r in rows:
+                inp = int(r["input_tokens"])
+                out_tok = int(r["output_tokens"])
+                th = int(r["thinking_tokens"])
+                cache = int(r["cache_read_tokens"])
+                out["turns"] += int(r["turns"])
+                out["input_tokens"] += inp
+                out["output_tokens"] += out_tok
+                out["thinking_tokens"] += th
+                out["cache_read_tokens"] += cache
+                out["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out_tok, cache)
+            out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
+            return out
+
+    def app_monthly_member_usage(self, month_prefix: str | None = None) -> dict[str, Any]:
+        prefix = (month_prefix or current_month_prefix()) + "%"
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    tr.model,
+                    COUNT(tr.id) AS turns,
+                    COALESCE(SUM(tr.input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(tr.output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(tr.thinking_tokens), 0) AS thinking_tokens,
+                    COALESCE(SUM(tr.cache_read_tokens), 0) AS cache_read_tokens
+                FROM turns tr
+                JOIN topics t ON t.id = tr.topic_id
+                JOIN users u ON u.id = t.user_id
+                WHERE u.role = 'member' AND tr.created_at LIKE ?
+                GROUP BY tr.model
+                """,
+                (prefix,),
+            ).fetchall()
+            out: dict[str, Any] = {
+                "turns": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "cache_read_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+            for r in rows:
+                inp = int(r["input_tokens"])
+                out_tok = int(r["output_tokens"])
+                th = int(r["thinking_tokens"])
+                cache = int(r["cache_read_tokens"])
+                out["turns"] += int(r["turns"])
+                out["input_tokens"] += inp
+                out["output_tokens"] += out_tok
+                out["thinking_tokens"] += th
+                out["cache_read_tokens"] += cache
+                out["estimated_cost_usd"] += estimate_turn_cost_usd(r["model"], inp, out_tok, cache)
+            out["estimated_cost_usd"] = round(out["estimated_cost_usd"], 4)
+            return out
 
     def all_users_monthly_usage(self, month_prefix: str | None = None) -> list[dict[str, Any]]:
         prefix = (month_prefix or current_month_prefix()) + "%"

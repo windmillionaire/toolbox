@@ -160,6 +160,11 @@ h1, h2, h3 {
   min-height: 44px;
 }
 
+.google-slot iframe {
+  color-scheme: light;
+  background: transparent;
+}
+
 .error-banner {
   margin-top: 1rem;
   padding: 0.65rem 0.85rem;
