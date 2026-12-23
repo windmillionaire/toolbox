@@ -695,3 +695,462 @@ def snapshot_artifact_mtimes(trip_dir: Path) -> dict[str, int]:
             if df.is_file():
                 out[slugify(child.name, fallback=child.name)] = df.stat().st_mtime_ns
     return out
+
+
+_STAGE_ALIASES: dict[str, str] = {
+    "destinations": "destinations",
+    "destination": "destinations",
+    "route": "destinations",
+    "routes": "destinations",
+    "flights": "flights",
+    "flight": "flights",
+    "transit": "flights",
+    "transport": "flights",
+    "accommodations": "accommodations",
+    "accommodation": "accommodations",
+    "stay": "accommodations",
+    "stays": "accommodations",
+    "hotel": "accommodations",
+    "hotels": "accommodations",
+    "lodging": "accommodations",
+}
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _clean_iso_date(val: Any) -> str:
+    s = str(val or "").strip()
+    return s if _DATE_RE.match(s) else ""
+
+
+def _resolve_upload_filename(raw: Any, upload_lookup: dict[str, str] | None) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    for prefix in ("uploads/", "/uploads/"):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+    if upload_lookup is None:
+        return s
+    if s in upload_lookup:
+        return upload_lookup[s]
+    low = s.lower()
+    for k, target in upload_lookup.items():
+        if k.lower() == low:
+            return target
+    return ""
+
+
+def _build_plan_updates_summary(payload: dict[str, Any]) -> str:
+    bits: list[str] = []
+    n_legs = len(payload.get("legs") or [])
+    if n_legs:
+        bits.append(f"{n_legs} stop" + ("s" if n_legs != 1 else ""))
+    dec_counts: dict[str, int] = {}
+    for d in payload.get("decisions") or []:
+        st = d.get("stage") or "destinations"
+        dec_counts[st] = dec_counts.get(st, 0) + 1
+    stage_labels = {
+        "destinations": ("destination", "destinations"),
+        "flights": ("flight/transit", "flights/transit"),
+        "accommodations": ("stay", "stays"),
+    }
+    for st in ("destinations", "flights", "accommodations"):
+        c = dec_counts.get(st, 0)
+        if c:
+            sing, plur = stage_labels[st]
+            bits.append(f"{c} {sing if c == 1 else plur}")
+    n_sched = len(payload.get("schedule_items") or [])
+    if n_sched:
+        bits.append(f"{n_sched} schedule item" + ("s" if n_sched != 1 else ""))
+    return " · ".join(bits) or "Trip plan update"
+
+
+def normalize_plan_updates_payload(
+    raw: Any,
+    *,
+    upload_lookup: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Validate and normalize an agent-written plan_updates.json payload."""
+    if not isinstance(raw, dict):
+        return None
+
+    from datetime import date as _date
+
+    legs_out: list[dict[str, Any]] = []
+    for item in (raw.get("legs") or [])[:20]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("city") or "").strip()[:100]
+        if not name:
+            continue
+        start_d = _clean_iso_date(item.get("start_date"))
+        end_d = _clean_iso_date(item.get("end_date"))
+        nights = max(0, _clean_int(item.get("nights"), 0))
+        if nights == 0 and start_d and end_d:
+            try:
+                nights = max(0, (_date.fromisoformat(end_d) - _date.fromisoformat(start_d)).days)
+            except ValueError:
+                nights = 0
+        legs_out.append({
+            "name": name,
+            "region": str(item.get("region") or "").strip()[:80],
+            "country": str(item.get("country") or "").strip()[:80],
+            "start_date": start_d,
+            "end_date": end_d,
+            "nights": nights,
+            "lat": _clean_float(item.get("lat")),
+            "lng": _clean_float(item.get("lng")),
+            "notes": str(item.get("notes") or "").strip()[:260],
+        })
+
+    decisions_out: list[dict[str, Any]] = []
+    for item in (raw.get("decisions") or [])[:25]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("name") or "").strip()[:160]
+        if not title:
+            continue
+        raw_stage = str(item.get("stage") or "destinations").strip().lower()
+        stage = _STAGE_ALIASES.get(raw_stage, "destinations")
+        conf = str(item.get("confirmation_code") or "").strip()[:80]
+        attach = _resolve_upload_filename(item.get("attachment_filename") or item.get("attachment"), upload_lookup)
+        raw_status = str(item.get("booking_status") or "").strip().lower()
+        if raw_status in {"decided", "to_book", "booked"}:
+            bstatus = raw_status
+        else:
+            bstatus = "booked" if (conf or attach or stage in {"flights", "accommodations"}) else "decided"
+        decisions_out.append({
+            "stage": stage,
+            "title": title,
+            "summary": str(item.get("summary") or item.get("notes") or "").strip()[:360],
+            "leg_name": str(item.get("leg_name") or item.get("stop") or "").strip()[:100],
+            "booking_status": bstatus,
+            "booking_url": _clean_url(item.get("booking_url") or item.get("url")),
+            "confirmation_code": conf,
+            "estimated_cost": _clean_float(item.get("estimated_cost")),
+            "currency": (str(item.get("currency") or "USD").strip().upper()[:8] or "USD"),
+            "attachment_filename": attach,
+            "details": item.get("details") if isinstance(item.get("details"), dict) else {},
+        })
+
+    schedule_out: list[dict[str, Any]] = []
+    for item in (raw.get("schedule_items") or [])[:40]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("name") or "").strip()[:140]
+        if not title:
+            continue
+        day_date = _clean_iso_date(item.get("day_date"))
+        raw_idx = item.get("day_index")
+        day_index = _clean_int(raw_idx, 0) if raw_idx not in (None, "") else None
+        if day_index is not None and day_index <= 0:
+            day_index = None
+        slot = str(item.get("time_slot") or "anytime").strip().lower()
+        if slot not in {"morning", "afternoon", "evening", "dinner", "anytime"}:
+            slot = "anytime"
+        conf = str(item.get("confirmation_code") or "").strip()[:80]
+        attach = _resolve_upload_filename(item.get("attachment_filename") or item.get("attachment"), upload_lookup)
+        raw_status = str(item.get("booking_status") or "").strip().lower()
+        if raw_status in {"idea", "to_book", "booked"}:
+            bstatus = raw_status
+        else:
+            bstatus = "booked"
+        schedule_out.append({
+            "title": title,
+            "leg_name": str(item.get("leg_name") or item.get("stop") or "").strip()[:100],
+            "day_date": day_date,
+            "day_index": day_index,
+            "time_slot": slot,
+            "start_time": str(item.get("start_time") or "").strip()[:16],
+            "end_time": str(item.get("end_time") or "").strip()[:16],
+            "category": str(item.get("category") or "sight").strip().lower()[:32] or "sight",
+            "location_name": str(item.get("location_name") or "").strip()[:120],
+            "address": str(item.get("address") or "").strip()[:220],
+            "lat": _clean_float(item.get("lat")),
+            "lng": _clean_float(item.get("lng")),
+            "notes": str(item.get("notes") or "").strip()[:400],
+            "booking_status": bstatus,
+            "booking_url": _clean_url(item.get("booking_url") or item.get("url")),
+            "confirmation_code": conf,
+            "estimated_cost": _clean_float(item.get("estimated_cost")),
+            "currency": (str(item.get("currency") or "USD").strip().upper()[:8] or "USD"),
+            "attachment_filename": attach,
+        })
+
+    raw_next_stage = str(raw.get("current_stage") or "").strip().lower()
+    next_stage = raw_next_stage if raw_next_stage in STAGES else ""
+
+    if not (legs_out or decisions_out or schedule_out or next_stage):
+        return None
+
+    normalized: dict[str, Any] = {
+        "legs": legs_out,
+        "decisions": decisions_out,
+        "schedule_items": schedule_out,
+        "current_stage": next_stage,
+    }
+    raw_summary = str(raw.get("summary") or "").strip()[:240]
+    normalized["summary"] = raw_summary or _build_plan_updates_summary(normalized)
+    return normalized
+
+
+def _match_leg_id(legs: list[dict[str, Any]], leg_name: str, *, fallback_single: bool = False, day_date: str = "") -> str:
+    if leg_name:
+        target = leg_name.strip().lower()
+        for leg in legs:
+            if (leg.get("name") or "").strip().lower() == target:
+                return str(leg["id"])
+        matches = [leg for leg in legs if target in (leg.get("name") or "").strip().lower() or (leg.get("name") or "").strip().lower() in target]
+        if len(matches) == 1:
+            return str(matches[0]["id"])
+    if day_date:
+        for leg in legs:
+            sd = leg.get("start_date") or ""
+            ed = leg.get("end_date") or ""
+            if sd and ed and sd <= day_date <= ed:
+                return str(leg["id"])
+    if fallback_single and len(legs) == 1:
+        return str(legs[0]["id"])
+    return ""
+
+
+def apply_plan_updates_to_db(
+    db: Database,
+    trip_id: str,
+    payload: dict[str, Any],
+    *,
+    actor_email: str,
+    actor_name: str,
+) -> dict[str, Any]:
+    """Idempotently apply normalized plan_updates (legs, locked decisions, schedule items, stage) to SQLite."""
+    legs_applied = 0
+    decisions_applied = 0
+    schedule_applied = 0
+
+    existing_legs = db.list_legs(trip_id)
+    by_leg_name = {(leg.get("name") or "").strip().lower(): leg for leg in existing_legs}
+    for spec in payload.get("legs") or []:
+        key = spec["name"].strip().lower()
+        existing = by_leg_name.get(key)
+        if existing:
+            upd_fields = {
+                k: spec[k]
+                for k in ("region", "country", "start_date", "end_date", "notes")
+                if spec.get(k)
+            }
+            if spec.get("nights"):
+                upd_fields["nights"] = spec["nights"]
+            if spec.get("lat") is not None:
+                upd_fields["lat"] = spec["lat"]
+            if spec.get("lng") is not None:
+                upd_fields["lng"] = spec["lng"]
+            updated = db.update_leg(trip_id, existing["id"], **upd_fields)
+            if updated:
+                by_leg_name[key] = updated
+        else:
+            created = db.create_leg(
+                trip_id,
+                name=spec["name"],
+                region=spec.get("region", ""),
+                country=spec.get("country", ""),
+                start_date=spec.get("start_date", ""),
+                end_date=spec.get("end_date", ""),
+                nights=spec.get("nights", 0),
+                lat=spec.get("lat"),
+                lng=spec.get("lng"),
+                notes=spec.get("notes", ""),
+            )
+            by_leg_name[key] = created
+        legs_applied += 1
+
+    all_legs = db.list_legs(trip_id)
+    existing_decisions = db.list_decisions(trip_id)
+    by_dec_key = {
+        (d["stage"], (d.get("title") or "").strip().lower()): d
+        for d in existing_decisions
+    }
+    for spec in payload.get("decisions") or []:
+        leg_id = _match_leg_id(
+            all_legs,
+            spec.get("leg_name", ""),
+            fallback_single=(spec["stage"] == "accommodations"),
+        )
+        dkey = (spec["stage"], spec["title"].strip().lower())
+        existing_dec = by_dec_key.get(dkey)
+        if existing_dec:
+            upd: dict[str, Any] = {
+                "booking_status": spec["booking_status"],
+            }
+            if leg_id:
+                upd["leg_id"] = leg_id
+            for k in ("summary", "booking_url", "confirmation_code", "attachment_filename"):
+                if spec.get(k):
+                    upd[k] = spec[k]
+            if spec.get("estimated_cost") is not None:
+                upd["estimated_cost"] = spec["estimated_cost"]
+                upd["currency"] = spec.get("currency", "USD")
+            if spec.get("details"):
+                upd["details"] = spec["details"]
+            updated_dec = db.update_decision(trip_id, existing_dec["id"], **upd)
+            if updated_dec:
+                by_dec_key[dkey] = updated_dec
+        else:
+            created_dec = db.create_decision(
+                trip_id=trip_id,
+                stage=spec["stage"],
+                title=spec["title"],
+                summary=spec.get("summary", ""),
+                leg_id=leg_id,
+                details=spec.get("details") or {},
+                booking_status=spec["booking_status"],
+                booking_url=spec.get("booking_url", ""),
+                confirmation_code=spec.get("confirmation_code", ""),
+                estimated_cost=spec.get("estimated_cost"),
+                currency=spec.get("currency", "USD"),
+                attachment_filename=spec.get("attachment_filename", ""),
+                locked_by_email=actor_email,
+                locked_by_name=actor_name,
+            )
+            by_dec_key[dkey] = created_dec
+        decisions_applied += 1
+
+    existing_items = db.list_schedule_items(trip_id)
+    by_item_key = {
+        ((it.get("day_date") or ""), (it.get("title") or "").strip().lower()): it
+        for it in existing_items
+    }
+    for spec in payload.get("schedule_items") or []:
+        leg_id = _match_leg_id(
+            all_legs,
+            spec.get("leg_name", ""),
+            fallback_single=True,
+            day_date=spec.get("day_date", ""),
+        )
+        ikey = (spec.get("day_date", ""), spec["title"].strip().lower())
+        existing_it = by_item_key.get(ikey)
+        if existing_it:
+            upd_it: dict[str, Any] = {"booking_status": spec["booking_status"]}
+            if leg_id:
+                upd_it["leg_id"] = leg_id
+            if spec.get("day_index") is not None:
+                upd_it["day_index"] = spec["day_index"]
+            for k in (
+                "time_slot",
+                "start_time",
+                "end_time",
+                "category",
+                "location_name",
+                "address",
+                "notes",
+                "booking_url",
+                "confirmation_code",
+                "attachment_filename",
+            ):
+                if spec.get(k):
+                    upd_it[k] = spec[k]
+            if spec.get("lat") is not None:
+                upd_it["lat"] = spec["lat"]
+            if spec.get("lng") is not None:
+                upd_it["lng"] = spec["lng"]
+            if spec.get("estimated_cost") is not None:
+                upd_it["estimated_cost"] = spec["estimated_cost"]
+                upd_it["currency"] = spec.get("currency", "USD")
+            updated_it = db.update_schedule_item(trip_id, existing_it["id"], **upd_it)
+            if updated_it:
+                by_item_key[ikey] = updated_it
+        else:
+            created_it = db.create_schedule_item(
+                trip_id=trip_id,
+                title=spec["title"],
+                leg_id=leg_id,
+                day_date=spec.get("day_date", ""),
+                day_index=spec.get("day_index"),
+                time_slot=spec.get("time_slot", "anytime"),
+                start_time=spec.get("start_time", ""),
+                end_time=spec.get("end_time", ""),
+                category=spec.get("category", "sight"),
+                location_name=spec.get("location_name", ""),
+                address=spec.get("address", ""),
+                lat=spec.get("lat"),
+                lng=spec.get("lng"),
+                notes=spec.get("notes", ""),
+                booking_status=spec["booking_status"],
+                booking_url=spec.get("booking_url", ""),
+                confirmation_code=spec.get("confirmation_code", ""),
+                estimated_cost=spec.get("estimated_cost"),
+                currency=spec.get("currency", "USD"),
+                attachment_filename=spec.get("attachment_filename", ""),
+                created_by_email=actor_email,
+                created_by_name=actor_name,
+            )
+            by_item_key[ikey] = created_it
+        schedule_applied += 1
+
+    next_stage = payload.get("current_stage") or ""
+    if next_stage in STAGES:
+        db.update_trip(trip_id, current_stage=next_stage, updated_by_email=actor_email)
+
+    return {
+        "summary": payload.get("summary") or _build_plan_updates_summary(payload),
+        "legs_applied": legs_applied,
+        "decisions_applied": decisions_applied,
+        "schedule_items_applied": schedule_applied,
+        "current_stage": next_stage,
+    }
+
+
+def consume_workspace_plan_updates(
+    db: Database,
+    trip_id: str,
+    trip_dir: Path,
+    *,
+    turn_id: str,
+    actor_email: str,
+    actor_name: str,
+    actor_role: str,
+) -> dict[str, Any] | None:
+    """Read and clear trip_dir/plan_updates.json.
+
+    Admin turns auto-apply immediately; member turns queue a pending update for 1-click admin approval.
+    """
+    updates_file = trip_dir / "plan_updates.json"
+    if not updates_file.is_file():
+        return None
+    try:
+        raw = json.loads(updates_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = None
+    finally:
+        updates_file.unlink(missing_ok=True)
+
+    uploads = db.list_uploads(trip_id)
+    upload_lookup: dict[str, str] = {}
+    for u in uploads:
+        upload_lookup[u["filename"]] = u["filename"]
+        if u.get("original_name"):
+            upload_lookup[u["original_name"]] = u["filename"]
+
+    normalized = normalize_plan_updates_payload(raw, upload_lookup=upload_lookup)
+    if not normalized:
+        return None
+
+    if actor_role == "admin":
+        result = apply_plan_updates_to_db(
+            db,
+            trip_id,
+            normalized,
+            actor_email=actor_email,
+            actor_name=actor_name,
+        )
+        return {"mode": "applied", **result}
+
+    pending = db.create_pending_plan_update(
+        trip_id=trip_id,
+        turn_id=turn_id,
+        proposed_by_email=actor_email,
+        proposed_by_name=actor_name,
+        summary=normalized["summary"],
+        payload=normalized,
+    )
+    return {"mode": "pending", "pending_update": pending}

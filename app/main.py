@@ -38,6 +38,8 @@ from app.prompts import (
 )
 from app.templates import (
     TEMPLATE_CATALOG,
+    apply_plan_updates_to_db,
+    consume_workspace_plan_updates,
     list_templates_metadata,
     next_artifact_slug,
     normalize_artifact_payload,
@@ -641,6 +643,7 @@ def create_travel_app(
             "days": days,
             "ideas_pool": ideas_pool,
             "cost_rollup": compute_cost_rollup(decisions, schedule_items),
+            "pending_plan_updates": db.list_pending_plan_updates(trip_id),
             "turns": db.list_turns(trip_id),
             "uploads": db.list_uploads(trip_id),
             "running": agent_runner.is_running(trip_id),
@@ -1193,6 +1196,70 @@ def create_travel_app(
         event_hub.publish(trip_id, "schedule_updated", bundle)
         return {"approved": bool(active_vote), "vote": active_vote, "approvals": approvals, **bundle}
 
+    @app.post(
+        "/api/trips/{trip_id}/pending-updates/{update_id}/approve",
+        dependencies=[Depends(require_csrf)],
+    )
+    def approve_pending_plan_update(
+        trip_id: str,
+        update_id: str,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, admin)
+        pending = db.get_pending_plan_update(trip_id, update_id)
+        if not pending or pending.get("status") != "pending":
+            raise HTTPException(status_code=404, detail="Pending plan update not found.")
+        applied = apply_plan_updates_to_db(
+            db,
+            trip_id,
+            pending["payload"],
+            actor_email=admin["email"],
+            actor_name=admin["name"],
+        )
+        db.resolve_pending_plan_update(
+            trip_id,
+            update_id,
+            status="approved",
+            resolved_by_email=admin["email"],
+        )
+        ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+        bundle = _schedule_bundle(trip_id)
+        fresh_trip = db.get_trip(trip_id)
+        pending_list = db.list_pending_plan_updates(trip_id)
+        event_hub.publish(trip_id, "decision_updated", bundle)
+        event_hub.publish(trip_id, "pending_updates_changed", {"pending_plan_updates": pending_list})
+        if fresh_trip and applied.get("current_stage"):
+            event_hub.publish(trip_id, "trip_updated", {"trip": fresh_trip})
+        return {
+            "ok": True,
+            "applied": applied,
+            "trip": fresh_trip,
+            "pending_plan_updates": pending_list,
+            **bundle,
+        }
+
+    @app.post(
+        "/api/trips/{trip_id}/pending-updates/{update_id}/dismiss",
+        dependencies=[Depends(require_csrf)],
+    )
+    def dismiss_pending_plan_update(
+        trip_id: str,
+        update_id: str,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, admin)
+        ok = db.resolve_pending_plan_update(
+            trip_id,
+            update_id,
+            status="dismissed",
+            resolved_by_email=admin["email"],
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="Pending plan update not found.")
+        pending_list = db.list_pending_plan_updates(trip_id)
+        event_hub.publish(trip_id, "pending_updates_changed", {"pending_plan_updates": pending_list})
+        return {"ok": True, "pending_plan_updates": pending_list}
+
     @app.post("/api/trips/{trip_id}/schedule/apply-proposal", dependencies=[Depends(require_csrf)])
     def apply_day_plan_proposal(
         trip_id: str,
@@ -1557,6 +1624,16 @@ def create_travel_app(
                 preferred_leg_id=preferred_leg_id,
             )
 
+            plan_result = consume_workspace_plan_updates(
+                db,
+                trip_id,
+                trip_dir,
+                turn_id=turn["id"],
+                actor_email=user["email"],
+                actor_name=user["name"],
+                actor_role=user["role"],
+            )
+
             done_payload: dict[str, Any] = {
                 "turn_id": turn["id"],
                 "seq": turn["seq"],
@@ -1573,6 +1650,29 @@ def create_travel_app(
                 "artifacts": artifacts,
                 "open_artifact_id": open_artifact_id,
             }
+
+            if plan_result:
+                ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+                if plan_result["mode"] == "applied":
+                    bundle = _schedule_bundle(trip_id)
+                    fresh_trip = db.get_trip(trip_id)
+                    done_payload["plan_applied"] = plan_result
+                    done_payload["schedule_bundle"] = bundle
+                    if fresh_trip:
+                        done_payload["trip"] = fresh_trip
+                    event_hub.publish(trip_id, "decision_updated", bundle)
+                    if fresh_trip and plan_result.get("current_stage"):
+                        event_hub.publish(trip_id, "trip_updated", {"trip": fresh_trip})
+                elif plan_result["mode"] == "pending":
+                    pending_list = db.list_pending_plan_updates(trip_id)
+                    done_payload["pending_plan_updates"] = pending_list
+                    done_payload["pending_update_created"] = plan_result["pending_update"]
+                    event_hub.publish(
+                        trip_id,
+                        "pending_updates_changed",
+                        {"pending_plan_updates": pending_list},
+                    )
+
             yield _sse("done", done_payload)
             event_hub.publish(trip_id, "turn_done", done_payload)
 

@@ -83,6 +83,7 @@ const boardPaneBar = document.getElementById("board-pane-bar");
 const boardPaneLabel = document.getElementById("board-pane-label");
 const boardExpandBtn = document.getElementById("board-expand-btn");
 const boardEmpty = document.getElementById("board-empty");
+const pendingUpdatesHost = document.getElementById("pending-updates-host");
 const boardContent = document.getElementById("board-content");
 const workspaceEl = document.querySelector(".workspace");
 const toastEl = document.getElementById("app-toast");
@@ -437,6 +438,12 @@ function connectEventSource(tripId) {
     applyScheduleBundle(JSON.parse(ev.data));
   });
 
+  es.addEventListener("pending_updates_changed", (ev) => {
+    if (!state.tripDetail) return;
+    state.tripDetail.pending_plan_updates = JSON.parse(ev.data).pending_plan_updates || [];
+    renderPendingUpdates();
+  });
+
   es.addEventListener("uploads_updated", (ev) => {
     if (!state.tripDetail) return;
     state.tripDetail.uploads = JSON.parse(ev.data).uploads || [];
@@ -499,6 +506,8 @@ function renderActiveTrip() {
     chatEmptyState.hidden = false;
     boardPaneBar.hidden = true;
     boardEmpty.hidden = false;
+    pendingUpdatesHost.hidden = true;
+    pendingUpdatesHost.replaceChildren();
     boardContent.hidden = true;
     offlinePlanLink.href = "/plan";
     mobileOfflinePlanLink.href = "/plan";
@@ -526,8 +535,160 @@ function renderActiveTrip() {
   renderStageBar();
   renderTurns();
   renderPendingAttachments();
+  renderPendingUpdates();
   renderBoardPane();
   updateRunningState(detail.active_turn);
+}
+
+const STAGE_BADGE_LABELS = {
+  destinations: "Destination",
+  flights: "Flight / Transit",
+  accommodations: "Stay",
+  schedule: "Schedule",
+};
+
+function renderPendingUpdates() {
+  pendingUpdatesHost.replaceChildren();
+  const detail = state.tripDetail;
+  const list = detail?.pending_plan_updates || [];
+  if (!detail || !list.length) {
+    pendingUpdatesHost.hidden = true;
+    return;
+  }
+  const isAdmin = state.me?.user?.role === "admin";
+  const tid = detail.trip.id;
+
+  for (const upd of list) {
+    const card = document.createElement("section");
+    card.className = "pending-update-card";
+
+    const head = document.createElement("div");
+    head.className = "pending-update-head";
+
+    const titleWrap = document.createElement("div");
+    const kicker = document.createElement("span");
+    kicker.className = "kicker";
+    kicker.textContent = "Pending Confirmed Plan Update";
+    const h3 = document.createElement("h3");
+    h3.textContent = upd.summary || "Proposed trip plan update";
+    const sub = document.createElement("div");
+    sub.className = "muted-small";
+    sub.textContent = `Proposed by ${upd.proposed_by_name || upd.proposed_by_email}`;
+    titleWrap.append(kicker, h3, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "pending-update-actions";
+    if (isAdmin) {
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "primary-btn small";
+      approveBtn.textContent = "✓ Approve & Apply";
+      approveBtn.addEventListener("click", async () => {
+        approveBtn.disabled = true;
+        try {
+          const res = await apiJson(
+            `/api/trips/${encodeURIComponent(tid)}/pending-updates/${encodeURIComponent(upd.id)}/approve`,
+            { method: "POST" },
+          );
+          state.tripDetail.pending_plan_updates = res.pending_plan_updates || [];
+          if (res.trip) state.tripDetail.trip = res.trip;
+          applyScheduleBundle(res);
+          if (res.applied?.current_stage) {
+            state.activeStage = res.applied.current_stage;
+            renderStageBar();
+            renderBoardPane();
+          }
+          renderPendingUpdates();
+          showToast(`Applied: ${res.applied?.summary || "trip update"}`);
+        } catch (err) {
+          approveBtn.disabled = false;
+          showToast(err.message);
+        }
+      });
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "ghost-btn small";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.addEventListener("click", async () => {
+        dismissBtn.disabled = true;
+        try {
+          const res = await apiJson(
+            `/api/trips/${encodeURIComponent(tid)}/pending-updates/${encodeURIComponent(upd.id)}/dismiss`,
+            { method: "POST" },
+          );
+          state.tripDetail.pending_plan_updates = res.pending_plan_updates || [];
+          renderPendingUpdates();
+          showToast("Pending update dismissed.");
+        } catch (err) {
+          dismissBtn.disabled = false;
+          showToast(err.message);
+        }
+      });
+      actions.append(approveBtn, dismissBtn);
+    } else {
+      const pill = document.createElement("span");
+      pill.className = "tag-chip";
+      pill.textContent = "Waiting for admin approval";
+      actions.append(pill);
+    }
+    head.append(titleWrap, actions);
+    card.append(head);
+
+    const itemsUl = document.createElement("ul");
+    itemsUl.className = "pending-update-list";
+    const p = upd.payload || {};
+
+    for (const leg of p.legs || []) {
+      const li = document.createElement("li");
+      const badge = document.createElement("span");
+      badge.className = "mini-chip";
+      badge.textContent = "Stop";
+      const dates = leg.start_date
+        ? ` · ${formatDateRange(leg.start_date, leg.end_date)}`
+        : leg.nights
+          ? ` · ${leg.nights}n`
+          : "";
+      li.append(badge, document.createTextNode(` ${leg.name}${dates}${leg.notes ? ` — ${leg.notes}` : ""}`));
+      itemsUl.append(li);
+    }
+
+    for (const dec of p.decisions || []) {
+      const li = document.createElement("li");
+      const badge = document.createElement("span");
+      badge.className = "mini-chip";
+      badge.textContent = STAGE_BADGE_LABELS[dec.stage] || dec.stage;
+      const bits = [dec.title];
+      if (dec.confirmation_code) bits.push(`Conf: ${dec.confirmation_code}`);
+      if (dec.summary) bits.push(dec.summary);
+      li.append(badge, document.createTextNode(` ${bits.join(" · ")}`));
+      if (dec.attachment_filename) {
+        const a = document.createElement("a");
+        a.className = "tag-chip";
+        a.href = `/api/trips/${encodeURIComponent(tid)}/uploads/${encodeURIComponent(dec.attachment_filename)}`;
+        a.target = "_blank";
+        a.textContent = `📎 ${dec.attachment_filename}`;
+        li.append(document.createTextNode(" "), a);
+      }
+      itemsUl.append(li);
+    }
+
+    for (const it of p.schedule_items || []) {
+      const li = document.createElement("li");
+      const badge = document.createElement("span");
+      badge.className = "mini-chip";
+      badge.textContent = it.day_date ? formatPlainDate(it.day_date) : "Schedule";
+      const bits = [it.title];
+      if (it.start_time) bits.push(it.start_time);
+      if (it.confirmation_code) bits.push(`Conf: ${it.confirmation_code}`);
+      li.append(badge, document.createTextNode(` ${bits.join(" · ")}`));
+      itemsUl.append(li);
+    }
+
+    if (itemsUl.childElementCount) card.append(itemsUl);
+    pendingUpdatesHost.append(card);
+  }
+  pendingUpdatesHost.hidden = false;
 }
 
 function renderTripHeaderAndSidebar() {
@@ -861,6 +1022,32 @@ function handleTurnDone(payload) {
     if (Array.isArray(payload.artifacts)) {
       state.tripDetail.artifacts = payload.artifacts;
       renderSidebarArtifacts();
+    }
+    if (payload.trip) {
+      state.tripDetail.trip = payload.trip;
+      const idx = state.trips.findIndex((x) => x.id === payload.trip.id);
+      if (idx >= 0) state.trips[idx] = payload.trip;
+      renderTripList();
+      renderTripHeaderAndSidebar();
+    }
+    if (payload.schedule_bundle) {
+      applyScheduleBundle(payload.schedule_bundle);
+    }
+    if (payload.plan_applied) {
+      if (payload.plan_applied.current_stage) {
+        state.activeStage = payload.plan_applied.current_stage;
+        if (state.activeStage === "schedule") state.scheduleSubTab = "timeline";
+        renderStageBar();
+        renderBoardPane();
+      }
+      showToast(`Trip plan updated: ${payload.plan_applied.summary}`);
+    }
+    if (Array.isArray(payload.pending_plan_updates)) {
+      state.tripDetail.pending_plan_updates = payload.pending_plan_updates;
+      renderPendingUpdates();
+      if (payload.pending_update_created) {
+        showToast("Confirmed details queued for admin approval.");
+      }
     }
     if (payload.open_artifact_id) {
       const opened = state.tripDetail.artifacts.find((a) => a.id === payload.open_artifact_id);

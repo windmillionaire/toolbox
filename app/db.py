@@ -259,6 +259,20 @@ CREATE TABLE IF NOT EXISTS uploads (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pending_plan_updates (
+    id TEXT PRIMARY KEY,
+    trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL DEFAULT '',
+    proposed_by_email TEXT NOT NULL,
+    proposed_by_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT '',
+    resolved_by_email TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_trip_members_email ON trip_members(email);
 CREATE INDEX IF NOT EXISTS idx_trip_legs_trip ON trip_legs(trip_id, position ASC);
 CREATE INDEX IF NOT EXISTS idx_artifacts_trip ON artifacts(trip_id, stage, updated_at DESC);
@@ -269,6 +283,7 @@ CREATE INDEX IF NOT EXISTS idx_schedule_trip ON schedule_items(trip_id, day_date
 CREATE INDEX IF NOT EXISTS idx_turns_trip ON turns(trip_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_turns_user_date ON turns(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_uploads_trip ON uploads(trip_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pending_updates_trip ON pending_plan_updates(trip_id, status, created_at ASC);
 """
 
 
@@ -1795,3 +1810,90 @@ class Database:
             for entry in result:
                 entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
             return result
+
+    # ── Pending Plan Updates (Member Confirmations Awaiting Admin Approval) ──
+
+    def _hydrate_pending_update(self, row: sqlite3.Row) -> dict[str, Any]:
+        rec = dict(row)
+        rec["payload"] = json.loads(rec.pop("payload_json") or "{}")
+        return rec
+
+    def list_pending_plan_updates(self, trip_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM pending_plan_updates
+                WHERE trip_id = ? AND status = 'pending'
+                ORDER BY created_at ASC
+                """,
+                (trip_id,),
+            ).fetchall()
+            return [self._hydrate_pending_update(r) for r in rows]
+
+    def get_pending_plan_update(self, trip_id: str, update_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_plan_updates WHERE id = ? AND trip_id = ?",
+                (update_id, trip_id),
+            ).fetchone()
+            return self._hydrate_pending_update(row) if row else None
+
+    def create_pending_plan_update(
+        self,
+        *,
+        trip_id: str,
+        turn_id: str = "",
+        proposed_by_email: str,
+        proposed_by_name: str = "",
+        summary: str = "",
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        uid = uuid.uuid4().hex[:12]
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_plan_updates (
+                    id, trip_id, turn_id, proposed_by_email, proposed_by_name,
+                    summary, payload_json, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    uid,
+                    trip_id,
+                    (turn_id or "").strip(),
+                    _norm_email(proposed_by_email),
+                    (proposed_by_name or "").strip(),
+                    (summary or "").strip()[:240],
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                ),
+            )
+            conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+            row = conn.execute("SELECT * FROM pending_plan_updates WHERE id = ?", (uid,)).fetchone()
+            return self._hydrate_pending_update(row)
+
+    def resolve_pending_plan_update(
+        self,
+        trip_id: str,
+        update_id: str,
+        *,
+        status: str,
+        resolved_by_email: str,
+    ) -> bool:
+        clean_status = status if status in {"approved", "dismissed"} else "dismissed"
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE pending_plan_updates
+                SET status = ?, resolved_at = ?, resolved_by_email = ?
+                WHERE id = ? AND trip_id = ? AND status = 'pending'
+                """,
+                (clean_status, now, _norm_email(resolved_by_email), update_id, trip_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+                return True
+            return False

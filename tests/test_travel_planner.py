@@ -25,6 +25,7 @@ class FakeRunner:
         self.calls: list[dict[str, Any]] = []
         self._running: dict[str, dict[str, Any]] = {}
         self.next_artifact_writes: dict[str, dict[str, Any]] = {}
+        self.next_plan_update: dict[str, Any] | None = None
         self.next_usage: dict[str, int] = {
             "input_tokens": 500,
             "output_tokens": 200,
@@ -86,6 +87,12 @@ class FakeRunner:
             st = data_file.stat()
             os.utime(data_file, ns=(st.st_atime_ns + 1_000_000, st.st_mtime_ns + 1_000_000))
         self.next_artifact_writes.clear()
+        if self.next_plan_update is not None:
+            (trip_dir / "plan_updates.json").write_text(
+                json.dumps(self.next_plan_update, indent=2),
+                encoding="utf-8",
+            )
+            self.next_plan_update = None
 
         reply = f"Researched for {user_name} ({self.auth_mode_for_role(user_role)})."
         yield {"type": "delta", "text": reply}
@@ -701,3 +708,181 @@ def test_auto_workflow_models_and_live_wake_hub_usd_limits(tmp_path: Path) -> No
     assert alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Unblocked"}).status_code == 200
     # Default built-in member_chat is gemini-helium-high when override cleared
     assert runner.calls[-1]["model"] == "gemini-helium-high"
+
+
+def test_plan_updates_admin_auto_apply_and_member_approval(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    runner = FakeRunner()
+    app = create_travel_app(cfg, runner=runner)
+
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Alex", "admin")
+    alice = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Lisbon Autumn 2027", "member_emails": ["alice@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # Upload a flight confirmation image so attachment resolution is exercised
+    import base64
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    up = admin.post(
+        f"/api/trips/{tid}/uploads",
+        headers=CSRF_HEADERS,
+        files=[("files", ("flight_receipt.png", tiny_png, "image/png"))],
+    )
+    assert up.status_code == 200
+    uploaded_name = up.json()["uploads"][0]["filename"]
+
+    # 1. Admin turn writes plan_updates.json -> auto-applies immediately with zero boards needed
+    runner.next_plan_update = {
+        "summary": "Lisbon Oct 10–14: TAP flights + Bairro Alto hotel",
+        "current_stage": "schedule",
+        "legs": [
+            {
+                "name": "Lisbon",
+                "region": "Bairro Alto",
+                "country": "Portugal",
+                "start_date": "2027-10-10",
+                "end_date": "2027-10-14",
+                "lat": 38.7117,
+                "lng": -9.1456,
+                "notes": "Walkable center",
+            }
+        ],
+        "decisions": [
+            {"stage": "destinations", "title": "Lisbon (Oct 10–14, 2027)", "summary": "4 nights in Bairro Alto"},
+            {
+                "stage": "flights",
+                "title": "TP 236 EWR → LIS",
+                "summary": "Nonstop 19:25 → 07:35",
+                "booking_status": "booked",
+                "confirmation_code": "CONF123",
+                "attachment_filename": f"uploads/{uploaded_name}",
+            },
+            {
+                "stage": "flights",
+                "title": "TP 235 LIS → EWR",
+                "summary": "Nonstop 11:30 → 14:40",
+                "booking_status": "booked",
+                "confirmation_code": "CONF123",
+            },
+            {
+                "stage": "accommodations",
+                "title": "Bairro Alto Boutique Hotel",
+                "summary": "Central Lisbon stay",
+                "booking_status": "booked",
+            },
+        ],
+        "schedule_items": [
+            {
+                "title": "Dinner at Taberna da Rua das Flores",
+                "day_date": "2027-10-11",
+                "time_slot": "dinner",
+                "start_time": "19:30",
+                "category": "food",
+                "booking_status": "booked",
+            }
+        ],
+    }
+    resp = admin.post(
+        f"/api/trips/{tid}/turns",
+        headers=CSRF_HEADERS,
+        json={"prompt": "Set up our booked Lisbon flights and hotel", "attachments": [uploaded_name]},
+    )
+    assert resp.status_code == 200
+    assert not (cfg.trips_dir / tid / "plan_updates.json").exists()
+
+    detail = admin.get(f"/api/trips/{tid}").json()
+    assert detail["trip"]["current_stage"] == "schedule"
+    assert detail["artifacts"] == []
+    assert len(detail["legs"]) == 1
+    assert detail["legs"][0]["nights"] == 4
+    assert len(detail["decisions"]) == 4
+    flight_dec = next(d for d in detail["decisions"] if d["title"] == "TP 236 EWR → LIS")
+    assert flight_dec["booking_status"] == "booked"
+    assert flight_dec["confirmation_code"] == "CONF123"
+    assert flight_dec["attachment_filename"] == uploaded_name
+    stay_dec = next(d for d in detail["decisions"] if d["stage"] == "accommodations")
+    assert stay_dec["leg_id"] == detail["legs"][0]["id"]
+    assert len(detail["schedule_items"]) == 1
+    assert detail["schedule_items"][0]["leg_id"] == detail["legs"][0]["id"]
+    assert detail["pending_plan_updates"] == []
+
+    # Re-running the same flight update updates in place rather than duplicating
+    runner.next_plan_update = {
+        "decisions": [
+            {
+                "stage": "flights",
+                "title": "TP 236 EWR → LIS",
+                "summary": "Updated seat 12A",
+                "booking_status": "booked",
+                "confirmation_code": "CONF123",
+            }
+        ]
+    }
+    assert admin.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Update seat"}).status_code == 200
+    detail2 = admin.get(f"/api/trips/{tid}").json()
+    assert len(detail2["decisions"]) == 4
+    assert next(d for d in detail2["decisions"] if d["title"] == "TP 236 EWR → LIS")["summary"] == "Updated seat 12A"
+
+    # 2. Member turn writes plan_updates.json -> queued for admin approval, not auto-applied
+    runner.next_plan_update = {
+        "summary": "Alice's booked flight + Fado show",
+        "decisions": [
+            {
+                "stage": "flights",
+                "title": "DL 412 BOS → LIS",
+                "summary": "Alice outbound",
+                "booking_status": "booked",
+                "confirmation_code": "DL777",
+            }
+        ],
+        "schedule_items": [
+            {
+                "title": "Evening Fado Show",
+                "day_date": "2027-10-12",
+                "time_slot": "evening",
+                "start_time": "20:00",
+                "category": "experience",
+                "booking_status": "booked",
+            }
+        ],
+    }
+    m_resp = alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Add my Delta flight"})
+    assert m_resp.status_code == 200
+    assert not (cfg.trips_dir / tid / "plan_updates.json").exists()
+
+    detail3 = alice.get(f"/api/trips/{tid}").json()
+    assert len(detail3["decisions"]) == 4  # Not applied yet
+    assert len(detail3["pending_plan_updates"]) == 1
+    pending_id = detail3["pending_plan_updates"][0]["id"]
+
+    # Member cannot self-approve or dismiss
+    assert alice.post(f"/api/trips/{tid}/pending-updates/{pending_id}/approve", headers=CSRF_HEADERS).status_code == 403
+    assert alice.post(f"/api/trips/{tid}/pending-updates/{pending_id}/dismiss", headers=CSRF_HEADERS).status_code == 403
+
+    # Admin approves -> applied to decisions & schedule and cleared from pending queue
+    appr = admin.post(f"/api/trips/{tid}/pending-updates/{pending_id}/approve", headers=CSRF_HEADERS)
+    assert appr.status_code == 200
+    appr_data = appr.json()
+    assert appr_data["pending_plan_updates"] == []
+    assert any(d["title"] == "DL 412 BOS → LIS" for d in appr_data["decisions"])
+    assert any(it["title"] == "Evening Fado Show" for it in appr_data["schedule_items"])
+
+    # Admin can also dismiss a member proposal without applying it
+    runner.next_plan_update = {
+        "decisions": [{"stage": "flights", "title": "Wrong Flight", "booking_status": "booked"}]
+    }
+    assert alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Wrong one"}).status_code == 200
+    pid2 = admin.get(f"/api/trips/{tid}").json()["pending_plan_updates"][0]["id"]
+    dism = admin.post(f"/api/trips/{tid}/pending-updates/{pid2}/dismiss", headers=CSRF_HEADERS)
+    assert dism.status_code == 200
+    assert dism.json()["pending_plan_updates"] == []
+    final_detail = admin.get(f"/api/trips/{tid}").json()
+    assert not any(d["title"] == "Wrong Flight" for d in final_detail["decisions"])
