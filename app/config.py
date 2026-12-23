@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+import json
+import logging
 import os
 import subprocess
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+logger = logging.getLogger("study_studio.config")
+
+
+class _AllowlistCache:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.mtime_ns: int | None = None
+        self.size: int | None = None
+        self.admins: frozenset[str] | None = None
+        self.members: frozenset[str] | None = None
 
 
 def _csv_emails(raw: str | None) -> frozenset[str]:
@@ -60,6 +74,10 @@ class Settings:
     sentry_frontend_dsn: str = ""
     sentry_environment: str = "development"
     sentry_release: str = "study-studio@0.1.0"
+    allowlist_file: Path | None = None
+    _allowlist_cache: _AllowlistCache = field(
+        default_factory=_AllowlistCache, init=False, repr=False, compare=False
+    )
 
     @property
     def db_path(self) -> Path:
@@ -73,11 +91,60 @@ class Settings:
     def secure_cookies(self) -> bool:
         return self.study_origin.startswith("https://")
 
+    def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
+        if self.allowlist_file is None:
+            return self.admin_emails, self.member_emails
+        cache = self._allowlist_cache
+        with cache.lock:
+            try:
+                st = self.allowlist_file.stat()
+            except OSError as exc:
+                logger.warning("Allowlist file %s unavailable: %s", self.allowlist_file, exc)
+                if cache.admins is not None and cache.members is not None:
+                    return cache.admins, cache.members
+                return self.admin_emails, self.member_emails
+
+            if (
+                cache.mtime_ns == st.st_mtime_ns
+                and cache.size == st.st_size
+                and cache.admins is not None
+                and cache.members is not None
+            ):
+                return cache.admins, cache.members
+
+            try:
+                raw = json.loads(self.allowlist_file.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise TypeError("Allowlist JSON root must be an object.")
+                raw_admins = raw.get("admins", [])
+                raw_members = raw.get("members", [])
+                if not isinstance(raw_admins, list) or not isinstance(raw_members, list):
+                    raise TypeError("Allowlist JSON 'admins' and 'members' must be lists.")
+                admins = frozenset(
+                    str(e).strip().lower() for e in raw_admins if str(e).strip()
+                )
+                members = (
+                    frozenset(str(e).strip().lower() for e in raw_members if str(e).strip())
+                    - admins
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("Failed to parse allowlist file %s: %s", self.allowlist_file, exc)
+                if cache.admins is not None and cache.members is not None:
+                    return cache.admins, cache.members
+                return self.admin_emails, self.member_emails
+
+            cache.mtime_ns = st.st_mtime_ns
+            cache.size = st.st_size
+            cache.admins = admins
+            cache.members = members
+            return admins, members
+
     def role_for_email(self, email: str) -> str | None:
         normalized = email.strip().lower()
-        if normalized in self.admin_emails:
+        admins, members = self.effective_allowlists()
+        if normalized in admins:
             return "admin"
-        if normalized in self.member_emails:
+        if normalized in members:
             return "member"
         return None
 
@@ -143,4 +210,9 @@ def load_settings(root_dir: Path | None = None) -> Settings:
             or ("production" if os.environ.get("STUDY_ORIGIN", "").startswith("https://") else "development")
         ),
         sentry_release=_detect_release(root),
+        allowlist_file=(
+            Path(raw_allowlist).expanduser()
+            if (raw_allowlist := os.environ.get("ALLOWLIST_FILE", "").strip())
+            else None
+        ),
     )

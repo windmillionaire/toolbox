@@ -255,16 +255,12 @@ def test_agent_install_end_to_end_and_secret_free_doctor(tmp_path: Path) -> None
     assert saved["APP_SECRET_KEY"] not in serialized
 
 
-def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
+def test_agent_users_add_list_remove_and_allowlist_file_doctor(tmp_path: Path) -> None:
     upsert_env_file(
         tmp_path / ".env",
         {
             "ADMIN_EMAILS": "parent@example.com",
             "MEMBER_EMAILS": "kid1@example.com",
-            "WAKE_ORIGIN": "https://wake.example.com",
-            "WAKE_GATE_SERVICE": "study-wake-gate",
-            "WAKE_GATE_PROJECT": "my-proj",
-            "WAKE_GATE_REGION": "us-central1",
             "GEMINI_API_KEY": "AIzaKeepSecretOutOfUsersOutput123456",
         },
         ensure_app_secret=True,
@@ -289,12 +285,6 @@ def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
     assert added["member_emails"] == ["kid1@example.com", "kid2@example.com"]
     assert added["restarted"] is True
     assert len(restarted_calls) == 1
-    assert added["wake_gate_update"] is not None
-    assert (
-        "gcloud run services update study-wake-gate --project=my-proj --region=us-central1 "
-        '--update-env-vars="^|^ALLOWED_EMAILS=parent@example.com,kid1@example.com,kid2@example.com"'
-        == added["wake_gate_update"]["command"]
-    )
     assert "AIzaKeepSecretOutOfUsersOutput123456" not in json.dumps(added)
 
     # Guard against removing the last admin
@@ -309,6 +299,24 @@ def test_agent_users_add_list_remove_and_wake_gate_hint(tmp_path: Path) -> None:
     saved = parse_env_file(tmp_path / ".env")
     assert saved["MEMBER_EMAILS"] == "kid2@example.com"
     assert saved["GEMINI_API_KEY"] == "AIzaKeepSecretOutOfUsersOutput123456"
+
+    # Doctor accepts a valid ALLOWLIST_FILE even when ADMIN_EMAILS is empty
+    allowlist_json = tmp_path / "allowlist.json"
+    allowlist_json.write_text(
+        json.dumps({"admins": ["parent@example.com"], "members": ["kid2@example.com"]}),
+        encoding="utf-8",
+    )
+    upsert_env_file(
+        tmp_path / ".env",
+        {
+            "ADMIN_EMAILS": "",
+            "MEMBER_EMAILS": "",
+            "ALLOWLIST_FILE": str(allowlist_json),
+        },
+        ensure_app_secret=True,
+    )
+    doc_al = run_doctor(tmp_path, check_runtime=False)
+    assert any(c["name"] == "allowlist" and c["status"] == "ok" for c in doc_al["checks"])
 
     # Doctor flags STUDY_DEV_BYPASS_EMAIL on HTTPS origins as an error
     upsert_env_file(

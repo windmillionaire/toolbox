@@ -953,7 +953,7 @@ def run_agent_users(
         existing_env = parse_env_file(env_path)
         admins = _parse_emails(existing_env.get("ADMIN_EMAILS"), "ADMIN_EMAILS")
         members = _parse_emails(existing_env.get("MEMBER_EMAILS"), "MEMBER_EMAILS")
-        wake_origin = existing_env.get("WAKE_ORIGIN", "").strip().rstrip("/")
+        allowlist_file = existing_env.get("ALLOWLIST_FILE", "").strip()
 
         if action == "list":
             return EXIT_OK, {
@@ -961,8 +961,8 @@ def run_agent_users(
                 "action": "list",
                 "admin_emails": admins,
                 "member_emails": members,
-                "wake_origin": wake_origin,
-                "message": f"{len(admins)} admin(s), {len(members)} member(s) currently allowlisted.",
+                "allowlist_file": allowlist_file,
+                "message": f"{len(admins)} admin(s), {len(members)} member(s) currently in .env.",
             }
 
         target_emails = _parse_emails(emails or [], "emails")
@@ -1058,23 +1058,9 @@ def run_agent_users(
             else:
                 next_steps.append("Start or restart Study Studio for the updated allowlist to take effect.")
 
-        wake_gate_update: dict[str, str] | None = None
-        if changed and wake_origin:
-            all_allowed = ",".join(dict.fromkeys([*admins, *members]))
-            wg_service = existing_env.get("WAKE_GATE_SERVICE", "").strip() or "<WAKE_GATE_SERVICE>"
-            wg_project = existing_env.get("WAKE_GATE_PROJECT", "").strip() or "<GCP_PROJECT>"
-            wg_region = existing_env.get("WAKE_GATE_REGION", "").strip() or "<GCP_REGION>"
-            gcloud_cmd = (
-                f"gcloud run services update {wg_service} --project={wg_project} "
-                f'--region={wg_region} --update-env-vars="^|^ALLOWED_EMAILS={all_allowed}"'
-            )
-            wake_gate_update = {
-                "wake_origin": wake_origin,
-                "allowed_emails": all_allowed,
-                "command": gcloud_cmd,
-            }
+        if changed and allowlist_file:
             next_steps.append(
-                f"Also update ALLOWED_EMAILS on your Cloud Run wake gate ({wake_origin}) so the new user can wake the VM when asleep: {gcloud_cmd}"
+                f"ALLOWLIST_FILE is configured ({allowlist_file}); remember to update your external allowlist manager (such as wake-hub) as well."
             )
 
         verb = "Added" if action == "add" else "Removed"
@@ -1092,7 +1078,7 @@ def run_agent_users(
             "member_emails": members,
             "restarted": restarted,
             "restart_required": restart_required,
-            "wake_gate_update": wake_gate_update,
+            "allowlist_file": allowlist_file,
             "next_steps": next_steps,
             "message": summary_msg,
         }

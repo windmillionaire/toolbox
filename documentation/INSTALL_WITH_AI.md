@@ -144,7 +144,7 @@ safety rules strictly and keep the conversation friendly and paced:
 Other supported optional non-secret fields:
 
 - `"study_origin"` / `"artifact_origin"` — Explicit URLs instead of `"base_domain"`.
-- `"wake_origin"` — Optional Cloud Run wake-gate origin (for GCE sleep/wake CORS).
+- `"wake_origin"` — Optional external wake-portal origin (only needed if a wake page probes `/healthz` from the browser).
 - `"member_default_model"` / `"admin_default_model"` / `"member_default_effort"` / `"admin_default_effort"`.
 - `"admin_gemini_dir"` — Host path for dedicated admin `agy` profile (only used when `"admin_auth_mode": "antigravity"`).
 - `"local_dev_bypass"` — `true` only with `"hosting_mode": "local"` to bypass Google OAuth during local single-user testing.
@@ -160,7 +160,7 @@ Other supported optional non-secret fields:
   ./setup.sh --agent users add parent2@gmail.com --role admin --json
   ./setup.sh --agent users remove kid@gmail.com --json
   ```
-  *(You can just ask your AI assistant: `"Add kid@gmail.com to Study Studio"` — it runs `users add`, updates `.env` without touching secrets, restarts `study-studio.service` if active, and prints the exact `gcloud` command if `WAKE_ORIGIN` is configured.)*
+  *(You can just ask your AI assistant: `"Add kid@gmail.com to Study Studio"` — it runs `users add`, updates `.env` without touching secrets, and restarts `study-studio.service` if active. If you use `ALLOWLIST_FILE` with an external manager like `wake-hub`, manage users there instead and Study Studio picks them up live.)*
 - **Health & config check (read-only, secret-free):**
   ```bash
   ./setup.sh --agent doctor --json
@@ -174,13 +174,10 @@ Other supported optional non-secret fields:
   ./setup.sh --agent build-image --json
   ```
 
-## Optional Add-On: Cloud VM Sleep/Wake (`wake-gate/` + `worker/`)
+## Optional Companion: Cloud VM Sleep/Wake (`wake-hub`)
 
 If you run Study Studio on an always-on home server, mini PC, or VPS, you do not
-need `wake-gate/` or `worker/`. If you host it on a GCE VM and want it to
-auto-stop after inactivity and wake on demand after allowlisted Google Sign-In,
-see:
-
-- `ops/study-idle-shutdown.example.sh` and `ops/study-idle-shutdown.{service,timer}.example`
-- `wake-gate/` (tiny Cloud Run service configured via `GOOGLE_OAUTH_CLIENT_ID`, `ALLOWED_EMAILS`, `DEVBOX_PROJECT`, `DEVBOX_ZONE`, `DEVBOX_INSTANCE`, and `STUDY_URL`)
-- `worker/` (tiny Cloudflare Worker configured via `STUDY_DOMAIN`, `CLOUDFLARE_ZONE`, and `WAKE_URL` that redirects `530` HTML requests to your wake gate)
+need a sleep/wake layer. If you host Study Studio (and optionally other apps) on
+a GCE VM that auto-stops when idle, pair it with a separate wake-portal project
+such as [wake-hub](https://github.com/windmillionaire/wake-hub) and set `ALLOWLIST_FILE` in `.env` to reload allowlist JSON
+changes automatically without restarting Study Studio.

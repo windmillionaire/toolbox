@@ -155,10 +155,19 @@ def create_studio_app(
             claims = signer.verify_session(raw)
             if claims:
                 user = db.get_user(claims["uid"])
-                if user and cfg.role_for_email(user["email"]):
-                    _touch_activity(cfg)
-                    sentry_sdk.set_user({"id": user["id"], "username": user["role"]})
-                    return user
+                if user:
+                    role = cfg.role_for_email(user["email"])
+                    if role:
+                        if user["role"] != role:
+                            user = db.upsert_user(
+                                email=user["email"],
+                                name=user["name"],
+                                role=role,
+                                picture=user.get("picture", ""),
+                            )
+                        _touch_activity(cfg)
+                        sentry_sdk.set_user({"id": user["id"], "username": user["role"]})
+                        return user
         if cfg.dev_bypass_email:
             role = cfg.role_for_email(cfg.dev_bypass_email)
             if role:

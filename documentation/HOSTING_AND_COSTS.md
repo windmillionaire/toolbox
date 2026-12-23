@@ -44,7 +44,7 @@ and Docker works great.
 | :--- | :--- | :--- | :--- |
 | **Home server / mini PC / spare Linux box** *(always on + free Cloudflare Tunnel)* | **~$0/mo** *(~$1–$3/mo electricity + ~$10/yr domain)* | Always instant (zero wake delay), no cloud console, full hardware control, zero inbound router ports with Cloudflare Tunnel. | Depends on home internet/power; you keep one small machine running. |
 | **Always-on small cloud VPS** *(e.g. Hetzner, DigitalOcean, Linode — 4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Always instant, reliable uptime, simplest remote setup — no sleep/wake layer needed. | Flat monthly VM bill even when idle. |
-| **On-demand GCE VM + Cloud Run `wake-gate` + Cloudflare Worker** | **~$2–$8/mo** *(+ ~$10/yr domain)* | VM auto-stops after ~45 min idle so you only pay for disk (~$1.70–$4/mo) + active study hours; Cloud Run and Cloudflare Worker stay in free tiers. | ~25-second wake screen when asleep; more moving parts to set up initially (GCP VM + IAM + Cloud Run + Cloudflare Worker). |
+| **On-demand GCE VM + external [`wake-hub`](https://github.com/windmillionaire/wake-hub) portal & Worker** | **~$2–$8/mo** *(+ ~$10/yr domain)* | VM auto-stops after ~45 min idle so you only pay for disk (~$1.70–$4/mo) + active study hours; Cloud Run and Cloudflare Worker stay in free tiers. | ~25-second wake screen when asleep; maintained separately from Study Studio (GCP VM + IAM + Cloud Run + Cloudflare Worker). |
 
 > **What `./setup.sh --agent` automates today:** The agent-assisted installer
 > automates everything **on the host machine itself** (whether at home or on a
@@ -52,8 +52,8 @@ and Docker works great.
 > image build for your host UID/GID, sandbox firewall, systemd units,
 > `cloudflared` config template, diagnostics (`doctor`), and adding/removing
 > family emails (`users`). Provisioning a brand-new cloud VM, Cloudflare
-> Tunnel, or the optional GCE `wake-gate` + Worker is done once in your cloud /
-> Cloudflare account before running `./setup.sh --agent` on the host.
+> Tunnel, or an optional external wake portal (`wake-hub`) is done once in your
+> cloud / Cloudflare account before running `./setup.sh --agent` on the host.
 
 ---
 
@@ -100,6 +100,7 @@ If you are installing Study Studio on a remote VPS or GCE VM over SSH:
    ```bash
    ./setup.sh --agent users add kid@gmail.com --json
    ```
-   It updates `.env`, restarts `study-studio.service` automatically, and (if
-   `WAKE_ORIGIN` is configured) prints the exact `gcloud run services update`
-   command to keep your Cloud Run wake gate in sync.
+   It updates `.env` and restarts `study-studio.service` automatically. (If you
+   sync allowlists externally via `ALLOWLIST_FILE`, manage users in your
+   external allowlist portal — Study Studio reloads changes automatically
+   without restarting.)

@@ -16,7 +16,7 @@ ORG="${SENTRY_ORG:-}"
 VERSION="study-studio@$(git rev-parse --short HEAD)"
 
 echo "==> Running checks for ${VERSION}..."
-.venv/bin/ruff check app installer tests wake-gate
+.venv/bin/ruff check app installer tests
 node --check app/static/markdown.js
 node --check app/static/app.js
 .venv/bin/pytest -q

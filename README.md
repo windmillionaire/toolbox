@@ -46,7 +46,7 @@ Study Studio does **not** need a GPU — any Linux machine with **4 GB+ RAM** an
 | :--- | :--- | :--- |
 | **Spare home computer / mini PC** + free Cloudflare Tunnel | **~$0/mo** *(~$1–$3/mo power + ~$10/yr domain)* | Always instant, zero cloud billing, no router port forwarding. |
 | **Always-on small cloud VPS** *(4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Simplest remote hosting, always instant. |
-| **On-demand GCE VM + Cloud Run `wake-gate`** *(optional)* | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after ~45 min idle; wakes in ~25s on sign-in. |
+| **On-demand GCE VM + [`wake-hub`](https://github.com/windmillionaire/wake-hub)** *(optional)* | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after idle; wakes in ~25s on sign-in. |
 
 - **AI usage cost:** If you already have **Google AI Ultra**, its monthly Google AI Studio developer credits typically cover a whole household at **$0 incremental cost**. Without Ultra (pay-as-you-go Gemini API), expect roughly **~$0.02–$0.15 per study session** (~$5–$20/mo for active family use), with optional per-member monthly token caps and an admin Usage view.
 - See [documentation/HOSTING_AND_COSTS.md](documentation/HOSTING_AND_COSTS.md) for the full breakdown and remote-VM setup notes.
@@ -105,18 +105,14 @@ Study Studio is designed for **private personal or family self-hosting** (there 
   - `api_key` *(recommended / simplest)*: both `admin` and `member` sessions use `GEMINI_API_KEY` (Google AI Studio / Ultra developer credits) with `"modelProvider": "gemini"` and isolated per-user `~/.gemini` state.
   - `antigravity`: `admin` sessions mount a dedicated Antigravity CLI state directory (`ADMIN_GEMINI_DIR`, default `~/.gemini-study-admin`), while `member` sessions use `GEMINI_API_KEY`.
 
-### Optional Add-On: Cloud VM Sleep & Wake (`wake-gate/` + `worker/`)
+### Optional Companion: Cloud VM Sleep/Wake & Live Allowlists
 
-On an always-on home server, mini PC, or VPS, you only need the core app (plus Cloudflare Tunnel or another reverse proxy for HTTPS). If you host Study Studio on a GCE VM and want it to auto-stop when idle and wake cleanly on demand after allowlisted Google Sign-In, the repo also includes:
-
-- `ops/study-idle-shutdown.example.sh` and `ops/study-idle-shutdown.{service,timer}.example`
-- `wake-gate/`: tiny Cloud Run gate that verifies Google Sign-In against `ALLOWED_EMAILS` before starting the VM
-- `worker/`: tiny Cloudflare Worker that redirects HTTP `530` HTML navigations to your wake gate while passing `/healthz` through
+On an always-on home server, mini PC, or VPS, you only need Study Studio itself (plus Cloudflare Tunnel or another reverse proxy for HTTPS). If you host Study Studio (and optionally other apps) on an on-demand GCE VM that sleeps when idle and wakes on Google Sign-In, pair it with a separate wake-portal companion such as [wake-hub](https://github.com/windmillionaire/wake-hub) and point `ALLOWLIST_FILE` in `.env` at the synced allowlist JSON (`{"admins": [...], "members": [...]}`) so user/role updates reload live without restarting `study-studio.service`.
 
 ## Development & Verification
 
 ```bash
-.venv/bin/ruff check app installer tests wake-gate
+.venv/bin/ruff check app installer tests
 node --check app/static/markdown.js && node --check app/static/app.js
 .venv/bin/pytest -v
 ```

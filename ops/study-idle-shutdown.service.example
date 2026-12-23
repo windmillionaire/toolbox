@@ -1,7 +1,0 @@
-# Optional: copy to /etc/systemd/system/study-idle-shutdown.service
-[Unit]
-Description=Auto-stop Study Studio host VM after sustained inactivity
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/study-idle-shutdown

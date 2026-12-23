@@ -836,3 +836,70 @@ def test_runtime_secret_guard_and_admin_api_key_mode(tmp_path: Path) -> None:
     )
     assert deleted.status_code == 200
     assert busy_runner.canceled_topics == [created["id"]]
+
+
+def test_allowlist_file_live_reload_role_update_and_fallback(tmp_path: Path) -> None:
+    import time
+
+    from app.db import Database
+
+    allowlist_path = tmp_path / "study-allowlist.json"
+    allowlist_path.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
+        encoding="utf-8",
+    )
+
+    from dataclasses import replace
+
+    base = make_settings(tmp_path)
+    missing_cfg = replace(
+        base,
+        admin_emails=frozenset({"fallback-admin@example.com"}),
+        member_emails=frozenset(),
+        allowlist_file=tmp_path / "does-not-exist.json",
+    )
+    assert missing_cfg.role_for_email("fallback-admin@example.com") == "admin"
+
+    cfg = replace(
+        base,
+        admin_emails=frozenset({"fallback-admin@example.com"}),
+        member_emails=frozenset(),
+        allowlist_file=allowlist_path,
+    )
+
+    assert cfg.role_for_email("admin@example.com") == "admin"
+    assert cfg.role_for_email("student@example.com") == "member"
+    assert cfg.role_for_email("fallback-admin@example.com") is None
+
+    client = TestClient(create_studio_app(cfg, runner=FakeAgentRunner()))
+    db = Database(cfg.db_path)
+    student = db.upsert_user(email="student@example.com", name="Student", role="member")
+    cookie = auth_cookie(cfg, student)
+
+    me1 = client.get("/api/me", cookies=cookie)
+    assert me1.status_code == 200
+    assert me1.json()["user"]["role"] == "member"
+
+    # Live-promote student to admin without restarting app
+    time.sleep(0.02)
+    allowlist_path.write_text(
+        json.dumps({"admins": ["admin@example.com", "student@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    me2 = client.get("/api/me", cookies=cookie)
+    assert me2.status_code == 200
+    assert me2.json()["user"]["role"] == "admin"
+
+    # Corrupt JSON retains last-known-good allowlist instead of locking everyone out
+    time.sleep(0.02)
+    allowlist_path.write_text("{not valid json", encoding="utf-8")
+    assert cfg.role_for_email("student@example.com") == "admin"
+
+    # Removing student immediately invalidates their active session
+    time.sleep(0.02)
+    allowlist_path.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    assert client.get("/api/me", cookies=cookie).status_code == 401
+

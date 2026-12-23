@@ -6,6 +6,7 @@ Docker image/network readiness, and local health probes.
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -99,7 +100,44 @@ def run_doctor(root_dir: Path, *, check_runtime: bool = True) -> dict[str, Any]:
     else:
         checks.append(_check("app_secret_key", "ok", "APP_SECRET_KEY is configured"))
 
-    if not admin_emails:
+    allowlist_file_raw = env_map.get("ALLOWLIST_FILE", "").strip()
+    if allowlist_file_raw:
+        allowlist_path = Path(allowlist_file_raw).expanduser()
+        if not allowlist_path.is_file():
+            status = "warn" if admin_emails else "error"
+            checks.append(
+                _check(
+                    "allowlist",
+                    status,
+                    f"ALLOWLIST_FILE ({allowlist_path}) does not exist yet",
+                )
+            )
+        else:
+            try:
+                parsed_al = json.loads(allowlist_path.read_text(encoding="utf-8"))
+                file_admins = [
+                    str(e).strip().lower() for e in parsed_al.get("admins", []) if str(e).strip()
+                ]
+                file_members = [
+                    str(e).strip().lower() for e in parsed_al.get("members", []) if str(e).strip()
+                ]
+                if not file_admins and not file_members:
+                    checks.append(
+                        _check("allowlist", "error", f"ALLOWLIST_FILE ({allowlist_path}) has no emails")
+                    )
+                else:
+                    checks.append(
+                        _check(
+                            "allowlist",
+                            "ok",
+                            f"{len(file_admins)} admin(s), {len(file_members)} member(s) from {allowlist_path}",
+                        )
+                    )
+            except (OSError, ValueError, AttributeError) as exc:
+                checks.append(
+                    _check("allowlist", "error", f"ALLOWLIST_FILE ({allowlist_path}) invalid: {exc}")
+                )
+    elif not admin_emails:
         checks.append(_check("allowlist", "error", "ADMIN_EMAILS is empty"))
     else:
         checks.append(
