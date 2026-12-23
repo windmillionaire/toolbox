@@ -45,6 +45,74 @@ def _validate_url(raw: str, field_name: str) -> str:
     )
 
 
+MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+LIMIT_INT_KEYS = ("member_monthly_token_limit", "app_monthly_token_limit")
+LIMIT_FLOAT_KEYS = ("member_monthly_usd_limit", "app_monthly_usd_limit")
+MODEL_DEFAULT_KEYS = ("admin_chat", "admin_heavy", "member_chat", "member_heavy")
+
+
+def _validate_limits(raw: Any, app_key: str) -> dict[str, int | float]:
+    out: dict[str, int | float] = {
+        "member_monthly_token_limit": 0,
+        "member_monthly_usd_limit": 0.0,
+        "app_monthly_token_limit": 0,
+        "app_monthly_usd_limit": 0.0,
+    }
+    if raw is None or raw == {}:
+        return out
+    if not isinstance(raw, dict):
+        raise ConfigValidationError(f"App {app_key!r} limits must be a JSON object.")
+    for k in LIMIT_INT_KEYS:
+        val = raw.get(k, 0)
+        if val in (None, ""):
+            val = 0
+        try:
+            num = int(val)
+        except (TypeError, ValueError) as exc:
+            raise ConfigValidationError(f"App {app_key!r} {k} must be a non-negative integer.") from exc
+        if num < 0 or num > 10_000_000_000:
+            raise ConfigValidationError(f"App {app_key!r} {k} out of valid range.")
+        out[k] = num
+    for k in LIMIT_FLOAT_KEYS:
+        val = raw.get(k, 0.0)
+        if val in (None, ""):
+            val = 0.0
+        try:
+            num = round(float(val), 2)
+        except (TypeError, ValueError) as exc:
+            raise ConfigValidationError(f"App {app_key!r} {k} must be a non-negative number.") from exc
+        if num < 0 or num > 100_000.0:
+            raise ConfigValidationError(f"App {app_key!r} {k} out of valid range.")
+        out[k] = num
+    return out
+
+
+def _validate_model_defaults(raw: Any, app_key: str) -> dict[str, str]:
+    out: dict[str, str] = {k: "" for k in MODEL_DEFAULT_KEYS}
+    if raw is None or raw == {}:
+        return out
+    if not isinstance(raw, dict):
+        raise ConfigValidationError(f"App {app_key!r} model_defaults must be a JSON object.")
+    for k in MODEL_DEFAULT_KEYS:
+        val = str(raw.get(k) or "").strip()
+        if val and not MODEL_ID_RE.match(val):
+            raise ConfigValidationError(f"App {app_key!r} model_defaults.{k} has invalid model ID {val!r}.")
+        out[k] = val
+    return out
+
+
+def _compact_limits(limits: dict[str, Any] | None) -> dict[str, int | float]:
+    if not isinstance(limits, dict):
+        return {}
+    return {k: v for k, v in limits.items() if v and float(v) > 0}
+
+
+def _compact_model_defaults(defaults: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(defaults, dict):
+        return {}
+    return {k: v for k, v in defaults.items() if isinstance(v, str) and v.strip()}
+
+
 def validate_apps_payload(raw_apps: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_apps, dict):
         raise ConfigValidationError("'apps' must be a JSON object keyed by app slug.")
@@ -94,6 +162,9 @@ def validate_apps_payload(raw_apps: Any) -> dict[str, dict[str, Any]]:
             }
         )
 
+        limits = _validate_limits(entry.get("limits"), key)
+        model_defaults = _validate_model_defaults(entry.get("model_defaults"), key)
+
         cleaned[key] = {
             "name": name,
             "description": description,
@@ -101,6 +172,8 @@ def validate_apps_payload(raw_apps: Any) -> dict[str, dict[str, Any]]:
             "health_url": health_url,
             "admins": admins,
             "members": members,
+            "limits": limits,
+            "model_defaults": model_defaults,
         }
 
     return cleaned
@@ -169,16 +242,23 @@ class ConfigSnapshot:
         )
 
     def allowlists_payload(self) -> dict[str, Any]:
+        apps_out: dict[str, dict[str, Any]] = {}
+        for key, entry in self.apps.items():
+            item: dict[str, Any] = {
+                "admins": list(entry["admins"]),
+                "members": list(entry["members"]),
+            }
+            compact_lim = _compact_limits(entry.get("limits"))
+            if compact_lim:
+                item["limits"] = compact_lim
+            compact_mod = _compact_model_defaults(entry.get("model_defaults"))
+            if compact_mod:
+                item["model_defaults"] = compact_mod
+            apps_out[key] = item
         return {
             "version": self.doc.get("version", 1),
             "updated_at": self.doc.get("updated_at", ""),
-            "apps": {
-                key: {
-                    "admins": list(entry["admins"]),
-                    "members": list(entry["members"]),
-                }
-                for key, entry in self.apps.items()
-            },
+            "apps": apps_out,
         }
 
 

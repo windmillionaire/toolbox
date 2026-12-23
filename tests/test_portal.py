@@ -333,3 +333,67 @@ def test_https_runtime_validation(tmp_path: Path) -> None:
             public_origin="https://wake.example.com",
             dev_bypass_email="super@example.com",
         ).validate_runtime()
+
+
+def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path) -> None:
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+    assert client.post("/api/auth/google", json={"credential": "valid:super@example.com"}).status_code == 200
+
+    cfg = client.get("/api/admin/config").json()
+    updated_apps = dict(cfg["apps"])
+    updated_apps["study"] = {
+        **updated_apps["study"],
+        "limits": {
+            "member_monthly_usd_limit": 5.5,
+            "app_monthly_usd_limit": 20.0,
+            "member_monthly_token_limit": 1_500_000,
+            "app_monthly_token_limit": 0,
+        },
+        "model_defaults": {
+            "member_chat": "gemini-4-hydrogen-high",
+            "member_heavy": "gemini-4-neon-high",
+            "admin_chat": "gemini-4-neon-medium",
+            "admin_heavy": "",
+        },
+    }
+    res = client.put(
+        "/api/admin/config",
+        json={"generation": cfg["generation"], "apps": updated_apps},
+        headers=CSRF_HEADERS,
+    )
+    assert res.status_code == 200
+    saved_study = res.json()["apps"]["study"]
+    assert saved_study["limits"]["member_monthly_usd_limit"] == 5.5
+    assert saved_study["model_defaults"]["member_chat"] == "gemini-4-hydrogen-high"
+
+    # /internal/allowlists includes non-zero limits and non-empty model_defaults
+    sync_resp = client.get(
+        "/internal/allowlists",
+        headers={"Authorization": "Bearer sync-secret-token-123"},
+    )
+    assert sync_resp.status_code == 200
+    study_sync = sync_resp.json()["apps"]["study"]
+    assert study_sync["limits"] == {
+        "member_monthly_usd_limit": 5.5,
+        "app_monthly_usd_limit": 20.0,
+        "member_monthly_token_limit": 1_500_000,
+    }
+    assert study_sync["model_defaults"] == {
+        "member_chat": "gemini-4-hydrogen-high",
+        "member_heavy": "gemini-4-neon-high",
+        "admin_chat": "gemini-4-neon-medium",
+    }
+
+    # Invalid negative limit or invalid model ID rejected
+    bad_apps = dict(updated_apps)
+    bad_apps["study"] = {**updated_apps["study"], "limits": {"member_monthly_usd_limit": -5}}
+    assert client.put("/api/admin/config", json={"apps": bad_apps}, headers=CSRF_HEADERS).status_code == 400
+    bad_apps["study"] = {**updated_apps["study"], "model_defaults": {"member_chat": "bad model!"}}
+    assert client.put("/api/admin/config", json={"apps": bad_apps}, headers=CSRF_HEADERS).status_code == 400

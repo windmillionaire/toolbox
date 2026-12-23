@@ -123,3 +123,30 @@ def test_sync_writes_caches_etag_updates_only_changed_and_prunes(tmp_path: Path)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_sync_preserves_limits_and_model_defaults(tmp_path: Path) -> None:
+    state = _MockHubState()
+    state.payload = {
+        "version": 1,
+        "updated_at": "2026-12-23T16:40:00Z",
+        "apps": {
+            "travel": {
+                "admins": ["admin@example.com"],
+                "members": ["guest@example.com"],
+                "limits": {"member_monthly_usd_limit": 8.0, "app_monthly_usd_limit": 25.0},
+                "model_defaults": {"member_chat": "gemini-4-hydrogen-high"},
+            },
+        },
+    }
+    server, url = _start_mock_server(state)
+    out_dir = tmp_path / "allowlists"
+    try:
+        res = sync_allowlists(hub_url=url, sync_token=state.token, output_dir=out_dir)
+        assert res["status"] == "updated"
+        doc = json.loads((out_dir / "travel.json").read_text(encoding="utf-8"))
+        assert doc["limits"] == {"member_monthly_usd_limit": 8.0, "app_monthly_usd_limit": 25.0}
+        assert doc["model_defaults"] == {"member_chat": "gemini-4-hydrogen-high"}
+    finally:
+        server.shutdown()
+        server.server_close()

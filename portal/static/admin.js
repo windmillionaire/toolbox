@@ -364,6 +364,172 @@
     return box;
   }
 
+  const ADMIN_MODEL_CHOICES = [
+    ["", "App built-in Auto default"],
+    ["gemini-4-neon-low", "Gemini Neon (Low)"],
+    ["gemini-4-neon-medium", "Gemini Neon (Medium)"],
+    ["gemini-4-neon-high", "Gemini Neon (High)"],
+    ["gemini-4-neon-xhigh", "Gemini Neon (Extra High)"],
+    ["gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"],
+    ["gemini-4-hydrogen-high", "Gemini Hydrogen (High)"],
+    ["gemini-4-carbon-high", "Gemini Carbon (High)"],
+    ["gemini-helium-high", "Gemini Helium (High)"],
+    ["gemini-helium-xhigh", "Gemini Helium (Extra High)"],
+    ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"],
+  ];
+
+  const MEMBER_MODEL_CHOICES = [
+    ["", "App built-in Auto default"],
+    ["gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium) — lowest API cost"],
+    ["gemini-4-hydrogen-high", "Gemini Hydrogen (High) — fast & value"],
+    ["gemini-4-neon-low", "Gemini Neon (Low)"],
+    ["gemini-4-neon-medium", "Gemini Neon (Medium)"],
+    ["gemini-4-neon-high", "Gemini Neon (High)"],
+    ["gemini-4-neon-xhigh", "Gemini Neon (Extra High)"],
+    ["gemini-4-carbon-high", "Gemini Carbon (High)"],
+    ["gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"],
+  ];
+
+  function buildPolicySection(appKey, app) {
+    if (!app.limits || typeof app.limits !== "object") {
+      app.limits = {
+        member_monthly_token_limit: 0,
+        member_monthly_usd_limit: 0,
+        app_monthly_token_limit: 0,
+        app_monthly_usd_limit: 0,
+      };
+    }
+    if (!app.model_defaults || typeof app.model_defaults !== "object") {
+      app.model_defaults = {
+        admin_chat: "",
+        admin_heavy: "",
+        member_chat: "",
+        member_heavy: "",
+      };
+    }
+
+    const activeLimitBits = [];
+    if (Number(app.limits.member_monthly_usd_limit) > 0) {
+      activeLimitBits.push(`$${app.limits.member_monthly_usd_limit}/member`);
+    }
+    if (Number(app.limits.app_monthly_usd_limit) > 0) {
+      activeLimitBits.push(`$${app.limits.app_monthly_usd_limit}/app`);
+    }
+    if (Number(app.limits.member_monthly_token_limit) > 0) {
+      activeLimitBits.push(`${Number(app.limits.member_monthly_token_limit).toLocaleString()} tok/member`);
+    }
+    if (Number(app.limits.app_monthly_token_limit) > 0) {
+      activeLimitBits.push(`${Number(app.limits.app_monthly_token_limit).toLocaleString()} tok/app`);
+    }
+    const hasCustomModels = Object.values(app.model_defaults).some((v) => String(v || "").trim());
+
+    const details = document.createElement("details");
+    details.className = "policy-details";
+    if (activeLimitBits.length > 0 || hasCustomModels) {
+      details.open = true;
+    }
+
+    const summary = document.createElement("summary");
+    const summaryTitle = document.createElement("span");
+    summaryTitle.textContent = "API Spend Limits & Auto Model Defaults";
+    const summaryHint = document.createElement("span");
+    summaryHint.className = "hint";
+    summaryHint.textContent = activeLimitBits.length
+      ? activeLimitBits.join(" · ")
+      : hasCustomModels
+        ? "Custom model defaults"
+        : "Unlimited · Built-in Auto defaults";
+    summary.append(summaryTitle, summaryHint);
+    details.append(summary);
+
+    const limHeading = document.createElement("div");
+    limHeading.className = "policy-subheading";
+    limHeading.textContent = "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
+    details.append(limHeading);
+
+    const limGrid = document.createElement("div");
+    limGrid.className = "field-grid";
+
+    const limSpecs = [
+      { key: "member_monthly_usd_limit", label: "Per-member USD / month", step: "0.5", placeholder: "0 (e.g. 5.00)" },
+      { key: "app_monthly_usd_limit", label: "App-wide USD / month", step: "1", placeholder: "0 (e.g. 20.00)" },
+      { key: "member_monthly_token_limit", label: "Per-member tokens / month", step: "100000", placeholder: "0 (e.g. 2000000)", isInt: true },
+      { key: "app_monthly_token_limit", label: "App-wide tokens / month", step: "100000", placeholder: "0 (e.g. 10000000)", isInt: true },
+    ];
+    for (const spec of limSpecs) {
+      const f = document.createElement("div");
+      f.className = "field";
+      const id = `app-${appKey}-lim-${spec.key}`;
+      const lbl = document.createElement("label");
+      lbl.htmlFor = id;
+      lbl.textContent = spec.label;
+      const inp = document.createElement("input");
+      inp.id = id;
+      inp.type = "number";
+      inp.min = "0";
+      inp.step = spec.step;
+      inp.placeholder = spec.placeholder;
+      const cur = app.limits[spec.key];
+      inp.value = cur && Number(cur) > 0 ? String(cur) : "";
+      inp.addEventListener("input", () => {
+        const raw = inp.value.trim();
+        app.limits[spec.key] = raw === "" ? 0 : (spec.isInt ? Math.max(0, parseInt(raw, 10) || 0) : Math.max(0, parseFloat(raw) || 0));
+        setDirty(true);
+      });
+      f.append(lbl, inp);
+      limGrid.append(f);
+    }
+    details.append(limGrid);
+
+    const modHeading = document.createElement("div");
+    modHeading.className = "policy-subheading";
+    modHeading.textContent = "Auto Model Defaults (used when Model selector is set to Auto)";
+    details.append(modHeading);
+
+    const modGrid = document.createElement("div");
+    modGrid.className = "field-grid";
+
+    const modSpecs = [
+      { key: "member_chat", label: "Member · Chat / Refinements", choices: MEMBER_MODEL_CHOICES },
+      { key: "member_heavy", label: "Member · Heavy (Boards / Tests / Grading)", choices: MEMBER_MODEL_CHOICES },
+      { key: "admin_chat", label: "Admin · Chat / Refinements", choices: ADMIN_MODEL_CHOICES },
+      { key: "admin_heavy", label: "Admin · Heavy (Boards / Tests / Grading)", choices: ADMIN_MODEL_CHOICES },
+    ];
+    for (const spec of modSpecs) {
+      const f = document.createElement("div");
+      f.className = "field";
+      const id = `app-${appKey}-mod-${spec.key}`;
+      const lbl = document.createElement("label");
+      lbl.htmlFor = id;
+      lbl.textContent = spec.label;
+      const sel = document.createElement("select");
+      sel.id = id;
+      for (const [val, text] of spec.choices) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = text;
+        sel.append(opt);
+      }
+      const cur = String(app.model_defaults[spec.key] || "");
+      if (cur && !spec.choices.some(([v]) => v === cur)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = cur;
+        customOpt.textContent = cur;
+        sel.append(customOpt);
+      }
+      sel.value = cur;
+      sel.addEventListener("change", () => {
+        app.model_defaults[spec.key] = sel.value;
+        setDirty(true);
+      });
+      f.append(lbl, sel);
+      modGrid.append(f);
+    }
+    details.append(modGrid);
+
+    return details;
+  }
+
   function renderApps() {
     const entries = Object.entries(state.config.apps || {});
     els.appsList.textContent = "";
@@ -469,6 +635,7 @@
         buildAllowlistBox(key, app, "members", "Members")
       );
       card.append(allowGrid);
+      card.append(buildPolicySection(key, app));
 
       els.appsList.append(card);
     }
@@ -593,6 +760,18 @@
       health_url: rawHealth || `${url}/healthz`,
       admins: [state.session.user.email],
       members: [],
+      limits: {
+        member_monthly_token_limit: 0,
+        member_monthly_usd_limit: 0,
+        app_monthly_token_limit: 0,
+        app_monthly_usd_limit: 0,
+      },
+      model_defaults: {
+        admin_chat: "",
+        admin_heavy: "",
+        member_chat: "",
+        member_heavy: "",
+      },
     };
     setDirty(true);
     els.addAppDialog.close("added");

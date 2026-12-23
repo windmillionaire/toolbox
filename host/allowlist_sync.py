@@ -33,11 +33,11 @@ def _atomic_write(path: Path, data: bytes, mode: int) -> None:
     os.replace(tmp_name, path)
 
 
-def _validate_payload(payload: Any) -> tuple[str, dict[str, dict[str, list[str]]]]:
+def _validate_payload(payload: Any) -> tuple[str, dict[str, dict[str, Any]]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("apps"), dict):
         raise TypeError("Allowlist payload must contain an 'apps' object.")
     updated_at = str(payload.get("updated_at") or "")
-    cleaned: dict[str, dict[str, list[str]]] = {}
+    cleaned: dict[str, dict[str, Any]] = {}
     for key, entry in payload["apps"].items():
         if not isinstance(key, str) or not APP_KEY_RE.match(key):
             raise ValueError(f"Invalid app key in payload: {key!r}")
@@ -47,10 +47,31 @@ def _validate_payload(payload: Any) -> tuple[str, dict[str, dict[str, list[str]]
         members = entry.get("members", [])
         if not isinstance(admins, list) or not isinstance(members, list):
             raise TypeError(f"admins/members must be lists for {key!r}")
-        cleaned[key] = {
+        item: dict[str, Any] = {
             "admins": sorted({str(e).strip().lower() for e in admins if str(e).strip()}),
             "members": sorted({str(e).strip().lower() for e in members if str(e).strip()}),
         }
+        raw_limits = entry.get("limits")
+        if isinstance(raw_limits, dict) and raw_limits:
+            clean_limits: dict[str, int | float] = {}
+            for lk in ("member_monthly_token_limit", "app_monthly_token_limit"):
+                if lk in raw_limits and raw_limits[lk] not in (None, "", 0):
+                    clean_limits[lk] = max(0, int(raw_limits[lk]))
+            for lk in ("member_monthly_usd_limit", "app_monthly_usd_limit"):
+                if lk in raw_limits and raw_limits[lk] not in (None, "", 0, 0.0):
+                    clean_limits[lk] = max(0.0, round(float(raw_limits[lk]), 2))
+            if clean_limits:
+                item["limits"] = clean_limits
+        raw_defaults = entry.get("model_defaults")
+        if isinstance(raw_defaults, dict) and raw_defaults:
+            clean_defaults = {
+                str(k): str(v).strip()
+                for k, v in raw_defaults.items()
+                if k in {"admin_chat", "admin_heavy", "member_chat", "member_heavy"} and str(v or "").strip()
+            }
+            if clean_defaults:
+                item["model_defaults"] = clean_defaults
+        cleaned[key] = item
     return updated_at, cleaned
 
 
@@ -106,11 +127,15 @@ def sync_allowlists(
     written: list[str] = []
     for key, roles in apps.items():
         target = output_dir / f"{key}.json"
-        doc = {
+        doc: dict[str, Any] = {
             "admins": roles["admins"],
             "members": roles["members"],
             "updated_at": updated_at,
         }
+        if roles.get("limits"):
+            doc["limits"] = roles["limits"]
+        if roles.get("model_defaults"):
+            doc["model_defaults"] = roles["model_defaults"]
         encoded = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
         if target.is_file():
             try:
