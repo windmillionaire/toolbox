@@ -183,6 +183,7 @@ class RebalancePreviewRequest(BaseModel):
 
 class RebalancePlanCreateRequest(RebalancePreviewRequest):
     title: str = ""
+    empty: bool = False
 
 
 class RebalanceActionCreateRequest(BaseModel):
@@ -1123,6 +1124,22 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     def create_rebalance_plan(
         body: RebalancePlanCreateRequest, user: dict[str, Any] = Depends(get_current_user)
     ) -> dict[str, Any]:
+        if body.empty:
+            title = body.title.strip() or f"{date.today().isoformat()} — Action Checklist"
+            saved = db.create_rebalance_plan(
+                user["id"],
+                title=title,
+                mode="manual",
+                new_cash_usd=0.0,
+                daf_gift_usd=0.0,
+                cash_withdraw_usd=0.0,
+                min_trade_usd=float(body.min_trade_usd or 0.0),
+                pricing_mode=body.pricing_mode,
+                summary={"notes": ["Created as an empty checklist."]},
+                actions=[],
+            )
+            return {"plan": saved}
+
         overview = _build_full_overview(db, market, user["id"], pricing_mode=body.pricing_mode)
         symbols = sorted(
             {

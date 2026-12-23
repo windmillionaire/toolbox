@@ -63,19 +63,6 @@
       <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
     </div>
 
-    <div id="review-banner" class="review-banner" hidden>
-      <div class="row-inline">
-        <strong id="review-banner-title">Review Cadence</strong>
-        <span id="review-banner-msg" class="muted"></span>
-      </div>
-      <div class="review-banner-actions">
-        <a id="download-ics-link" href="/api/reminders/calendar.ics" class="btn btn-sm" download="portfolio-review-reminder.ics">
-          Download Calendar Reminder (.ics)
-        </a>
-        <button id="mark-reviewed-btn" type="button" class="btn btn-sm">Mark Reviewed Today</button>
-      </div>
-    </div>
-
     <div id="workspace-layout" class="workspace-layout">
       <!-- Collapsible & Resizable Left AI Advisor Sidebar -->
       <aside id="advisor-sidebar" class="advisor-sidebar" hidden aria-label="AI Portfolio Advisor">
@@ -171,7 +158,7 @@
               </div>
               <div class="row-inline">
                 <button type="button" class="btn btn-sm" data-jump-tab="targets">Edit Targets</button>
-                <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance">Build Rebalance To-Do</button>
+                <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance">Open Action To-Do</button>
               </div>
             </div>
             <div id="overview-alloc-bars"></div>
@@ -337,66 +324,23 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>Tax-Aware Rebalance Planner</h2>
-                <p class="muted">
-                  Test buy-only, tax-advantaged-only, or full tax-aware rebalancing before saving an executable broker checklist.
-                </p>
-              </div>
-              <button type="button" id="save-rebalance-plan-btn" class="btn btn-primary btn-sm">
-                Save as Execution To-Do List
-              </button>
-            </div>
-
-            <div class="form-grid">
-              <div class="field">
-                <label for="rbl-mode">Rebalance Mode</label>
-                <select id="rbl-mode">
-                  <option value="full_tax_aware">Full Tax-Aware (Cash → IRA/401k → Taxable)</option>
-                  <option value="tax_advantaged_only">Tax-Advantaged Only ($0 Capital Gains)</option>
-                  <option value="buy_only">Buy-Only (Deploy Cash Only)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="rbl-new-cash">New Cash to Deploy ($)</label>
-                <input id="rbl-new-cash" type="number" min="0" step="250" value="0">
-              </div>
-              <div class="field">
-                <label for="rbl-daf-gift">Planned DAF / Charitable Gift ($)</label>
-                <input id="rbl-daf-gift" type="number" min="0" step="500" value="0">
-              </div>
-              <div class="field">
-                <label for="rbl-cash-withdraw">Cash to Raise / Withdraw ($)</label>
-                <input id="rbl-cash-withdraw" type="number" min="0" step="500" value="0">
-              </div>
-              <div class="field">
-                <label for="rbl-min-trade">Minimum Trade Size ($)</label>
-                <input id="rbl-min-trade" type="number" min="0" step="50" value="250">
-              </div>
-              <div class="field" style="justify-content:flex-end;">
-                <button type="button" id="run-rebalance-preview-btn" class="btn">Recalculate Preview</button>
-              </div>
-            </div>
-
-            <label class="row-inline" style="font-size:0.86rem; cursor:pointer;">
-              <input type="checkbox" id="rbl-daf-swap" checked>
-              <span>Cash-Swap DAF Rebalance: invest cash equivalent to your DAF gift into underweight Core buckets (fresh stepped-up basis)</span>
-            </label>
-
-            <div id="rebalance-preview-box"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
                 <h2>Execution To-Do Checklists</h2>
-                <p class="muted">Grouped by broker &amp; account. Check trades off over multiple days and optionally apply them as an interim snapshot.</p>
+                <p class="muted">Build and refine trades with the AI Advisor (or promote from What-If Lab). Check items off as you execute at your broker and optionally apply them as an interim snapshot.</p>
               </div>
               <div class="row-inline">
-                <select id="saved-plan-select" style="width:auto; min-width:180px; max-width:100%;" aria-label="Select saved rebalance checklist"></select>
+                <button type="button" id="plan-with-ai-btn" class="btn btn-primary btn-sm">Plan Trades with AI Advisor</button>
+                <button type="button" id="new-empty-plan-btn" class="btn btn-sm">+ New Checklist</button>
+              </div>
+            </div>
+
+            <div class="row-between" style="padding-top:0.25rem;">
+              <select id="saved-plan-select" style="width:auto; min-width:220px; max-width:100%;" aria-label="Select saved rebalance checklist"></select>
+              <div class="row-inline">
                 <button type="button" id="apply-interim-btn" class="btn btn-primary btn-sm" hidden>Apply Completed as Interim Snapshot</button>
                 <button type="button" id="delete-plan-btn" class="btn btn-danger btn-sm" hidden>Delete Plan</button>
               </div>
             </div>
+
             <div id="active-plan-checklist"></div>
           </div>
         </section>

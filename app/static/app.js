@@ -241,12 +241,9 @@ async function enterApp() {
   $("app-shell").hidden = false;
   $("user-pill").textContent = state.user.email;
   await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
-  if (state.overview && state.overview.accounts.length > 0) {
-    await runRebalancePreview();
-  }
 }
 
-// ── Topbar, Tabs & Review Banner ──────────────────────────────────────────────
+// ── Topbar & Tabs ─────────────────────────────────────────────────────────────
 
 function setActiveTab(tabName) {
   state.activeTab = tabName;
@@ -260,9 +257,6 @@ function setActiveTab(tabName) {
     const panel = $(`panel-${name}`);
     if (panel) panel.hidden = name !== tabName;
   });
-  if (tabName === "rebalance" && !state.rebalancePreview && state.overview?.accounts.length) {
-    runRebalancePreview();
-  }
   if (tabName === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
     runWhatIfAnalysis(false);
   }
@@ -340,25 +334,10 @@ function wireTopbarAndTabs() {
     }
   });
 
-  $("mark-reviewed-btn").addEventListener("click", async () => {
-    try {
-      const data = await api("/api/portfolio/mark-reviewed", { method: "POST" });
-      if (state.overview) {
-        state.overview.policy = data.policy;
-        state.overview.review_status = data.review_status;
-        renderReviewBanner();
-      }
-      showToast("Marked portfolio reviewed today.");
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
   $("seed-demo-btn").addEventListener("click", async () => {
     try {
       await api("/api/demo/seed", { method: "POST" });
       await refreshOverview();
-      await runRebalancePreview();
       showToast("Loaded sample portfolio (Fidelity Brokerage, Roth IRA, and 401k).");
     } catch (err) {
       showToast(err.message, true);
@@ -501,25 +480,11 @@ function renderAllFromOverview() {
     driftBadge.hidden = true;
   }
 
-  renderReviewBanner();
   renderOverviewTab();
   renderAccountsList();
   renderTargetsEditor();
   populatePolicyForm();
   populateWhatIfSelectors();
-}
-
-function renderReviewBanner() {
-  const rs = state.overview?.review_status;
-  const banner = $("review-banner");
-  if (!rs) {
-    banner.hidden = true;
-    return;
-  }
-  banner.hidden = false;
-  banner.classList.toggle("overdue", rs.status === "overdue" || rs.status === "due_soon");
-  $("review-banner-title").textContent = `${rs.cadence_label} Cadence`;
-  $("review-banner-msg").textContent = rs.message;
 }
 
 function renderOverviewTab() {
@@ -1867,33 +1832,29 @@ function populatePolicyForm() {
   $("pol-legacy-mode").value = p.legacy_handling_mode || "carve_out";
   $("pol-whatif-basis").value = p.whatif_basis || "core";
   $("pol-ips").value = p.ips_notes || "";
-  $("rbl-min-trade").value = p.min_trade_usd;
 }
 
-// ── Tax-Aware Rebalance Planner & Persistent Checklist ────────────────────────
+// ── Persistent Execution To-Do Checklists ─────────────────────────────────────
 
 function wireRebalanceControls() {
-  $("run-rebalance-preview-btn").addEventListener("click", runRebalancePreview);
-  $("rbl-mode").addEventListener("change", runRebalancePreview);
-  $("rbl-daf-swap").addEventListener("change", runRebalancePreview);
+  $("plan-with-ai-btn").addEventListener("click", () => {
+    setAdvisorOpen(true);
+    $("advisor-input").value =
+      "Review my current drift, unrealized gains/losses, and accounts (respecting my IPS, Legacy/DAF holdings, individual bonds, and auto-rebalancing accounts) and propose a practical set of trades to add to my Execution To-Do Checklist.";
+    $("advisor-input").focus();
+  });
 
-  $("save-rebalance-plan-btn").addEventListener("click", async () => {
+  $("new-empty-plan-btn").addEventListener("click", async () => {
+    const label = prompt("Optional name for the new checklist (leave blank for today's date):", "");
+    if (label === null) return;
     try {
       const data = await api("/api/rebalance/plans", {
         method: "POST",
-        body: {
-          mode: $("rbl-mode").value,
-          new_cash_usd: parseFloat($("rbl-new-cash").value) || 0,
-          daf_gift_usd: parseFloat($("rbl-daf-gift").value) || 0,
-          daf_swap_cash: $("rbl-daf-swap").checked,
-          cash_withdraw_usd: parseFloat($("rbl-cash-withdraw").value) || 0,
-          min_trade_usd: parseFloat($("rbl-min-trade").value) || 250,
-          pricing_mode: state.pricingMode,
-        },
+        body: { title: label.trim(), empty: true, pricing_mode: state.pricingMode },
       });
       state.selectedPlanId = data.plan.id;
       await refreshRebalancePlans();
-      showToast("Saved broker-grouped Rebalance To-Do List.");
+      showToast(`Created checklist: ${data.plan.title}`);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1924,165 +1885,14 @@ function wireRebalanceControls() {
     await api(`/api/rebalance/plans/${state.selectedPlanId}`, { method: "DELETE" });
     state.selectedPlanId = "";
     await refreshRebalancePlans();
-    showToast("Deleted rebalance plan.");
+    showToast("Deleted checklist.");
   });
-}
-
-async function runRebalancePreview() {
-  try {
-    const data = await api("/api/rebalance/preview", {
-      method: "POST",
-      body: {
-        mode: $("rbl-mode").value,
-        new_cash_usd: parseFloat($("rbl-new-cash").value) || 0,
-        daf_gift_usd: parseFloat($("rbl-daf-gift").value) || 0,
-        daf_swap_cash: $("rbl-daf-swap").checked,
-        cash_withdraw_usd: parseFloat($("rbl-cash-withdraw").value) || 0,
-        min_trade_usd: parseFloat($("rbl-min-trade").value) || 250,
-        pricing_mode: state.pricingMode,
-      },
-    });
-    state.rebalancePreview = data.preview;
-    renderRebalancePreview();
-  } catch (err) {
-    showToast(err.message, true);
-  }
 }
 
 function actionPillMeta(action) {
   if (action === "buy") return { cls: "pill-ok", label: "BUY" };
   if (action === "donate_daf") return { cls: "pill-info", label: "DONATE TO DAF" };
   return { cls: "pill-warm", label: "SELL" };
-}
-
-function renderRebalancePreview() {
-  const box = $("rebalance-preview-box");
-  box.replaceChildren();
-  const prev = state.rebalancePreview;
-  if (!prev) return;
-  const s = prev.summary || {};
-
-  const kpis = [
-    el("div", { className: "kpi-card" }, el("span", { className: "kpi-label", textContent: "Proposed Actions" }), el("span", { className: "kpi-val num", textContent: String((prev.actions || []).length) }), el("span", { className: "kpi-sub", textContent: `Buys ${fmtUsd(s.total_buy_usd)} · Sells ${fmtUsd(s.total_sell_usd)}` })),
-    el("div", { className: "kpi-card" }, el("span", { className: "kpi-label", textContent: "Est. Capital Gains Tax" }), el("span", { className: `kpi-val num ${s.est_total_tax_usd > 0 ? "text-warm" : "text-ok"}`, textContent: fmtUsd(s.est_total_tax_usd) }), el("span", { className: "kpi-sub", textContent: s.wash_sale_warnings ? `${s.wash_sale_warnings} wash-sale warning(s)` : "No wash-sale warnings" })),
-  ];
-  if (Number(s.total_daf_gift_usd || 0) > 0) {
-    kpis.push(
-      el(
-        "div",
-        { className: "kpi-card" },
-        el("span", { className: "kpi-label", textContent: "DAF In-Kind Gift" }),
-        el("span", { className: "kpi-val num text-ok", textContent: fmtUsd(s.total_daf_gift_usd) }),
-        el("span", { className: "kpi-sub", textContent: `Est. ${fmtUsd(s.est_tax_avoided_usd)} LTCG tax permanently avoided` }),
-      ),
-    );
-  }
-  kpis.push(
-    el(
-      "div",
-      { className: "kpi-card" },
-      el("span", { className: "kpi-label", textContent: Number(s.legacy_pct_before || 0) > 0 ? "Post-Plan Core / Legacy" : "Post-Rebalance Total" }),
-      el("span", { className: "kpi-val num", textContent: fmtUsd(s.post_total_usd) }),
-      el("span", {
-        className: "kpi-sub",
-        textContent:
-          Number(s.legacy_pct_before || 0) > 0
-            ? `Legacy share: ${fmtPct(s.legacy_pct_before)} → ${fmtPct(s.legacy_pct_after)} of net worth`
-            : prev.new_cash_usd > 0
-              ? `Includes ${fmtUsd(prev.new_cash_usd)} new cash`
-              : "No new cash added",
-      }),
-    ),
-  );
-  box.append(el("div", { className: "kpi-grid" }, ...kpis));
-
-  for (const note of s.notes || []) {
-    box.append(el("div", { className: "callout info", style: { marginTop: "0.7rem" } }, el("span", { textContent: note })));
-  }
-
-  if ((s.post_allocations || []).length > 0) {
-    const tbl = el(
-      "div",
-      { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Projected before and after allocation", style: { marginTop: "0.8rem" } },
-      el(
-        "table",
-        {},
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { textContent: "Bucket" }),
-            el("th", { className: "num", textContent: "Target" }),
-            el("th", { className: "num", textContent: "Before" }),
-            el("th", { className: "num", textContent: "After" }),
-            el("th", { className: "num", textContent: "Remaining Drift" }),
-          ),
-        ),
-        el(
-          "tbody",
-          {},
-          s.post_allocations.map((row) =>
-            el(
-              "tr",
-              {},
-              el("td", { className: "strong", textContent: row.name }),
-              el("td", { className: "num", textContent: fmtPct(row.target_pct) }),
-              el("td", { className: "num muted", textContent: fmtPct(row.before_pct) }),
-              el("td", { className: "num strong", textContent: fmtPct(row.after_pct) }),
-              el("td", { className: `num ${Math.abs(row.after_drift_pct) > 2 ? "text-warm" : "text-ok"}`, textContent: fmtPct(row.after_drift_pct, true) }),
-            ),
-          ),
-        ),
-      ),
-    );
-    box.append(tbl);
-  }
-
-  if ((prev.actions || []).length > 0) {
-    const tbody = el("tbody");
-    for (const a of prev.actions) {
-      const pm = actionPillMeta(a.action);
-      tbody.append(
-        el(
-          "tr",
-          {},
-          el(
-            "td",
-            {},
-            el(
-              "div",
-              { className: "cell-stack" },
-              el("span", { className: "strong", textContent: a.account_name }),
-              el("span", { className: `pill ${taxBucketPillClass(a.tax_bucket)}`, textContent: taxBucketLabel(a.tax_bucket) }),
-            ),
-          ),
-          el("td", {}, el("span", { className: `pill ${pm.cls}`, textContent: pm.label })),
-          el("td", { className: "strong", textContent: a.ticker }),
-          el("td", { className: "num strong", textContent: fmtUsd(a.amount_usd) }),
-          el("td", { className: "num muted", textContent: a.est_shares != null ? `~${Number(a.est_shares).toFixed(2)} sh` : "—" }),
-          el("td", { style: { fontSize: "0.82rem" } }, el("div", { textContent: a.rationale }), el("div", { className: a.wash_sale_warning ? "text-danger" : "muted", textContent: a.tax_note })),
-        ),
-      );
-    }
-    box.append(
-      el(
-        "div",
-        { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Previewed rebalance trades", style: { marginTop: "0.8rem" } },
-        el(
-          "table",
-          {},
-          el(
-            "thead",
-            {},
-            el("tr", {}, el("th", { textContent: "Account" }), el("th", { textContent: "Action" }), el("th", { textContent: "Ticker" }), el("th", { className: "num", textContent: "Amount" }), el("th", { className: "num", textContent: "Est. Shares" }), el("th", { textContent: "Rationale & Tax Note" })),
-          ),
-          tbody,
-        ),
-      ),
-    );
-  }
 }
 
 async function refreshRebalancePlans() {
@@ -2115,7 +1925,11 @@ function renderActiveRebalancePlan() {
 
   if (!plan) {
     container.append(
-      el("p", { className: "muted", textContent: "Click 'Save as Execution To-Do List' above to lock in a broker-grouped checklist you can check off at your own pace." }),
+      el("p", {
+        className: "muted",
+        textContent:
+          "No checklists yet. Click 'Plan Trades with AI Advisor' above to collaborate on a tax-aware trade list, or promote an idea from What-If Lab.",
+      }),
     );
     return;
   }
@@ -2123,6 +1937,14 @@ function renderActiveRebalancePlan() {
   const actions = plan.actions || [];
   const doneCount = actions.filter((a) => a.is_completed).length;
   $("apply-interim-btn").disabled = doneCount === 0;
+
+  const totalBuys = actions.filter((a) => a.action === "buy").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
+  const totalSells = actions.filter((a) => a.action === "sell").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
+  const totalDaf = actions.filter((a) => a.action === "donate_daf").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
+  const summaryParts = [];
+  if (totalBuys > 0) summaryParts.push(`Buys ${fmtUsd(totalBuys)}`);
+  if (totalSells > 0) summaryParts.push(`Sells ${fmtUsd(totalSells)}`);
+  if (totalDaf > 0) summaryParts.push(`DAF ${fmtUsd(totalDaf)}`);
 
   container.append(
     el(
@@ -2136,7 +1958,7 @@ function renderActiveRebalancePlan() {
           ? el("span", { className: "pill pill-ok", textContent: `Interim snapshot applied ${plan.interim_applied_at.slice(0, 10)}` })
           : null,
       ),
-      el("span", { className: "muted num", textContent: `Est. tax: ${fmtUsd(plan.summary?.est_total_tax_usd || 0)}` }),
+      el("span", { className: "muted num", textContent: summaryParts.join(" · ") || "Empty checklist" }),
     ),
   );
 
