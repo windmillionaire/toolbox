@@ -195,7 +195,7 @@ class Settings:
         return {
             "admin_chat": file_models.get("admin_chat") or self.admin_chat_model or "gemini-4-neon-medium",
             "admin_heavy": file_models.get("admin_heavy") or self.admin_heavy_model or "gemini-4-neon-high",
-            "member_chat": file_models.get("member_chat") or self.member_chat_model or "gemini-4-hydrogen-high",
+            "member_chat": file_models.get("member_chat") or self.member_chat_model or "gemini-helium-high",
             "member_heavy": file_models.get("member_heavy") or self.member_heavy_model or "gemini-4-neon-high",
             "_has_admin_heavy_override": "1" if (file_models.get("admin_heavy") or self.admin_heavy_model) else "",
         }

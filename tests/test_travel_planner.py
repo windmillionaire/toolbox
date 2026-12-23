@@ -641,7 +641,7 @@ def test_auto_workflow_models_and_live_wake_hub_usd_limits(tmp_path: Path) -> No
             "admins": ["admin@example.com"],
             "members": ["alice@example.com", "bob@example.com"],
             "limits": {"member_monthly_usd_limit": 0.02, "app_monthly_usd_limit": 0.05},
-            "model_defaults": {"member_chat": "gemini-4-hydrogen-medium"},
+            "model_defaults": {"member_chat": "gemini-helium-medium"},
         }),
         encoding="utf-8",
     )
@@ -674,13 +674,13 @@ def test_auto_workflow_models_and_live_wake_hub_usd_limits(tmp_path: Path) -> No
     assert admin.post(
         f"/api/trips/{tid}/turns",
         headers=CSRF_HEADERS,
-        json={"prompt": "Explicit model", "model": "gemini-4-carbon-high"},
+        json={"prompt": "Explicit model", "model": "gemini-helium-xhigh"},
     ).status_code == 200
-    assert runner.calls[-1]["model"] == "gemini-4-carbon-high"
+    assert runner.calls[-1]["model"] == "gemini-helium-xhigh"
 
-    # Member Auto chat picks live Wake Hub override (gemini-4-hydrogen-medium)
+    # Member Auto chat picks live Wake Hub override (gemini-helium-medium)
     assert alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Hi"}).status_code == 200
-    assert runner.calls[-1]["model"] == "gemini-4-hydrogen-medium"
+    assert runner.calls[-1]["model"] == "gemini-helium-medium"
 
     # Alice's turn cost 5k*1.5/1M + 3k*7.5/1M = $0.03 >= $0.02 member_monthly_usd_limit -> blocked 429!
     blocked = alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Over budget"})
@@ -699,5 +699,5 @@ def test_auto_workflow_models_and_live_wake_hub_usd_limits(tmp_path: Path) -> No
     st = allow_file.stat()
     os.utime(allow_file, ns=(st.st_atime_ns + 5_000_000, st.st_mtime_ns + 5_000_000))
     assert alice.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Unblocked"}).status_code == 200
-    # Default built-in member_chat is gemini-4-hydrogen-high when override cleared
-    assert runner.calls[-1]["model"] == "gemini-4-hydrogen-high"
+    # Default built-in member_chat is gemini-helium-high when override cleared
+    assert runner.calls[-1]["model"] == "gemini-helium-high"

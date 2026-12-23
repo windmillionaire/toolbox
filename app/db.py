@@ -24,6 +24,8 @@ def current_month_prefix() -> str:
 MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("gemini-4-carbon", (4.00, 20.00, 0.20)),
     ("gemini-4-neon", (3.00, 15.00, 0.15)),
+    ("gemini-helium", (1.50, 7.50, 0.075)),
+    ("gemini-4-helium", (1.50, 7.50, 0.075)),
     ("gemini-4-hydrogen", (1.50, 7.50, 0.075)),
     ("gemini-3.8-flash", (1.50, 7.50, 0.15)),
 )
