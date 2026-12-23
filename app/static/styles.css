@@ -108,9 +108,14 @@ h1, h2, h3 {
   white-space: nowrap !important;
 }
 
-:where(button, a, input, select, textarea, .table-wrapper):focus-visible {
+:where(button, a, summary, input[type="checkbox"], input[type="radio"], .table-wrapper):focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
+}
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .auth-view {
@@ -656,7 +661,7 @@ button, .ghost-btn {
 
 .steps-details summary:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
   border-radius: 6px;
 }
 
@@ -953,8 +958,9 @@ progress.loading-spinner:indeterminate {
 }
 
 .composer textarea:focus-visible {
+  border-color: var(--accent);
   outline: 2px solid var(--accent);
-  outline-offset: -1px;
+  outline-offset: -2px;
 }
 
 .composer-toolbar {
