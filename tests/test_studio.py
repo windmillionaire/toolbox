@@ -365,6 +365,7 @@ def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
     # 48k*3 + 22k*15 + 110k*0.15 = 0.144 + 0.330 + 0.0165 = 0.4905 -> 0.49
     assert son_row["estimated_cost_usd"] == 0.49
 
+    assert round(estimate_turn_cost_usd("gemini-helium-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075
     assert round(estimate_turn_cost_usd("gemini-4-hydrogen-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075
     assert round(estimate_turn_cost_usd("gemini-4-carbon-high", 1_000_000, 1_000_000, 1_000_000), 2) == 24.20
 
@@ -918,7 +919,7 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
             "admins": ["admin@example.com"],
             "members": ["student@example.com"],
             "limits": {"member_monthly_usd_limit": 0.02, "app_monthly_usd_limit": 0.05},
-            "model_defaults": {"member_chat": "gemini-4-hydrogen-medium"},
+            "model_defaults": {"member_chat": "gemini-helium-medium"},
         }),
         encoding="utf-8",
     )
@@ -974,7 +975,7 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
     ).status_code == 200
     assert runner.seen_models[-1] == "gemini-4-neon-high"
 
-    # Student Auto chat uses live Wake Hub override (gemini-4-hydrogen-medium) and enforces USD cap
+    # Student Auto chat uses live Wake Hub override (gemini-helium-medium) and enforces USD cap
     s_topic = client.post("/api/topics", json={"title": "Bio"}, cookies=auth_cookie(settings, student), headers=hdrs).json()["topic"]
     assert client.post(
         f"/api/topics/{s_topic['id']}/turns",
@@ -982,7 +983,7 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
         cookies=auth_cookie(settings, student),
         headers=hdrs,
     ).status_code == 200
-    assert runner.seen_models[-1] == "gemini-4-hydrogen-medium"
+    assert runner.seen_models[-1] == "gemini-helium-medium"
 
     blocked = client.post(
         f"/api/topics/{s_topic['id']}/turns",
@@ -1010,4 +1011,4 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
         cookies=auth_cookie(settings, student),
         headers=hdrs,
     ).status_code == 200
-    assert runner.seen_models[-1] == "gemini-4-hydrogen-high"
+    assert runner.seen_models[-1] == "gemini-helium-high"

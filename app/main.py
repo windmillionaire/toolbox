@@ -47,23 +47,21 @@ ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
     ("gemini-4-neon-high", "Gemini Neon (High)"),
     ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
-    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+    ("gemini-helium-low", "Gemini Helium (Low)"),
+    ("gemini-helium-medium", "Gemini Helium (Medium)"),
     ("gemini-helium-high", "Gemini Helium (High)"),
     ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
-    ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-    ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
 )
 
 MEMBER_MODELS: tuple[tuple[str, str], ...] = (
-    ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
-    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+    ("gemini-helium-low", "Gemini Helium (Low)"),
+    ("gemini-helium-medium", "Gemini Helium (Medium)"),
+    ("gemini-helium-high", "Gemini Helium (High)"),
+    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
     ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
     ("gemini-4-neon-high", "Gemini Neon (High)"),
     ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-    ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
 )
 
 

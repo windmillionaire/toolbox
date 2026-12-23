@@ -96,6 +96,15 @@ class DockerAgyRunner:
                     "modelProvider": "gemini",
                     "showThinking": True,
                     "disableSlashCommands": True,
+                    "customModelsConfig": {
+                        "customModels": {
+                            f"gemini-helium-{tier}": {
+                                "modelName": "gemini-api://gemini-helium",
+                                "label": f"gemini-helium-{tier}",
+                            }
+                            for tier in ("low", "medium", "high", "xhigh")
+                        }
+                    },
                 }
                 fd, tmp_name = tempfile.mkstemp(prefix="study-env-", suffix=".env")
                 env_file_path = Path(tmp_name)
@@ -131,8 +140,11 @@ class DockerAgyRunner:
                 cmd.extend(["--conversation", conversation_id])
             if model:
                 cmd.extend(["--model", model])
+            is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
             has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
-            if effort and not has_tier_suffix:
+            if is_api_helium and has_tier_suffix:
+                cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
+            elif effort and not has_tier_suffix:
                 cmd.extend(["--effort", effort])
 
             proc = await asyncio.create_subprocess_exec(
