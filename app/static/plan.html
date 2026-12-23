@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#175c55">
+  <title>Pocket Itinerary — Travel Planner</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/plan.css">
+</head>
+<body>
+  <script id="plan-boot" type="application/json">__PLAN_BOOT_JSON__</script>
+
+  <header class="plan-header no-print">
+    <div class="plan-header-inner">
+      <div class="plan-brand-row">
+        <a href="/" class="back-link">← Workspace</a>
+        <a href="/plan" class="brand-pill">Pocket Itinerary</a>
+      </div>
+      <div class="plan-actions">
+        <span id="offline-badge" class="status-pill">Checking…</span>
+        <button id="save-offline-btn" type="button" class="primary-btn small" hidden>Save Offline Copy</button>
+        <a id="wake-sync-link" class="ghost-btn small" href="#" hidden>Wake &amp; Sync</a>
+        <button id="print-btn" type="button" class="ghost-btn small" hidden>Print / PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="plan-root" class="plan-main">
+    <div class="loading-card">Loading itinerary…</div>
+  </main>
+
+  <div id="plan-toast" class="plan-toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="/static/plan.js"></script>
+</body>
+</html>

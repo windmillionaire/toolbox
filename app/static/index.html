@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#175c55">
+  <title>Travel Planner</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  >
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
+  <script
+    src="https://browser.sentry-cdn.com/11.29.0/bundle.tracing.replay.min.js"
+    integrity="sha384-J28kOkQaQ9ik8OmFqzuVHHDHkeKsThLydroBRGkpX4H7RN/fzSArUi/6UXFQNOMm"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <script id="travel-boot" type="application/json">__TRAVEL_BOOT_JSON__</script>
+
+  <!-- Sign-In Gate -->
+  <main id="auth-view" class="auth-view" hidden>
+    <section class="auth-card">
+      <div class="brand-mark" aria-hidden="true">✦</div>
+      <h1>Travel Planner</h1>
+      <p class="auth-subtitle">Collaborative trip exploration, staged decision boards, and offline pocket itineraries.</p>
+      <div id="google-signin-slot" class="google-slot"></div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </section>
+  </main>
+
+  <!-- Main Workspace -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="drawer-toggle" type="button" class="icon-btn mobile-only" aria-label="Open trips menu" aria-expanded="false">☰</button>
+        <span class="brand-title">Travel Planner</span>
+        <span id="active-trip-title" class="topbar-trip"></span>
+      </div>
+
+      <!-- 4-Stage Flexible Progress Bar -->
+      <nav id="stage-bar" class="stage-bar" aria-label="Trip stages" hidden>
+        <button type="button" class="stage-pill" data-stage="destinations">
+          <span class="stage-num">1</span>
+          <span class="stage-label">Destinations</span>
+          <span class="stage-status" data-stage-status="destinations"></span>
+        </button>
+        <button type="button" class="stage-pill" data-stage="flights">
+          <span class="stage-num">2</span>
+          <span class="stage-label">Flights &amp; Transit</span>
+          <span class="stage-status" data-stage-status="flights"></span>
+        </button>
+        <button type="button" class="stage-pill" data-stage="accommodations">
+          <span class="stage-num">3</span>
+          <span class="stage-label">Stays</span>
+          <span class="stage-status" data-stage-status="accommodations"></span>
+        </button>
+        <button type="button" class="stage-pill" data-stage="schedule">
+          <span class="stage-num">4</span>
+          <span class="stage-label">Schedule</span>
+          <span class="stage-status" data-stage-status="schedule"></span>
+        </button>
+      </nav>
+
+      <div class="topbar-right desktop-only">
+        <a id="offline-plan-link" href="/plan" class="ghost-btn small" title="Open offline-ready Pocket Itinerary">Offline /plan</a>
+        <button id="admin-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
+        <span id="user-badge" class="user-badge"></span>
+        <button id="logout-btn" type="button" class="ghost-btn small">Sign out</button>
+      </div>
+    </header>
+
+    <!-- Mobile Stage Strip + Panel Tabs -->
+    <nav id="mobile-stage-bar" class="mobile-stage-bar mobile-only" aria-label="Trip stages" hidden>
+      <button type="button" class="stage-pill compact" data-stage="destinations">1. Dest</button>
+      <button type="button" class="stage-pill compact" data-stage="flights">2. Flights</button>
+      <button type="button" class="stage-pill compact" data-stage="accommodations">3. Stays</button>
+      <button type="button" class="stage-pill compact" data-stage="schedule">4. Plan</button>
+    </nav>
+
+    <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
+      <button type="button" class="tab-btn active" data-mobile-panel="board" aria-current="page">Stage Board</button>
+      <button type="button" class="tab-btn" data-mobile-panel="chat">Group Chat <span id="mobile-chat-count" class="count-pill" hidden>0</span></button>
+      <button type="button" class="tab-btn" data-mobile-panel="files">Trip &amp; Files</button>
+    </nav>
+
+    <div class="workspace" data-mobile-view="board">
+      <!-- Left Sidebar -->
+      <aside id="sidebar" class="sidebar" aria-label="Trips and resources">
+        <div class="sidebar-header">
+          <button id="new-trip-btn" type="button" class="primary-btn full-width" hidden>+ New Trip</button>
+          <button id="drawer-close" type="button" class="icon-btn mobile-only" aria-label="Close menu">✕</button>
+        </div>
+
+        <section class="sidebar-section">
+          <h2 class="section-label">Trips</h2>
+          <ul id="trip-list" class="trip-list"></ul>
+        </section>
+
+        <div id="sidebar-active-trip-group" class="sidebar-trip-group" hidden>
+          <div class="sidebar-trip-card">
+            <span class="kicker">Active Trip</span>
+            <strong id="sidebar-active-trip-name" class="sidebar-trip-name"></strong>
+            <div id="sidebar-trip-meta" class="muted-small"></div>
+            <div id="sidebar-participants" class="participant-chips"></div>
+            <div class="sidebar-trip-actions">
+              <button id="edit-trip-btn" type="button" class="ghost-btn small" hidden>Settings &amp; Access</button>
+              <button id="delete-trip-btn" type="button" class="ghost-btn small danger" hidden>Delete</button>
+            </div>
+          </div>
+
+          <section class="sidebar-section">
+            <div class="section-row">
+              <h2 class="section-label">Stage Boards</h2>
+              <button id="sidebar-new-artifact-btn" type="button" class="text-btn">+ Generate</button>
+            </div>
+            <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
+          </section>
+
+          <section class="sidebar-section">
+            <div class="section-row">
+              <h2 class="section-label">Uploads &amp; PDFs</h2>
+              <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
+            </div>
+            <ul id="upload-list" class="upload-list"></ul>
+          </section>
+        </div>
+
+        <div class="sidebar-footer mobile-only">
+          <a id="mobile-offline-plan-link" href="/plan" class="ghost-btn small">Offline /plan</a>
+          <span id="mobile-user-badge" class="muted-small"></span>
+          <div class="sidebar-footer-actions">
+            <button id="mobile-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
+            <button id="mobile-logout-btn" type="button" class="ghost-btn small">Sign out</button>
+          </div>
+        </div>
+      </aside>
+      <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+
+      <!-- Center Shared Group Chat Pane -->
+      <section class="chat-pane" aria-label="Shared trip chat">
+        <div id="chat-bar" class="chat-bar" hidden>
+          <div class="chat-controls">
+            <label class="inline-control" for="model-select">
+              <span class="control-label">Model</span>
+              <select id="model-select"><option value="">Auto (by task)</option></select>
+            </label>
+          </div>
+          <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
+        </div>
+
+        <div id="chat-empty-state" class="empty-state">
+          <h2>Plan a trip together</h2>
+          <p id="empty-state-copy">Create a trip, invite participants from the allowlist, compare destinations, flights, and stays with approvals &amp; comments, and build an offline pocket itinerary.</p>
+          <button id="empty-new-trip-btn" type="button" class="primary-btn" hidden>Create First Trip</button>
+        </div>
+
+        <div id="active-speaker-banner" class="speaker-banner" hidden></div>
+
+        <div id="chat-scroll" class="chat-scroll" hidden>
+          <div id="starter-cards" class="starter-cards" hidden>
+            <button type="button" class="starter-card" data-starter="destinations">
+              <strong>Compare destinations</strong>
+              <span>Generate a shortlist with weather, flight times, budgets, and map pins.</span>
+            </button>
+            <button type="button" class="starter-card" data-starter="route">
+              <strong>Compare multi-city routes</strong>
+              <span>Explore 2–3 multi-leg pacing options with transit between stops.</span>
+            </button>
+            <button type="button" class="starter-card" data-starter="stays">
+              <strong>Explore stays &amp; neighborhoods</strong>
+              <span>Compare boutique hotels and areas for a trip stop.</span>
+            </button>
+          </div>
+          <div id="turn-list" class="turn-list"></div>
+        </div>
+
+        <form id="composer" class="composer" hidden>
+          <div id="pending-attachments" class="attachment-chips" hidden></div>
+          <div class="composer-row">
+            <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
+            <textarea
+              id="prompt-input"
+              placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3..."
+              rows="2"
+            ></textarea>
+          </div>
+          <div class="composer-toolbar">
+            <div class="composer-left">
+              <button id="attach-btn" type="button" class="ghost-btn small" title="Upload screenshots, hotel PDFs, or notes">📎 Upload</button>
+              <button id="composer-generate-btn" type="button" class="ghost-btn small" title="Generate a structured board from a template">✦ New Board</button>
+              <input id="file-input" type="file" accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.ics" multiple hidden>
+              <span id="upload-status" class="muted-small" role="status" aria-live="polite"></span>
+            </div>
+            <div class="composer-right">
+              <button id="stop-btn" type="button" class="danger-btn small" hidden>Stop</button>
+              <button id="send-btn" type="submit" class="primary-btn small">Send</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- Right Stage Board & Schedule Workspace -->
+      <main class="board-pane" aria-label="Stage board and schedule workspace">
+        <div id="board-pane-bar" class="board-pane-bar" hidden>
+          <span id="board-pane-label" class="muted-small">Stage Workspace</span>
+          <div class="board-pane-bar-actions">
+            <button id="board-expand-btn" type="button" class="ghost-btn small desktop-only" aria-pressed="false">Expand</button>
+          </div>
+        </div>
+        <div class="board-pane-scroll">
+          <div id="board-empty" class="empty-state">
+            <h2>Select or create a trip</h2>
+            <p>Each stage — Destinations, Flights &amp; Transit, Stays, and Schedule — keeps structured boards, participant approvals, comments, and locked decisions.</p>
+          </div>
+          <div id="board-content" class="board-content" hidden></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Create / Edit Trip & Access Dialog (Admin) -->
+  <dialog id="trip-dialog" closedby="any" aria-labelledby="trip-dialog-title">
+    <h1 id="trip-dialog-title">New Trip</h1>
+    <form id="trip-form" method="dialog">
+      <label class="field" for="trip-title-input">
+        <span>Trip name</span>
+        <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autofocus>
+      </label>
+      <div class="field-row">
+        <label class="field" for="trip-origin-input">
+          <span>Home / departure city</span>
+          <input id="trip-origin-input" name="home_origin" type="text" maxlength="100" placeholder="e.g. NYC (JFK/EWR)">
+        </label>
+        <label class="field" for="trip-stage-select">
+          <span>Starting stage</span>
+          <select id="trip-stage-select" name="current_stage">
+            <option value="destinations">1. Destinations</option>
+            <option value="flights">2. Flights &amp; Transit</option>
+            <option value="accommodations">3. Accommodations</option>
+            <option value="schedule">4. Schedule</option>
+          </select>
+        </label>
+      </div>
+      <label class="field" for="trip-budget-input">
+        <span>Budget &amp; travel style notes (optional)</span>
+        <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days">
+      </label>
+      <label class="field" for="trip-desc-input">
+        <span>Overview / constraints (optional)</span>
+        <textarea id="trip-desc-input" name="description" rows="2" maxlength="500" placeholder="Dates window, who is traveling, must-haves..."></textarea>
+      </label>
+      <fieldset class="field-group">
+        <legend>Participants from App Allowlist</legend>
+        <p class="muted-small">Admins see all trips automatically. Checked members gain access to this trip immediately (even before first login).</p>
+        <div id="trip-members-checklist" class="members-checklist"></div>
+      </fieldset>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Save Trip</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generate / Refine Structured Artifact Dialog -->
+  <dialog id="artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
+    <h1 id="artifact-dialog-title">Generate Travel Board</h1>
+    <p id="artifact-dialog-subtitle" class="dialog-subtitle"></p>
+    <form id="artifact-form" method="dialog">
+      <label class="field" for="art-template-select" id="art-template-wrap">
+        <span>Template</span>
+        <select id="art-template-select" name="template_type" autofocus></select>
+      </label>
+      <p id="art-template-desc" class="muted-small"></p>
+      <div class="field-row">
+        <label class="field" for="art-leg-select" id="art-leg-wrap">
+          <span>Target leg / stop (optional)</span>
+          <select id="art-leg-select" name="leg_id"></select>
+        </label>
+        <label class="field" for="art-count-select" id="art-count-wrap">
+          <span>Number of options</span>
+          <select id="art-count-select" name="option_count">
+            <option value="3">3 options</option>
+            <option value="4" selected>4 options</option>
+            <option value="5">5 options</option>
+            <option value="6">6 options</option>
+          </select>
+        </label>
+      </div>
+      <label class="field" for="art-focus-input">
+        <span>Constraints / instructions (optional)</span>
+        <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..."></textarea>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button id="art-submit-btn" type="submit" value="generate" class="primary-btn">Generate with AI</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Manual Add Option Dialog -->
+  <dialog id="option-dialog" closedby="any" aria-labelledby="option-dialog-title">
+    <h1 id="option-dialog-title">Add Option Manually</h1>
+    <form id="option-form" method="dialog">
+      <label class="field" for="opt-name-input">
+        <span>Name / title</span>
+        <input id="opt-name-input" name="name" type="text" required maxlength="140" autofocus>
+      </label>
+      <div class="field-row">
+        <label class="field" for="opt-sub-input">
+          <span id="opt-sub-label">Subtitle / location / carrier</span>
+          <input id="opt-sub-input" name="subtitle" type="text" maxlength="140">
+        </label>
+        <label class="field" for="opt-price-input">
+          <span>Estimated price (optional)</span>
+          <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280">
+        </label>
+      </div>
+      <label class="field" for="opt-url-input">
+        <span>Link / booking URL (optional)</span>
+        <input id="opt-url-input" name="url" type="url" placeholder="https://...">
+      </label>
+      <label class="field" for="opt-notes-input">
+        <span>Notes / highlights</span>
+        <textarea id="opt-notes-input" name="notes" rows="3" maxlength="400"></textarea>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Add to Board</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Lock / Edit Decision Dialog (Admin) -->
+  <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
+    <h1 id="decision-dialog-title">Save Trip Decision</h1>
+    <form id="decision-form" method="dialog">
+      <label class="field" for="dec-title-input">
+        <span>Decision title</span>
+        <input id="dec-title-input" name="title" type="text" required maxlength="160" autofocus>
+      </label>
+      <label class="field" for="dec-summary-input">
+        <span>Summary / notes</span>
+        <input id="dec-summary-input" name="summary" type="text" maxlength="300">
+      </label>
+      <div id="dec-apply-legs-box" class="checkbox-box" hidden>
+        <label class="checkbox-inline">
+          <input id="dec-apply-legs-check" type="checkbox" checked>
+          <span>Populate trip stops (legs) from this choice</span>
+        </label>
+        <label class="field" for="dec-start-date-input">
+          <span>Trip start date (optional — auto-fills calendar dates)</span>
+          <input id="dec-start-date-input" type="date">
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field" for="dec-leg-select" id="dec-leg-wrap">
+          <span>Leg / stop</span>
+          <select id="dec-leg-select" name="leg_id"></select>
+        </label>
+        <label class="field" for="dec-status-select">
+          <span>Booking status</span>
+          <select id="dec-status-select" name="booking_status">
+            <option value="decided">Decided</option>
+            <option value="to_book">Need to Book</option>
+            <option value="booked">Booked</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field" for="dec-conf-input">
+          <span>Confirmation code (optional)</span>
+          <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123">
+        </label>
+        <label class="field" for="dec-cost-input">
+          <span>Estimated / paid cost</span>
+          <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0">
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field" for="dec-url-input">
+          <span>Booking URL</span>
+          <input id="dec-url-input" name="booking_url" type="url" placeholder="https://...">
+        </label>
+        <label class="field" for="dec-attach-select">
+          <span>Attached confirmation file</span>
+          <select id="dec-attach-select" name="attachment_filename"></select>
+        </label>
+      </div>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Save Decision</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add / Edit Leg Dialog (Admin) -->
+  <dialog id="leg-dialog" closedby="any" aria-labelledby="leg-dialog-title">
+    <h1 id="leg-dialog-title">Trip Stop / Leg</h1>
+    <form id="leg-form" method="dialog">
+      <div class="field-row">
+        <label class="field" for="leg-name-input">
+          <span>City / stop name</span>
+          <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autofocus>
+        </label>
+        <label class="field" for="leg-country-input">
+          <span>Country</span>
+          <input id="leg-country-input" name="country" type="text" maxlength="80" placeholder="e.g. Japan">
+        </label>
+      </div>
+      <div class="field-row three">
+        <label class="field" for="leg-start-input">
+          <span>Start date</span>
+          <input id="leg-start-input" name="start_date" type="date">
+        </label>
+        <label class="field" for="leg-end-input">
+          <span>End date</span>
+          <input id="leg-end-input" name="end_date" type="date">
+        </label>
+        <label class="field" for="leg-nights-input">
+          <span>Nights</span>
+          <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3">
+        </label>
+      </div>
+      <label class="field" for="leg-notes-input">
+        <span>Notes</span>
+        <input id="leg-notes-input" name="notes" type="text" maxlength="240">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Save Stop</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add / Edit Schedule Item Dialog -->
+  <dialog id="schedule-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
+    <h1 id="schedule-dialog-title">Schedule Item</h1>
+    <form id="schedule-form" method="dialog">
+      <label class="field" for="sched-title-input">
+        <span>Activity / restaurant / stop</span>
+        <input id="sched-title-input" name="title" type="text" required maxlength="140" autofocus>
+      </label>
+      <div class="field-row">
+        <label class="field" for="sched-day-select">
+          <span>Day (or Ideas Pool)</span>
+          <select id="sched-day-select" name="day_target"></select>
+        </label>
+        <label class="field" for="sched-slot-select">
+          <span>Time block</span>
+          <select id="sched-slot-select" name="time_slot">
+            <option value="morning">Morning</option>
+            <option value="afternoon">Afternoon</option>
+            <option value="evening">Evening</option>
+            <option value="dinner">Dinner</option>
+            <option value="anytime" selected>Anytime</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-row three">
+        <label class="field" for="sched-start-input">
+          <span>Start time</span>
+          <input id="sched-start-input" name="start_time" type="time">
+        </label>
+        <label class="field" for="sched-category-select">
+          <span>Category</span>
+          <select id="sched-category-select" name="category">
+            <option value="sight">Sight</option>
+            <option value="food">Food / Restaurant</option>
+            <option value="coffee">Coffee / Bakery</option>
+            <option value="experience">Experience / Tour</option>
+            <option value="day_trip">Day Trip</option>
+            <option value="nightlife">Drinks / Nightlife</option>
+            <option value="transit">Transit</option>
+          </select>
+        </label>
+        <label class="field" for="sched-status-select">
+          <span>Reservation</span>
+          <select id="sched-status-select" name="booking_status">
+            <option value="idea">Idea</option>
+            <option value="to_book">Need to Book</option>
+            <option value="booked">Booked</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field" for="sched-loc-input">
+          <span>Venue / neighborhood</span>
+          <input id="sched-loc-input" name="location_name" type="text" maxlength="120">
+        </label>
+        <label class="field" for="sched-addr-input">
+          <span>Address</span>
+          <input id="sched-addr-input" name="address" type="text" maxlength="220">
+        </label>
+      </div>
+      <div class="field-row three">
+        <label class="field" for="sched-conf-input">
+          <span>Confirmation code</span>
+          <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80">
+        </label>
+        <label class="field" for="sched-cost-input">
+          <span>Est. cost</span>
+          <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0">
+        </label>
+        <label class="field" for="sched-attach-select">
+          <span>Attachment</span>
+          <select id="sched-attach-select" name="attachment_filename"></select>
+        </label>
+      </div>
+      <label class="field" for="sched-url-input">
+        <span>Booking / reference link</span>
+        <input id="sched-url-input" name="booking_url" type="url" placeholder="https://...">
+      </label>
+      <label class="field" for="sched-notes-input">
+        <span>Notes</span>
+        <textarea id="sched-notes-input" name="notes" rows="2" maxlength="400"></textarea>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="primary-btn">Save Item</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Admin Usage Dialog -->
+  <dialog id="usage-dialog" closedby="any" aria-labelledby="usage-dialog-title">
+    <h1 id="usage-dialog-title">Monthly API Usage</h1>
+    <div id="usage-table-wrap" class="usage-table-wrap"></div>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="close" class="primary-btn" autofocus>Close</button>
+    </form>
+  </dialog>
+
+  <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
