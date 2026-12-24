@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v13 sync
+    # Cache busting & SW v14 sync
     assert '/static/styles.css?v=11"' in html
-    assert '/static/app.js?v=9"' in html
+    assert '/static/app.js?v=10"' in html
     assert 'from "./charts.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v13"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v14"' in sw_js
     for asset in (
         '"/static/styles.css?v=11"',
         '"/static/markdown.js?v=2"',
         '"/static/charts.js?v=2"',
-        '"/static/app.js?v=9"',
+        '"/static/app.js?v=10"',
     ):
         assert asset in sw_js
 
@@ -1079,6 +1079,177 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     assert "translateX(-50%)" not in css[css.index(".chart-tooltip") : css.index(".chart-tooltip") + 450]
     assert ".autofilled-flash" in css
     assert "htmlTableToMarkdown" in app_js
+
+
+def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -> None:
+    from app.parsers import parse_quick_local, sanitize_parsed_payload
+    from app.prompts import build_omni_parse_prompt
+
+    # 1. Deterministic fast-path handles "bp 130/79 and pulse 72" and common phrasings without AI
+    for phrase, exp_sys, exp_dia, exp_pulse in (
+        ("bp 130/79 and pulse 72", 130, 79, 72),
+        ("bp 130/79 and pulse 72 bpm", 130, 79, 72),
+        ("BP: 130/79 mmHg, heart rate 68 bpm", 130, 79, 68),
+        ("pulse 74 and bp 128/81", 128, 81, 74),
+        ("BP 124/78 mmHg", 124, 78, None),
+    ):
+        res = parse_quick_local(phrase)
+        assert res["needs_ai"] is False, phrase
+        assert len(res["vitals"]) == 1, phrase
+        v = res["vitals"][0]
+        assert v["vital_type"] == "bp"
+        assert v["systolic"] == exp_sys
+        assert v["diastolic"] == exp_dia
+        assert v["pulse"] == exp_pulse
+
+    # Compound pure vitals without comma do not steal weight digits as pulse
+    combo = parse_quick_local("BP 126/80 184.4 lbs")
+    assert combo["needs_ai"] is False
+    bp_v = next(v for v in combo["vitals"] if v["vital_type"] == "bp")
+    wt_v = next(v for v in combo["vitals"] if v["vital_type"] == "weight")
+    assert (bp_v["systolic"], bp_v["diastolic"], bp_v["pulse"]) == (126, 80, None)
+    assert wt_v["weight_lb"] == 184.4
+
+    # 2. Non-lab AI prompt explicitly documents flat top-level vital keys (never nested under metrics)
+    prompt = build_omni_parse_prompt(
+        text="2 cups coffee, bp 130/79 and pulse 72",
+        default_date="2026-12-24",
+        default_occurred_at="2026-12-24T07:46",
+        timezone="America/Chicago",
+        units="us",
+        active_meds=[],
+        has_image=False,
+    )
+    for token in ('"systolic"', '"diastolic"', '"pulse"', "NEVER nested inside `metrics`", "`sleep_hours`"):
+        assert token in prompt
+
+    # 3. Sanitizer handles nested metrics, drifted aliases, combined strings, raw_input recovery, & drops empty vitals
+    drifted_ai = {
+        "entries": [],
+        "vitals": [
+            {"vital_type": "bp", "metrics": {"systolic": 130, "diastolic": 79, "pulse": 72}},
+            {"vital_type": "blood_pressure", "bp_sys": "128 mmHg", "bp_dia": "80 mmHg", "heart_rate": "66 bpm"},
+            {"vital_type": "bp", "value": "132/84", "hr": 70},
+            {"vital_type": "bp", "systolic": None, "diastolic": None, "pulse": None},
+            {"vital_type": "sleep"},
+        ],
+        "med_events": [],
+        "labs": [],
+    }
+    cleaned = sanitize_parsed_payload(
+        drifted_ai,
+        default_date="2026-12-24",
+        default_occurred_at="2026-12-24T07:46",
+        default_source="ai_text",
+        raw_input="2 cups coffee, bp 130/79 and pulse 72",
+    )
+    assert len(cleaned["vitals"]) == 4  # empty sleep dropped; empty BP recovered from raw_input
+    assert [(v["systolic"], v["diastolic"], v["pulse"]) for v in cleaned["vitals"]] == [
+        (130, 79, 72),
+        (128, 80, 66),
+        (132, 84, 70),
+        (130, 79, 72),
+    ]
+
+    # Hallucinated empty BP vital with NO BP in raw_input is dropped (never stored as null/null!)
+    empty_only = sanitize_parsed_payload(
+        {"vitals": [{"vital_type": "bp"}]},
+        default_date="2026-12-24",
+        default_occurred_at="2026-12-24T07:46",
+        default_source="ai_text",
+        raw_input="feeling a bit tired today",
+    )
+    assert empty_only["vitals"] == []
+
+    # 4. End-to-end Omni-Log fast-path & AI-path API persistence + client timestamp preservation
+    nested_ai_out = {
+        "entries": [
+            {
+                "entry_type": "caffeine",
+                "title": "Coffee",
+                "tags": ["coffee"],
+                "metrics": {"caffeine_mg": 120},
+                "confidence": "high",
+            }
+        ],
+        "vitals": [{"vital_type": "bp", "metrics": {"systolic": 130, "diastolic": 79, "heart_rate": 72}}],
+        "med_events": [],
+        "labs": [],
+        "summary": "Logged coffee and BP 130/79 (pulse 72).",
+    }
+    runner = FakeRunner(parse_response=nested_ai_out)
+    app = create_health_app(make_settings(tmp_path), runner=runner)
+    client = TestClient(app)
+    _login(client)
+
+    # Pure BP + pulse takes deterministic fast-path and keeps client local timestamp
+    r_bp = client.post(
+        "/api/omni-log",
+        data={
+            "text": "bp 130/79 and pulse 72",
+            "local_date": "2026-12-24",
+            "occurred_at": "2026-12-24T07:46",
+        },
+    )
+    assert r_bp.status_code == 200, r_bp.text
+    b_bp = r_bp.json()
+    assert b_bp["used_ai"] is False
+    assert len(b_bp["created"]["vitals"]) == 1
+    v0 = b_bp["created"]["vitals"][0]
+    assert v0["vital_type"] == "bp"
+    assert v0["systolic"] == 130
+    assert v0["diastolic"] == 79
+    assert v0["pulse"] == 72
+    assert v0["recorded_at"] == "2026-12-24T07:46"
+
+    # Compound text goes to AI; nested metrics & heart_rate alias still save intact
+    r_mix = client.post(
+        "/api/omni-log",
+        data={
+            "text": "coffee, bp 130/79 and pulse 72",
+            "local_date": "2026-12-24",
+            "occurred_at": "2026-12-24T08:10",
+        },
+    )
+    assert r_mix.status_code == 200, r_mix.text
+    b_mix = r_mix.json()
+    assert b_mix["used_ai"] is True
+    assert len(b_mix["created"]["vitals"]) == 1
+    v1 = b_mix["created"]["vitals"][0]
+    assert (v1["systolic"], v1["diastolic"], v1["pulse"]) == (130, 79, 72)
+
+    # Direct POST /api/vitals rejects incomplete BP readings
+    r_bad = client.post("/api/vitals", json={"vital_type": "bp"})
+    assert r_bad.status_code == 400
+
+    # Dashboard & Doctor Summary work cleanly even if legacy DB rows have null/partial BP values
+    uid = app.state.db.upsert_user(email="admin@example.com", name="admin", picture="", role="admin")["id"]
+    app.state.db.create_vital(
+        uid,
+        {"vital_type": "bp", "local_date": "2026-12-24", "recorded_at": "2026-12-24T07:46", "systolic": None, "diastolic": None},
+    )
+    app.state.db.create_vital(
+        uid,
+        {"vital_type": "bp", "local_date": "2026-12-24", "recorded_at": "2026-12-24T07:47", "systolic": 135, "diastolic": None},
+    )
+    dash = client.get("/api/dashboard?days=30").json()
+    assert dash["kpis"]["bp_sys_7d"] == 130
+    assert dash["kpis"]["bp_dia_7d"] == 79
+    doc = client.get("/api/doctor-summary?days=90").json()
+    assert doc["blood_pressure"]["overall"]["count"] == 2
+    assert "130.0/79.0 mmHg" in doc["markdown"]
+    assert "None/" not in doc["markdown"]
+    assert "/None" not in doc["markdown"]
+    assert "null" not in doc["markdown"].lower()
+
+    # Frontend regression guard: app.js uses formatBpReading/formatSleepSummary (never raw null/null mmHg)
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function formatBpReading(" in app_js
+    assert "function formatSleepSummary(" in app_js
+    assert "summary.textContent = formatBpReading(v.systolic, v.diastolic, v.pulse);" in app_js
+    assert "summary.textContent = formatSleepSummary(v);" in app_js
+    assert "${v.systolic}/${v.diastolic} mmHg" not in app_js
+
 
 
 

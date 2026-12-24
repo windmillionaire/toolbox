@@ -685,13 +685,15 @@ def find_urgent_bp_alert(vitals: list[dict[str, Any]], *, days: int = 7, today: 
         sys_v = v.get("systolic")
         dia_v = v.get("diastolic")
         if (sys_v is not None and sys_v >= 180) or (dia_v is not None and dia_v >= 120):
+            sys_disp = sys_v if sys_v is not None else "—"
+            dia_disp = dia_v if dia_v is not None else "—"
             return {
                 "date": v["local_date"],
                 "recorded_at": v.get("recorded_at", ""),
                 "systolic": sys_v,
                 "diastolic": dia_v,
                 "message": (
-                    f"Urgent BP reading logged ({sys_v}/{dia_v} mmHg on {v['local_date']}). "
+                    f"Urgent BP reading logged ({sys_disp}/{dia_disp} mmHg on {v['local_date']}). "
                     "Readings ≥180/120 mmHg warrant prompt medical evaluation — recheck after 5 minutes of rest "
                     "and contact a clinician urgently (or seek emergency care if experiencing chest pain, "
                     "shortness of breath, vision changes, or neurological symptoms)."
@@ -881,7 +883,10 @@ def build_doctor_summary(
 
     bp_rows = [
         v for v in vitals
-        if v.get("vital_type") == "bp" and start_s <= str(v.get("local_date") or "") <= end_s and v.get("systolic")
+        if v.get("vital_type") == "bp"
+        and start_s <= str(v.get("local_date") or "") <= end_s
+        and v.get("systolic") is not None
+        and v.get("diastolic") is not None
     ]
     bp_am = [v for v in bp_rows if v.get("time_of_day") == "am" or _hour_of(str(v.get("recorded_at") or "")) < 12]
     bp_pm = [v for v in bp_rows if v not in bp_am]

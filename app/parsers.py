@@ -28,10 +28,26 @@ _RANGE_GT_RE = re.compile(r"^[>≥]\s*=?\s*([+-]?\d+(?:\.\d+)?)")
 
 # Fast local regexes for zero-latency structured capture
 _BP_RE = re.compile(
-    r"(?i)\b(?:bp|blood\s*pressure)?\s*(\d{2,3})\s*/\s*(\d{2,3})(?:\s*(?:mmhg|pulse|hr|bpm)?\s*(?:[:=]\s*)?(\d{2,3}))?\b"
+    r"(?i)\b(?:(?:bp|blood\s*pressure)\s*(?:[:=]|is|was)?\s*)?"
+    r"(\d{2,3})\s*/\s*(\d{2,3})"
+    r"(?:\s*mm\s*hg)?"
+    r"(?:"
+    r"(?:\s*(?:,|;|/|with|\band\b)\s*|\s+)"
+    r"(?:(?:pulse|heart\s*rate|hr)\s*(?:[:=]|is|was)?\s*|p\s*[:=]\s*)"
+    r"(\d{2,3})(?:\s*bpm)?"
+    r"|"
+    r"(?:\s*(?:,|;|/|with|\band\b)\s*|\s+)(\d{2,3})\s*bpm"
+    r")?\b"
 )
-_WEIGHT_LB_RE = re.compile(r"(?i)\b(\d{2,3}(?:\.\d{1,2})?)\s*(?:lbs?|pounds?)\b")
-_WEIGHT_KG_RE = re.compile(r"(?i)\b(\d{2,3}(?:\.\d{1,2})?)\s*(?:kg|kilograms?)\b")
+_PULSE_STANDALONE_RE = re.compile(
+    r"(?i)\b(?:(?:pulse|heart\s*rate|hr)\s*(?:[:=]|is|was)?\s*|p\s*[:=]\s*)(\d{2,3})(?:\s*bpm)?\b"
+)
+_WEIGHT_LB_RE = re.compile(
+    r"(?i)\b(?:(?:weight|weighed|wt)\s*(?:[:=]|is|was)?\s*)?(\d{2,3}(?:\.\d{1,2})?)\s*(?:lbs?|pounds?)\b"
+)
+_WEIGHT_KG_RE = re.compile(
+    r"(?i)\b(?:(?:weight|weighed|wt)\s*(?:[:=]|is|was)?\s*)?(\d{2,3}(?:\.\d{1,2})?)\s*(?:kg|kilograms?)\b"
+)
 _SLEEP_RE = re.compile(r"(?i)\bslept\s+(\d(?:\.\d{1,2})?)\s*(?:h|hrs?|hours?)\b")
 _WALK_HALF_RE = re.compile(r"(?i)\bhalf\s*(?:an?\s*)?hour\s+(walk|run|jog|bike|ride|swim|hike|workout)\b")
 _ACTIVITY_MIN_RE = re.compile(
@@ -130,6 +146,35 @@ def extract_pdf_text(data: bytes, max_chars: int = 24000) -> str:
     return scrub_lab_text("\n\n".join(parts)[:max_chars])
 
 
+def _extract_bp_matches(text: str) -> list[tuple[int, int, int | None, list[tuple[int, int]]]]:
+    """Extract plausible (systolic, diastolic, pulse, consumed_spans) tuples from freeform text."""
+    results: list[tuple[int, int, int | None, list[tuple[int, int]]]] = []
+    used_spans: list[tuple[int, int]] = []
+    for m in _BP_RE.finditer(text or ""):
+        sys_v = int(m.group(1))
+        dia_v = int(m.group(2))
+        if 70 <= sys_v <= 260 and 40 <= dia_v <= 160 and sys_v > dia_v:
+            raw_pulse = m.group(3) or m.group(4)
+            pulse_v = int(raw_pulse) if raw_pulse and 35 <= int(raw_pulse) <= 220 else None
+            spans = [m.span()]
+            used_spans.append(m.span())
+            results.append((sys_v, dia_v, pulse_v, spans))
+
+    # If a single BP reading lacked inline pulse, attach a standalone "pulse 72" / "hr 72" token
+    if len(results) == 1 and results[0][2] is None:
+        bp_start, bp_end = used_spans[0]
+        for pm in _PULSE_STANDALONE_RE.finditer(text or ""):
+            ps, pe = pm.span()
+            if pe <= bp_start or ps >= bp_end:
+                pv = int(pm.group(1))
+                if 35 <= pv <= 220:
+                    sys_v, dia_v, _, spans = results[0]
+                    spans.append((ps, pe))
+                    results[0] = (sys_v, dia_v, pv, spans)
+                    break
+    return results
+
+
 def parse_quick_local(
     raw_text: str, *, tz_name: str = "America/Chicago", ref_dt: datetime | None = None
 ) -> dict[str, Any]:
@@ -148,24 +193,20 @@ def parse_quick_local(
     consumed_spans: list[tuple[int, int]] = []
 
     # 1. Blood pressure (guard plausible physiological ranges: 70-260 / 40-160)
-    for m in _BP_RE.finditer(text):
-        sys_v = int(m.group(1))
-        dia_v = int(m.group(2))
-        if 70 <= sys_v <= 260 and 40 <= dia_v <= 160 and sys_v > dia_v:
-            pulse_v = int(m.group(3)) if m.group(3) and 35 <= int(m.group(3)) <= 220 else None
-            vitals.append(
-                {
-                    "vital_type": "bp",
-                    "local_date": local_date,
-                    "recorded_at": occurred_at,
-                    "time_of_day": tod,
-                    "systolic": sys_v,
-                    "diastolic": dia_v,
-                    "pulse": pulse_v,
-                    "source": "manual",
-                }
-            )
-            consumed_spans.append(m.span())
+    for sys_v, dia_v, pulse_v, spans in _extract_bp_matches(text):
+        vitals.append(
+            {
+                "vital_type": "bp",
+                "local_date": local_date,
+                "recorded_at": occurred_at,
+                "time_of_day": tod,
+                "systolic": sys_v,
+                "diastolic": dia_v,
+                "pulse": pulse_v,
+                "source": "manual",
+            }
+        )
+        consumed_spans.extend(spans)
 
     # 2. Weight
     for m in _WEIGHT_LB_RE.finditer(text):
@@ -219,6 +260,8 @@ def parse_quick_local(
         for i in range(start, end):
             leftover_chars[i] = " "
     leftover = re.sub(r"[\s,;]+", " ", "".join(leftover_chars)).strip()
+    if vitals and leftover and not re.sub(r"(?i)(?:[\s,;.&+\-/]+|\band\b|\bwith\b)+", "", leftover):
+        leftover = ""
 
     # Check if leftover has freeform items needing AI (meals, mixed notes, etc.)
     needs_ai = bool(leftover and len(leftover) >= 2)
@@ -549,6 +592,213 @@ def _sanitize_lab_item(item: dict[str, Any], *, default_date: str) -> dict[str, 
     }
 
 
+def _parse_vital_float(raw: Any) -> float | None:
+    """Parse a float from numeric values or unit-suffixed strings like '130 mmHg' / '72 bpm'."""
+    strict = _parse_float_loose(raw)
+    if strict is not None:
+        return strict
+    if raw is None or isinstance(raw, bool):
+        return None
+    s = str(raw).strip()
+    if not s or "/" in s:
+        return None
+    m = _LEADING_NUM_RE.match(s)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _sanitize_vital_item(
+    item: dict[str, Any],
+    *,
+    default_date: str,
+    default_occurred_at: str,
+    default_source: str,
+    raw_input: str = "",
+) -> dict[str, Any] | None:
+    """Normalize flat/nested/aliased AI vital dicts and reject empty/all-null vitals."""
+    raw_vtype = str(_first_present(item, "vital_type", "type") or "").strip().lower()
+    vtype_aliases = {
+        "bp": "bp",
+        "blood_pressure": "bp",
+        "blood pressure": "bp",
+        "bloodpressure": "bp",
+        "weight": "weight",
+        "body_weight": "weight",
+        "bodyweight": "weight",
+        "sleep": "sleep",
+        "checkin": "checkin",
+        "check_in": "checkin",
+        "check-in": "checkin",
+        "check in": "checkin",
+        "daily_checkin": "checkin",
+    }
+    vtype = vtype_aliases.get(raw_vtype, "")
+    if not vtype:
+        return None
+
+    # Support LLMs that nest numeric fields inside "metrics" / "values" / "data"
+    merged: dict[str, Any] = {}
+    for sub_key in ("data", "values", "metrics"):
+        sub = item.get(sub_key)
+        if isinstance(sub, dict):
+            merged.update(sub)
+    merged.update(item)
+
+    ld = _normalize_iso_date(_first_present(merged, "local_date", "date"), default_date)
+    rec_raw = str(_first_present(merged, "recorded_at", "occurred_at", "timestamp") or default_occurred_at).strip()
+    if len(rec_raw) == 5 and ":" in rec_raw:
+        rec = f"{ld}T{rec_raw}"
+    elif len(rec_raw) == 10 and re.match(r"^\d{4}-\d{2}-\d{2}$", rec_raw):
+        fallback_t = default_occurred_at[11:16] if len(default_occurred_at) >= 16 else "08:00"
+        rec = f"{rec_raw}T{fallback_t}"
+    else:
+        rec = rec_raw or default_occurred_at
+
+    rec_hour = rec[11:13] if len(rec) >= 13 and "T" in rec else "08"
+    raw_tod = str(_first_present(merged, "time_of_day", "period") or "").strip().lower()
+    if raw_tod in {"am", "morning"}:
+        tod = "am"
+    elif raw_tod in {"pm", "afternoon", "evening", "night"}:
+        tod = "pm"
+    else:
+        tod = "am" if rec_hour < "12" else "pm"
+
+    def _f_any(*keys: str) -> float | None:
+        for k in keys:
+            v = _parse_vital_float(merged.get(k))
+            if v is not None:
+                return round(v, 2)
+        return None
+
+    def _i_any(*keys: str) -> int | None:
+        for k in keys:
+            v = _parse_vital_float(merged.get(k))
+            if v is not None:
+                return int(round(v))
+        return None
+
+    weight_lb = _f_any("weight_lb", "weight_lbs", "lbs", "pounds")
+    weight_kg = _f_any("weight_kg", "kg", "kilograms")
+    if weight_lb is None and weight_kg is None and merged.get("weight") not in (None, ""):
+        raw_w = merged.get("weight")
+        w_val = _parse_vital_float(raw_w)
+        if w_val is not None:
+            unit_hint = f"{merged.get('unit', '')} {merged.get('units', '')} {raw_w}".lower()
+            if "kg" in unit_hint or "kilogram" in unit_hint:
+                weight_kg = w_val
+            else:
+                weight_lb = round(w_val, 1)
+    if weight_lb is None and weight_kg is not None:
+        weight_lb = round(weight_kg * 2.20462, 1)
+    body_fat_pct = _f_any("body_fat_pct", "body_fat", "bf_pct", "body_fat_percent")
+
+    systolic = _i_any("systolic", "bp_systolic", "bp_sys", "sys", "systolic_bp", "systolic_mmhg")
+    diastolic = _i_any("diastolic", "bp_diastolic", "bp_dia", "dia", "diastolic_bp", "diastolic_mmhg")
+    pulse = _i_any("pulse", "heart_rate", "hr", "bpm", "pulse_bpm", "heart_rate_bpm", "pulse_rate")
+
+    if vtype == "bp":
+        if systolic is None or diastolic is None or pulse is None:
+            for str_key in ("bp", "blood_pressure", "reading", "value", "value_text", "title", "notes"):
+                sval = merged.get(str_key)
+                if isinstance(sval, str) and sval.strip():
+                    bp_hits = _extract_bp_matches(sval)
+                    if bp_hits:
+                        s_hit, d_hit, p_hit, _ = bp_hits[0]
+                        if systolic is None:
+                            systolic = s_hit
+                        if diastolic is None:
+                            diastolic = d_hit
+                        if pulse is None and p_hit is not None:
+                            pulse = p_hit
+                        break
+        if (systolic is None or diastolic is None or pulse is None) and raw_input:
+            raw_hits = _extract_bp_matches(raw_input)
+            if len(raw_hits) == 1:
+                s_hit, d_hit, p_hit, _ = raw_hits[0]
+                if systolic is None:
+                    systolic = s_hit
+                if diastolic is None:
+                    diastolic = d_hit
+                if pulse is None and p_hit is not None:
+                    pulse = p_hit
+        if pulse is not None and not (25 <= pulse <= 240):
+            pulse = None
+        if systolic is None or diastolic is None or not (40 <= systolic <= 300 and 20 <= diastolic <= 200 and systolic > diastolic):
+            return None
+
+    sleep_hours = _f_any("sleep_hours", "hours", "duration_hours", "duration_hrs", "total_sleep_hours")
+    if sleep_hours is None:
+        sleep_mins = _f_any("sleep_minutes", "duration_min", "total_sleep_minutes")
+        if sleep_mins is not None and sleep_mins > 0:
+            sleep_hours = round(sleep_mins / 60.0, 2)
+    sleep_quality = _i_any("sleep_quality", "quality", "quality_1_5")
+    bedtime = str(_first_present(merged, "bedtime", "bed_time") or "")[:10]
+    wake_time = str(_first_present(merged, "wake_time", "waketime") or "")[:10]
+    awakenings = _i_any("awakenings", "wakeups", "wake_ups")
+    hrv_ms = _f_any("hrv_ms", "hrv")
+    resting_hr = _i_any("resting_hr", "rhr", "resting_heart_rate")
+
+    energy = _i_any("energy", "energy_1_5")
+    mood = _i_any("mood", "mood_1_5")
+    stress = _i_any("stress", "stress_1_5")
+
+    if vtype == "weight":
+        if weight_lb is None and raw_input:
+            m_lb = _WEIGHT_LB_RE.search(raw_input)
+            m_kg = _WEIGHT_KG_RE.search(raw_input)
+            if m_lb:
+                w = float(m_lb.group(1))
+                if 50 <= w <= 600:
+                    weight_lb = round(w, 1)
+            elif m_kg:
+                kg = float(m_kg.group(1))
+                if 25 <= kg <= 300:
+                    weight_lb = round(kg * 2.20462, 1)
+        if weight_lb is None and body_fat_pct is None:
+            return None
+    elif vtype == "sleep":
+        if sleep_hours is None and raw_input:
+            m_sl = _SLEEP_RE.search(raw_input)
+            if m_sl:
+                hrs = float(m_sl.group(1))
+                if 0.5 <= hrs <= 18.0:
+                    sleep_hours = round(hrs, 2)
+        if all(x is None for x in (sleep_hours, sleep_quality, awakenings, hrv_ms, resting_hr)) and not bedtime and not wake_time:
+            return None
+    elif vtype == "checkin":
+        if all(x is None for x in (energy, mood, stress)):
+            return None
+
+    return {
+        "vital_type": vtype,
+        "local_date": ld,
+        "recorded_at": rec,
+        "time_of_day": tod,
+        "weight_lb": weight_lb,
+        "body_fat_pct": body_fat_pct,
+        "systolic": systolic,
+        "diastolic": diastolic,
+        "pulse": pulse,
+        "sleep_hours": sleep_hours,
+        "sleep_quality": sleep_quality,
+        "bedtime": bedtime,
+        "wake_time": wake_time,
+        "awakenings": awakenings,
+        "hrv_ms": hrv_ms,
+        "resting_hr": resting_hr,
+        "energy": energy,
+        "mood": mood,
+        "stress": stress,
+        "source": default_source,
+        "needs_review": bool(merged.get("needs_review")),
+        "notes": str(merged.get("notes") or "")[:500],
+    }
+
+
 def sanitize_parsed_payload(
     parsed: dict[str, Any],
     *,
@@ -559,7 +809,6 @@ def sanitize_parsed_payload(
 ) -> dict[str, Any]:
     """Validate & normalize AI-extracted entries, vitals, med_events, and labs."""
     valid_entry_types = {"meal", "activity", "caffeine", "alcohol", "symptom", "note"}
-    valid_vital_types = {"weight", "bp", "sleep", "checkin"}
 
     clean_entries: list[dict[str, Any]] = []
     for item in parsed.get("entries") or []:
@@ -625,64 +874,15 @@ def sanitize_parsed_payload(
     for item in parsed.get("vitals") or []:
         if not isinstance(item, dict):
             continue
-        vtype = str(item.get("vital_type") or "").strip().lower()
-        if vtype not in valid_vital_types:
-            continue
-        ld = str(item.get("local_date") or default_date)[:10]
-        rec = str(item.get("recorded_at") or default_occurred_at)
-        if len(rec) == 5 and ":" in rec:
-            rec = f"{ld}T{rec}"
-
-        def _f(key: str, _item: dict[str, Any] = item) -> float | None:
-            v = _item.get(key)
-            if v is None or v == "":
-                return None
-            try:
-                return round(float(v), 2)
-            except (ValueError, TypeError):
-                return None
-
-        def _i(key: str, _item: dict[str, Any] = item) -> int | None:
-            v = _item.get(key)
-            if v is None or v == "":
-                return None
-            try:
-                return int(round(float(v)))
-            except (ValueError, TypeError):
-                return None
-
-        weight_lb = _f("weight_lb")
-        if weight_lb is None and item.get("weight_kg") not in (None, ""):
-            kg = _f("weight_kg")
-            if kg is not None:
-                weight_lb = round(kg * 2.20462, 1)
-
-        clean_vitals.append(
-            {
-                "vital_type": vtype,
-                "local_date": ld,
-                "recorded_at": rec,
-                "time_of_day": str(item.get("time_of_day") or ("am" if rec[11:13] < "12" else "pm"))[:4],
-                "weight_lb": weight_lb,
-                "body_fat_pct": _f("body_fat_pct"),
-                "systolic": _i("systolic"),
-                "diastolic": _i("diastolic"),
-                "pulse": _i("pulse"),
-                "sleep_hours": _f("sleep_hours"),
-                "sleep_quality": _i("sleep_quality"),
-                "bedtime": str(item.get("bedtime") or "")[:10],
-                "wake_time": str(item.get("wake_time") or "")[:10],
-                "awakenings": _i("awakenings"),
-                "hrv_ms": _f("hrv_ms"),
-                "resting_hr": _i("resting_hr"),
-                "energy": _i("energy"),
-                "mood": _i("mood"),
-                "stress": _i("stress"),
-                "source": default_source,
-                "needs_review": bool(item.get("needs_review")),
-                "notes": str(item.get("notes") or "")[:500],
-            }
+        cleaned_v = _sanitize_vital_item(
+            item,
+            default_date=default_date,
+            default_occurred_at=default_occurred_at,
+            default_source=default_source,
+            raw_input=raw_input,
         )
+        if cleaned_v is not None:
+            clean_vitals.append(cleaned_v)
 
     clean_meds: list[dict[str, Any]] = []
     for item in parsed.get("med_events") or []:

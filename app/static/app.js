@@ -140,6 +140,34 @@ function formatDistance(mi, prof = currentProfile()) {
   return isMetric(prof) ? `${(Number(mi) * KM_PER_MI).toFixed(1)} km` : `${mi} mi`;
 }
 
+function formatBpReading(systolic, diastolic, pulse = null) {
+  const hasSys = systolic !== null && systolic !== undefined && systolic !== "";
+  const hasDia = diastolic !== null && diastolic !== undefined && diastolic !== "";
+  const hasPulse = pulse !== null && pulse !== undefined && pulse !== "";
+  const bpPart =
+    hasSys && hasDia
+      ? `${systolic}/${diastolic} mmHg`
+      : hasSys || hasDia
+        ? `${hasSys ? systolic : "—"}/${hasDia ? diastolic : "—"} mmHg`
+        : "";
+  if (bpPart && hasPulse) return `${bpPart} · pulse ${pulse} bpm`;
+  if (bpPart) return bpPart;
+  if (hasPulse) return `Pulse ${pulse} bpm`;
+  return "Incomplete reading — click Edit";
+}
+
+function formatSleepSummary(v) {
+  const bits = [];
+  if (v.sleep_hours !== null && v.sleep_hours !== undefined && v.sleep_hours !== "") {
+    bits.push(`${v.sleep_hours} hrs`);
+  }
+  if (v.sleep_quality) bits.push(`quality ${v.sleep_quality}/5`);
+  if (v.awakenings) bits.push(`${v.awakenings} wakeups`);
+  if (v.hrv_ms !== null && v.hrv_ms !== undefined && v.hrv_ms !== "") bits.push(`HRV ${v.hrv_ms} ms`);
+  if (v.resting_hr !== null && v.resting_hr !== undefined && v.resting_hr !== "") bits.push(`RHR ${v.resting_hr}`);
+  return bits.length ? bits.join(" · ") : "Incomplete sleep log — click Edit";
+}
+
 async function copyTextSafe(text) {
   if (navigator.clipboard?.writeText) {
     try {
@@ -1361,12 +1389,12 @@ function renderKpis(kpis, prof) {
     },
     {
       label: "7d Avg BP",
-      val: kpis.bp_sys_7d ? `${kpis.bp_sys_7d}/${kpis.bp_dia_7d}` : "—",
+      val: kpis.bp_sys_7d != null && kpis.bp_dia_7d != null ? `${kpis.bp_sys_7d}/${kpis.bp_dia_7d}` : "—",
       sub: `Target < ${prof.target_bp_sys || 120}/${prof.target_bp_dia || 80} mmHg`,
     },
     {
       label: "7d Avg Sleep",
-      val: kpis.sleep_7d_hrs ? `${kpis.sleep_7d_hrs} hrs` : "—",
+      val: kpis.sleep_7d_hrs != null ? `${kpis.sleep_7d_hrs} hrs` : "—",
       sub:
         kpis.sleep_delta_7d_hrs !== null && kpis.sleep_delta_7d_hrs !== undefined
           ? `${kpis.sleep_delta_7d_hrs > 0 ? "+" : ""}${kpis.sleep_delta_7d_hrs}h vs prior wk`
@@ -1619,7 +1647,7 @@ function renderTimeline() {
     if (v.vital_type === "checkin" || pendingDeletes.has(`vital:${v.id}`)) continue;
     if (searchQ) {
       const weightText = v.weight_lb != null ? formatWeight(v.weight_lb, prof) : "";
-      const hay = `${v.vital_type} ${v.weight_lb ?? ""} ${weightText} ${v.systolic ?? ""}/${v.diastolic ?? ""} ${v.sleep_hours ?? ""} ${v.notes || ""} ${v.local_date || ""}`.toLowerCase();
+      const hay = `${v.vital_type} ${v.weight_lb ?? ""} ${weightText} ${v.systolic ?? ""}/${v.diastolic ?? ""} ${v.pulse ?? ""} ${v.sleep_hours ?? ""} ${v.notes || ""} ${v.local_date || ""}`.toLowerCase();
       if (!hay.includes(searchQ)) continue;
     }
     combined.push({ kind: "vital", sortKey: v.recorded_at || v.local_date, data: v });
@@ -1781,15 +1809,21 @@ function renderTimeline() {
       if (v.vital_type === "weight") {
         summary.textContent = `${formatWeight(v.weight_lb, prof)}${v.body_fat_pct ? ` (${v.body_fat_pct}% BF)` : ""}`;
       } else if (v.vital_type === "bp") {
-        summary.textContent = `${v.systolic}/${v.diastolic} mmHg${v.pulse ? ` · pulse ${v.pulse}` : ""}`;
+        summary.textContent = formatBpReading(v.systolic, v.diastolic, v.pulse);
       } else if (v.vital_type === "sleep") {
-        summary.textContent = `${v.sleep_hours} hrs${v.sleep_quality ? ` · quality ${v.sleep_quality}/5` : ""}${v.awakenings ? ` · ${v.awakenings} wakeups` : ""}`;
+        summary.textContent = formatSleepSummary(v);
       }
       const when = document.createElement("span");
       when.className = "muted num";
       when.style.fontSize = "0.8rem";
       when.textContent = (v.recorded_at || v.local_date).replace("T", " ");
       left.append(pill, summary, when);
+      if (v.needs_review) {
+        const nr = document.createElement("span");
+        nr.className = "pill pill-warn";
+        nr.textContent = "Needs review";
+        left.append(nr);
+      }
 
       const actions = document.createElement("div");
       actions.className = "row-inline";
@@ -4449,8 +4483,12 @@ function wireEvents() {
       const sys = numOrNull("vf-sys");
       const dia = numOrNull("vf-dia");
       const pulse = numOrNull("vf-pulse");
-      if (sys !== null) body.systolic = sys;
-      if (dia !== null) body.diastolic = dia;
+      if (sys === null || dia === null) {
+        showToast("Enter both systolic and diastolic values.", { tone: "warm" });
+        return;
+      }
+      body.systolic = sys;
+      body.diastolic = dia;
       if (pulse !== null) body.pulse = pulse;
       body.time_of_day = $("vf-tod").value;
     } else if (vt === "sleep") {

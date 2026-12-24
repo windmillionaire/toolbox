@@ -25,6 +25,7 @@ from app.extractor import EXT_TO_MIME, GeminiMedExtractor, MedExtractionError
 from app.parsers import (
     extract_pdf_text,
     infer_local_datetime,
+    now_in_tz,
     parse_quick_local,
     sanitize_parsed_payload,
 )
@@ -848,9 +849,23 @@ def create_health_app(
         uid = user["id"]
         profile = db.get_profile(uid)
         tz = profile.get("timezone") or "America/Chicago"
-        inf_date, inf_occ, _ = infer_local_datetime(text, tz_name=tz)
-        eff_date = (local_date or inf_date)[:10]
-        eff_occ = occurred_at or inf_occ
+        client_ref_dt: datetime | None = None
+        if occurred_at:
+            try:
+                client_ref_dt = datetime.fromisoformat(occurred_at.strip()[:16])
+            except ValueError:
+                client_ref_dt = None
+        elif local_date:
+            try:
+                d_parsed = date.fromisoformat(local_date.strip()[:10])
+                now_tz = now_in_tz(tz)
+                client_ref_dt = datetime(d_parsed.year, d_parsed.month, d_parsed.day, now_tz.hour, now_tz.minute)
+            except ValueError:
+                client_ref_dt = None
+
+        inf_date, inf_occ, _ = infer_local_datetime(text, tz_name=tz, ref_dt=client_ref_dt)
+        eff_date = inf_date[:10] if client_ref_dt is not None else (local_date or inf_date)[:10]
+        eff_occ = inf_occ if client_ref_dt is not None else (occurred_at or inf_occ)
 
         has_file = bool(file_bytes)
         ext = Path(file_name or "").suffix.lower()
@@ -869,7 +884,7 @@ def create_health_app(
                 raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
 
         # Fast-path deterministic parse if text-only & pure vitals (e.g. "BP 126/80, 183.4 lbs")
-        local_parsed = parse_quick_local(text, tz_name=tz) if text.strip() else {
+        local_parsed = parse_quick_local(text, tz_name=tz, ref_dt=client_ref_dt) if text.strip() else {
             "entries": [],
             "vitals": [],
             "med_events": [],
@@ -931,6 +946,11 @@ def create_health_app(
                     default_source=default_src,
                     raw_input=text or (f"Screenshot: {file_name}" if file_name else "Screenshot"),
                 )
+                # Preserve explicit BP vitals parsed locally if AI omitted them or produced empty BP
+                local_bp = [v for v in (local_parsed.get("vitals") or []) if v.get("vital_type") == "bp"]
+                has_ai_bp = any(v.get("vital_type") == "bp" for v in (final_parsed.get("vitals") or []))
+                if local_bp and not has_ai_bp and re.search(r"(?i)\b(?:bp|blood\s*pressure)\b", text or ""):
+                    final_parsed["vitals"].extend(local_bp)
             else:
                 ai_error = str(res.get("error") or "AI parser unavailable")
 
@@ -1099,6 +1119,11 @@ def create_health_app(
 
     @app.post("/api/vitals")
     def create_vital(req: VitalCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        if req.vital_type == "bp" and (req.systolic is None or req.diastolic is None):
+            raise HTTPException(
+                status_code=400,
+                detail="Blood pressure readings require both systolic and diastolic values.",
+            )
         if req.vital_type == "checkin":
             ld = (req.local_date or date.today().isoformat())[:10]
             rec = req.recorded_at or f"{ld}T12:00"

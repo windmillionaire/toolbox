@@ -226,7 +226,18 @@ def build_omni_parse_prompt(
       "notes": ""
     }}
   ],
-  "vitals": [],
+  "vitals": [
+    {{
+      "vital_type": "bp",
+      "local_date": "{default_date}",
+      "recorded_at": "{default_occurred_at}",
+      "time_of_day": "am",
+      "systolic": 128,
+      "diastolic": 82,
+      "pulse": 68,
+      "notes": ""
+    }}
+  ],
   "med_events": [],
   "labs": [],
   "summary": "Short 1-line summary of what was extracted"
@@ -250,7 +261,11 @@ def build_omni_parse_prompt(
 4. For **alcohol** (`entry_type: "alcohol"`): estimate `std_drinks` (e.g., 1 regular beer/wine = 1.0, 1 craft IPA = 1.2) and `kcal`.
 5. For **activities** (`entry_type: "activity"`): extract `duration_min`, `intensity` (`light` | `moderate` | `vigorous`), and optional `distance_mi`, `active_kcal`, `avg_hr`.
 6. For **symptoms** (`entry_type: "symptom"`): extract `severity_1_5` (1-5) and concise tags (e.g. `headache`, `reflux`, `woke_at_3am`, `soreness`).
-7. For **vitals**: `vital_type` must be one of `weight`, `bp`, `sleep`, `checkin`. Always convert kg to `weight_lb` (`kg * 2.20462`).
+7. For **vitals** (`vitals` array): `vital_type` must be one of `weight`, `bp`, `sleep`, `checkin`. Put all numeric fields directly as top-level keys on each vital object (NEVER nested inside `metrics`), along with `local_date` (`YYYY-MM-DD`), `recorded_at` (`YYYY-MM-DDTHH:MM`), `time_of_day` (`am` | `pm`), and optional `notes`:
+   - `weight`: `weight_lb` (always convert kg to lb via `kg * 2.20462`), optional `body_fat_pct`
+   - `bp`: `systolic` (integer mmHg), `diastolic` (integer mmHg), optional `pulse` (integer bpm)
+   - `sleep`: `sleep_hours` (float), optional `sleep_quality` (1-5), `bedtime` (`HH:MM`), `wake_time` (`HH:MM`), `awakenings` (int), `hrv_ms` (float), `resting_hr` (int)
+   - `checkin`: optional `energy` (1-5), `mood` (1-5), `stress` (1-5)
 8. For **medications** mentioned as taken/skipped (e.g. `"took 400mg ibuprofen"` or `"took morning meds"`), output in `med_events`.
 9. For **bloodwork / lab reports** (`labs` array) — **Lab Report Extraction Rules**:
    - Extract EVERY reported test or biomarker into `labs` (including single-test reports like TSH and qualitative/non-blood lab tests like Rapid Antigen Test). Do NOT put lab results into `entries` or `vitals`.
@@ -349,8 +364,13 @@ Allowed `action` values and payload keys:
 
 """
 
+    bp_7d_str = (
+        f"{kpis.get('bp_sys_7d')}/{kpis.get('bp_dia_7d')}"
+        if (kpis.get("bp_sys_7d") is not None and kpis.get("bp_dia_7d") is not None)
+        else "N/A"
+    )
     snapshot = f"""## Live Health Snapshot ({dashboard.get('today')})
-- **7d KPIs:** Weight={kpis.get('latest_weight_lb')} lb (7d MA {kpis.get('weight_ma7_lb')}, Δ {kpis.get('weight_delta_7d_lb')}), 7d Avg BP={kpis.get('bp_sys_7d')}/{kpis.get('bp_dia_7d')}, 7d Avg Sleep={kpis.get('sleep_7d_hrs')}h, 7d Active={kpis.get('active_7d_min')} min, 7d Energy={kpis.get('energy_7d')}/5
+- **7d KPIs:** Weight={kpis.get('latest_weight_lb')} lb (7d MA {kpis.get('weight_ma7_lb')}, Δ {kpis.get('weight_delta_7d_lb')}), 7d Avg BP={bp_7d_str}, 7d Avg Sleep={kpis.get('sleep_7d_hrs')}h, 7d Active={kpis.get('active_7d_min')} min, 7d Energy={kpis.get('energy_7d')}/5
 - **Goals:** {profile.get('goals_text') or 'Not set'}
 - **Health Notes:** {profile.get('health_notes') or 'None'}
 
