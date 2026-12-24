@@ -1,0 +1,19 @@
+# Copy to /etc/systemd/system/health-tracker.service and replace YOUR_USER / /path/to/health-tracker
+[Unit]
+Description=Health Tracker Personal Health & Intervention Playbook Web App
+After=network-online.target docker.service study-sandbox-firewall.service
+Requires=docker.service study-sandbox-firewall.service
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_GROUP
+WorkingDirectory=/path/to/health-tracker
+RuntimeDirectory=health-tracker
+Environment=HEALTH_ACTIVITY_FILE=/run/health-tracker/last-active
+ExecStart=/path/to/health-tracker/.venv/bin/python -m app.run_server
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

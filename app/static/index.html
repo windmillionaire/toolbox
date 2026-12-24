@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Health">
+  <title>Health Tracker</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">H</span>
+        <span>Health Tracker</span>
+      </div>
+      <p class="muted">
+        Fast personal health quick-tracker with screenshot extraction, lag-aware correlations,
+        proven daily habits &amp; experiments, and an evidence-based AI Health Advisor.
+      </p>
+      <div id="google-signin-slot" class="auth-btn-slot"></div>
+      <div id="dev-login-wrap" hidden>
+        <button id="dev-login-btn" type="button" class="btn btn-primary" style="width:100%">
+          Sign in (Local Dev Bypass)
+        </button>
+      </div>
+      <p id="auth-error" class="text-danger" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- Main Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <div class="brand-title">
+          <span class="brand-mark">H</span>
+          <span>Health Tracker</span>
+        </div>
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
+          AI Advisor
+        </button>
+        <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
+      </div>
+
+      <div class="topbar-controls">
+        <select id="days-select" class="select-sm" aria-label="Trend timeframe">
+          <option value="14">14 Days</option>
+          <option value="30" selected>30 Days</option>
+          <option value="90">90 Days</option>
+        </select>
+        <span id="user-pill" class="pill muted"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <!-- Status Banners -->
+    <div id="urgent-bp-banner" class="alert-banner alert-danger no-print" role="alert" hidden>
+      <div id="urgent-bp-text"></div>
+    </div>
+
+    <div id="offline-queue-banner" class="alert-banner alert-warn no-print" hidden>
+      <div class="row-inline">
+        <strong id="offline-queue-title">Pending Offline Entries</strong>
+        <span id="offline-queue-detail" class="muted"></span>
+      </div>
+      <div class="row-inline">
+        <button id="sync-queue-btn" type="button" class="btn btn-primary btn-sm">Sync Now</button>
+        <a id="wake-server-link" class="btn btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Wake Server</a>
+      </div>
+    </div>
+
+    <div id="sample-banner" class="sample-banner no-print" hidden>
+      <div class="row-inline">
+        <strong>Sample Data Active</strong>
+        <span class="muted">35 days of realistic logs, correlations, labs, and a slipping-habit example are loaded.</span>
+      </div>
+      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+    </div>
+
+    <div id="workspace-layout" class="workspace-layout">
+      <!-- Collapsible & Resizable Left AI Health Advisor Sidebar -->
+      <aside id="advisor-sidebar" class="advisor-sidebar no-print" hidden aria-label="AI Health Advisor">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong style="font-size:0.95rem;">AI Health Advisor</strong>
+            <div class="muted" style="font-size:0.76rem;">Sandboxed agy · Python stats + Habits context</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New</button>
+            <button type="button" id="chat-close-btn" class="btn btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
+          </div>
+        </div>
+
+        <div class="advisor-thread-bar">
+          <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-ghost btn-sm text-danger" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div class="advisor-prompts">
+          <button type="button" class="btn btn-sm" data-quick-prompt="Analyze my sleep data and daily logs using Python. What seems to be helping or hurting my sleep most, and what 14-day intervention should I try?">Improve sleep</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Look at my weight trend, meals, protein, sodium, and activity in Python. What realistic interventions could help me lose weight faster without strict calorie counting?">Lose weight faster</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Analyze my blood pressure readings (AM vs PM) against sodium, walks, alcohol, sleep, and meds. What patterns stand out, and any questions I should bring to my doctor?">BP drivers</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Audit my active Habits, any slipping/regressing habits, and my running experiments. Should any experiment graduate into a permanent Habit or be adjusted?">Habits audit</button>
+        </div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
+          <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
+          <textarea id="advisor-input" name="message" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask how to improve sleep, lose weight, lower BP, or propose an experiment..."></textarea>
+          <div class="row-between">
+            <span id="advisor-status" class="muted" role="status" aria-live="polite" style="font-size:0.78rem;">Ready</span>
+            <div class="row-inline">
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div id="advisor-resizer" class="advisor-resizer no-print" role="separator" aria-orientation="vertical" aria-label="Resize AI Advisor panel" title="Drag to resize · Double-click to reset" hidden></div>
+
+      <main class="main-pane">
+        <nav class="tabs-bar no-print" role="tablist" aria-label="Health Tracker sections">
+          <button type="button" role="tab" id="tab-today" data-tab="today" aria-selected="true">
+            Today &amp; Log
+            <span id="badge-review" class="tab-badge" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-playbook" data-tab="playbook" aria-selected="false">
+            Habits &amp; Experiments
+            <span id="badge-regression" class="tab-badge tab-badge-warn" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-trends" data-tab="trends" aria-selected="false">
+            Trends &amp; Correlations
+          </button>
+          <button type="button" role="tab" id="tab-meds" data-tab="meds" aria-selected="false">
+            Meds, Labs &amp; Profile
+          </button>
+          <button type="button" role="tab" id="tab-doctor" data-tab="doctor" aria-selected="false">
+            Doctor Summary
+          </button>
+        </nav>
+
+        <!-- TAB 1: TODAY & LOG -->
+        <section id="panel-today" role="tabpanel" aria-labelledby="tab-today" class="panel-body">
+          <div id="empty-onboarding-card" class="card" hidden>
+            <h2>Welcome to Health Tracker</h2>
+            <p class="muted">
+              Type a meal, workout, vital, or paste a phone screenshot below — or load 35 days of sample
+              data right now to explore lag-aware correlations, habit regression alerts, and the Doctor Summary.
+            </p>
+            <div class="row-inline">
+              <button type="button" id="seed-demo-btn" class="btn btn-primary">Load 35-Day Sample Data</button>
+            </div>
+          </div>
+
+          <!-- Regression Watch Alert Strip -->
+          <div id="regression-watch-card" class="card card-warn" hidden>
+            <div class="row-between">
+              <div>
+                <strong>Habit Regression Watch</strong>
+                <p class="muted" style="font-size:0.86rem;">Proven habits that slipped recently — tap to stay on track or review in Habits.</p>
+              </div>
+              <button type="button" class="btn btn-sm" data-jump-tab="playbook">Open Habits</button>
+            </div>
+            <div id="regression-watch-list" class="stack-sm"></div>
+          </div>
+
+          <!-- Universal Omni-Log Quick Capture -->
+          <div class="card omni-card">
+            <div>
+              <h2>Quick Omni-Log</h2>
+              <p class="muted" style="font-size:0.84rem;">
+                Type anything (e.g. <em>"French dip sandwich, afternoon latte, half hour walk, 184.2 lbs, BP 128/82, slept 7.4h"</em>)
+                or <strong>paste / attach a screenshot</strong> from your workout, sleep, scale, BP, or lab app.
+              </p>
+            </div>
+
+            <form id="omni-form" class="omni-form" autocomplete="off" aria-label="Quick health Omni-Log">
+              <label for="omni-input" class="visually-hidden">Log meals, workouts, vitals, caffeine, alcohol, or symptoms</label>
+              <textarea
+                id="omni-input"
+                name="text"
+                rows="2"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+                placeholder="French dip sandwich, half hour walk, 184.2 lbs, BP 126/80... (or Ctrl/Cmd+V / paste screenshot)"
+              ></textarea>
+
+              <div id="omni-preview-wrap" class="omni-preview" hidden>
+                <img id="omni-preview-img" alt="Attached screenshot preview" hidden>
+                <div class="omni-preview-meta">
+                  <span id="omni-preview-name" class="strong"></span>
+                  <label class="checkbox-inline" for="omni-keep-lab">
+                    <input type="checkbox" id="omni-keep-lab" name="keep_lab_file">
+                    <span>Keep file if this is a lab report (otherwise auto-purged after extraction)</span>
+                  </label>
+                </div>
+                <button type="button" id="omni-clear-file-btn" class="btn btn-ghost btn-sm text-danger">Remove</button>
+              </div>
+
+              <div class="row-between omni-actions">
+                <div class="row-inline">
+                  <input type="file" id="omni-file-input" accept="image/*,.pdf" class="visually-hidden">
+                  <button type="button" id="omni-pick-file-btn" class="btn btn-sm">Attach Screenshot / Photo / Lab PDF</button>
+                  <span id="omni-status" class="muted" role="status" aria-live="polite" style="font-size:0.84rem;"></span>
+                </div>
+                <button type="submit" id="omni-submit-btn" class="btn btn-primary">Log Entry</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- KPI Strip -->
+          <div class="kpi-grid" id="today-kpis"></div>
+
+          <!-- Pinned Daily Habits + Medications & Quick Check-in -->
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="row-between">
+                <div>
+                  <h3>Daily Habits</h3>
+                  <p class="muted" style="font-size:0.82rem;">1-tap check-offs + auto-detection from your logs</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook">Manage</button>
+              </div>
+              <div id="daily-playbook-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h3>Medications &amp; Daily Check-In</h3>
+                <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="meds">Edit Meds</button>
+              </div>
+              <div id="med-stacks-list" class="stack-sm"></div>
+              <hr class="divider">
+              <div class="row-between">
+                <span class="muted" style="font-size:0.8rem;">Optional 1–5 daily check-in — tap any rating anytime (feeds sleep &amp; habit correlations)</span>
+                <span id="checkin-status" class="text-ok" role="status" aria-live="polite" style="font-size:0.8rem;"></span>
+              </div>
+              <div class="checkin-grid">
+                <div class="checkin-row">
+                  <span class="checkin-label">Energy</span>
+                  <div class="rating-pills" data-checkin-field="energy">
+                    <button type="button" data-val="1">1</button>
+                    <button type="button" data-val="2">2</button>
+                    <button type="button" data-val="3">3</button>
+                    <button type="button" data-val="4">4</button>
+                    <button type="button" data-val="5">5</button>
+                  </div>
+                </div>
+                <div class="checkin-row">
+                  <span class="checkin-label">Mood</span>
+                  <div class="rating-pills" data-checkin-field="mood">
+                    <button type="button" data-val="1">1</button>
+                    <button type="button" data-val="2">2</button>
+                    <button type="button" data-val="3">3</button>
+                    <button type="button" data-val="4">4</button>
+                    <button type="button" data-val="5">5</button>
+                  </div>
+                </div>
+                <div class="checkin-row">
+                  <span class="checkin-label">Stress</span>
+                  <div class="rating-pills" data-checkin-field="stress">
+                    <button type="button" data-val="1">1</button>
+                    <button type="button" data-val="2">2</button>
+                    <button type="button" data-val="3">3</button>
+                    <button type="button" data-val="4">4</button>
+                    <button type="button" data-val="5">5</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Unified Recent Timeline -->
+          <div class="card">
+            <div class="row-between">
+              <h3>Recent Timeline</h3>
+              <div class="filter-pills" id="timeline-filters" role="group" aria-label="Filter timeline">
+                <button type="button" data-filter="all" aria-pressed="true">All</button>
+                <button type="button" data-filter="meal" aria-pressed="false">Meals</button>
+                <button type="button" data-filter="activity" aria-pressed="false">Activity</button>
+                <button type="button" data-filter="vitals" aria-pressed="false">Vitals</button>
+                <button type="button" data-filter="caffeine_alcohol" aria-pressed="false">Caffeine &amp; Alcohol</button>
+                <button type="button" data-filter="symptom" aria-pressed="false">Symptoms</button>
+                <button type="button" data-filter="needs_review" aria-pressed="false">Needs Review</button>
+              </div>
+            </div>
+            <div id="timeline-list" class="timeline-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: HABITS & EXPERIMENTS -->
+        <section id="panel-playbook" role="tabpanel" aria-labelledby="tab-playbook" class="panel-body" hidden>
+          <div class="row-between">
+            <div>
+              <h2>Habits &amp; Experiments</h2>
+              <p class="muted" style="font-size:0.86rem;">
+                Test ideas as experiments, graduate winners into your permanent Habits so you don't regress, and archive what didn't work.
+              </p>
+            </div>
+            <button type="button" id="new-intervention-btn" class="btn btn-primary">+ New Habit / Experiment</button>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3>Proven</h3>
+              <span class="muted" style="font-size:0.82rem;">Protected by automatic Regression Watch</span>
+            </div>
+            <div id="playbook-active-list" class="stack-md"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3>Active</h3>
+              <span class="muted" style="font-size:0.82rem;">Baseline vs. During-Experiment deltas</span>
+            </div>
+            <div id="playbook-testing-list" class="stack-md"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3>Archived</h3>
+              <span class="muted" style="font-size:0.82rem;">Remembered so the AI won't re-suggest dead ends</span>
+            </div>
+            <div id="playbook-archived-list" class="stack-sm"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: TRENDS & CORRELATIONS -->
+        <section id="panel-trends" role="tabpanel" aria-labelledby="tab-trends" class="panel-body" hidden>
+          <div class="card">
+            <div class="row-between">
+              <div>
+                <h2>Lag-Aware Correlations</h2>
+                <p class="muted" style="font-size:0.84rem;">
+                  Sample-size-guarded comparisons across your last 90 days (showing exact n &amp; effect size).
+                </p>
+              </div>
+              <button type="button" id="ask-corrs-btn" class="btn btn-sm">Deep-Dive in AI Advisor</button>
+            </div>
+            <div id="correlations-grid" class="corr-grid"></div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card">
+              <div class="row-between">
+                <h3>Weight &amp; 7-Day Average</h3>
+                <span class="chart-legend"><span class="dot dot-accent"></span>Daily <span class="dot dot-warm"></span>7d MA</span>
+              </div>
+              <div id="chart-weight"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h3>Blood Pressure (mmHg)</h3>
+                <span class="chart-legend"><span class="dot dot-danger"></span>Systolic <span class="dot dot-accent"></span>Diastolic</span>
+              </div>
+              <div id="chart-bp"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h3>Sleep Duration (hrs)</h3>
+                <span class="chart-legend"><span class="dot dot-purple"></span>Hours</span>
+              </div>
+              <div id="chart-sleep"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h3>Active Minutes</h3>
+                <span class="chart-legend"><span class="dot dot-ok"></span>Minutes / day</span>
+              </div>
+              <div id="chart-activity"></div>
+            </div>
+          </div>
+
+          <!-- 1-Click Weekly Review -->
+          <div class="card">
+            <div class="row-between">
+              <div>
+                <h3>Weekly Health Review</h3>
+                <p class="muted" style="font-size:0.84rem;">Synthesizes 7-day trends, habit adherence/regressions, active experiments, and one focus for next week.</p>
+              </div>
+              <button type="button" id="generate-weekly-review-btn" class="btn btn-primary btn-sm">Generate Weekly Review</button>
+            </div>
+            <div id="weekly-review-live" class="md-body" hidden></div>
+            <div id="weekly-reviews-list" class="stack-md" hidden></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: MEDS, LABS & PROFILE -->
+        <section id="panel-meds" role="tabpanel" aria-labelledby="tab-meds" class="panel-body" hidden>
+          <div class="card">
+            <div class="row-between">
+              <h3>Medications &amp; Supplements</h3>
+              <button type="button" id="new-med-btn" class="btn btn-primary btn-sm">+ Add Med / Supp</button>
+            </div>
+            <p class="muted" style="font-size:0.83rem;">Start/stop dates appear as vertical markers on your BP, sleep, and weight charts.</p>
+            <div id="meds-list" class="stack-sm"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3>Lab Results (Bloodwork)</h3>
+              <button type="button" id="new-lab-btn" class="btn btn-sm">+ Add Manually</button>
+            </div>
+            <p class="muted" style="font-size:0.83rem;">Tip: drag-and-drop or attach a bloodwork PDF or screenshot right into Omni-Log to auto-extract every biomarker.</p>
+            <div id="labs-list" class="stack-sm"></div>
+          </div>
+
+          <div class="card">
+            <h3>Health Profile, Goals &amp; Notes</h3>
+            <form id="profile-form" class="form-grid" autocomplete="off" aria-label="Health Profile">
+              <div class="field">
+                <label for="prof-age">Age</label>
+                <input id="prof-age" name="age" type="number" min="1" max="120" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-sex">Sex</label>
+                <input id="prof-sex" name="sex" type="text" maxlength="24" placeholder="M / F / Other" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-height">Height (in)</label>
+                <input id="prof-height" name="height_in" type="number" step="0.5" min="36" max="90" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-units">Units</label>
+                <select id="prof-units" name="units" autocomplete="off" data-1p-ignore="true">
+                  <option value="us">US (lb, in, mi)</option>
+                  <option value="metric">Metric (kg, cm, km)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="prof-tz">Timezone</label>
+                <input id="prof-tz" name="timezone" type="text" placeholder="America/Chicago" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-target-weight">Target Weight (lb)</label>
+                <input id="prof-target-weight" name="target_weight_lb" type="number" step="0.5" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-target-sleep">Target Sleep (hrs)</label>
+                <input id="prof-target-sleep" name="target_sleep_hours" type="number" step="0.25" min="4" max="12" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="prof-target-bp">Target BP (Sys / Dia)</label>
+                <div class="row-inline">
+                  <input id="prof-target-bp" name="target_bp_sys" type="number" min="80" max="180" style="width:88px" aria-label="Target systolic BP" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <span>/</span>
+                  <input id="prof-target-bp-dia" name="target_bp_dia" type="number" min="40" max="120" style="width:88px" aria-label="Target diastolic BP" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+              </div>
+              <div class="field field-full">
+                <label for="prof-goals">Goals</label>
+                <textarea id="prof-goals" name="goals_text" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="What are your top health goals over the next 3–6 months?"></textarea>
+              </div>
+              <div class="field field-full">
+                <label for="prof-notes">Health Notes (shared with AI Advisor)</label>
+                <textarea id="prof-notes" name="health_notes" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Patterns you've noticed, food sensitivities, injuries, context for the AI..."></textarea>
+              </div>
+              <div class="field field-full">
+                <label for="prof-doc-q">Questions for Next Doctor Visit (one per line)</label>
+                <textarea id="prof-doc-q" name="doctor_questions_text" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Questions to bring to your clinician..."></textarea>
+              </div>
+              <div class="field field-full row-between">
+                <span id="profile-save-status" class="muted" role="status" aria-live="polite"></span>
+                <button type="submit" class="btn btn-primary">Save Profile</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- TAB 5: DOCTOR SUMMARY -->
+        <section id="panel-doctor" role="tabpanel" aria-labelledby="tab-doctor" class="panel-body" hidden>
+          <div class="row-between no-print">
+            <div>
+              <h2>90-Day Doctor Visit Summary</h2>
+              <p class="muted" style="font-size:0.85rem;">Clean clinical snapshot of BP averages (AM/PM), weight, sleep, active meds &amp; adherence, labs, and questions.</p>
+            </div>
+            <div class="row-inline">
+              <button type="button" id="copy-doctor-md-btn" class="btn btn-sm">Copy Markdown</button>
+              <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm">Print / Save PDF</button>
+            </div>
+          </div>
+          <article id="doctor-summary-body" class="card md-body doctor-sheet"></article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: Edit Entry -->
+  <dialog id="entry-dialog" closedby="any" aria-labelledby="entry-dialog-title">
+    <form id="entry-form" class="dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="entry-dialog-title" class="dialog-title">Edit Entry</h1>
+        <button type="button" class="btn btn-icon" data-close-dialog="entry-dialog" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="ef-id">
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="ef-title">Title</label>
+          <input id="ef-title" type="text" required maxlength="200" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="ef-type">Type</label>
+          <select id="ef-type" autocomplete="off" data-1p-ignore="true">
+            <option value="meal">Meal</option>
+            <option value="activity">Activity</option>
+            <option value="caffeine">Caffeine</option>
+            <option value="alcohol">Alcohol</option>
+            <option value="symptom">Symptom</option>
+            <option value="note">Note</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ef-occurred">Local Time (YYYY-MM-DDTHH:MM)</label>
+          <input id="ef-occurred" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="ef-tags">Tags (comma separated)</label>
+          <input id="ef-tags" type="text" placeholder="beef, high_sodium, lunch" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="ef-kcal">Ballpark kcal</label>
+          <input id="ef-kcal" type="number" step="10" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="ef-protein">Protein (g)</label>
+          <input id="ef-protein" type="number" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="ef-sodium">Sodium (mg)</label>
+          <input id="ef-sodium" type="number" step="50" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="ef-dur">Duration (min)</label>
+          <input id="ef-dur" type="number" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="ef-notes">Notes</label>
+          <input id="ef-notes" type="text" maxlength="500" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-close-dialog="entry-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: New Intervention / Experiment -->
+  <dialog id="intervention-dialog" closedby="any" aria-labelledby="int-dialog-title">
+    <form id="intervention-form" class="dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="int-dialog-title" class="dialog-title">New Intervention</h1>
+        <button type="button" class="btn btn-icon" data-close-dialog="intervention-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="if-title">Title</label>
+          <input id="if-title" name="title" type="text" required placeholder="e.g. No caffeine after 1:00 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+        </div>
+        <div class="field field-full">
+          <label for="if-rule">Concrete Daily Rule</label>
+          <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. Finish all coffee/tea before 1:00 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="if-status">Initial Stage</label>
+          <select id="if-status" name="status" autocomplete="off" data-1p-ignore="true">
+            <option value="testing">Testing (N-of-1 Experiment)</option>
+            <option value="playbook">Proven Habit (Already works)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="if-metric">Target Metric</label>
+          <select id="if-metric" name="target_metric" autocomplete="off" data-1p-ignore="true">
+            <option value="sleep_hours">Sleep Duration (hrs)</option>
+            <option value="sleep_quality">Sleep Quality (/5)</option>
+            <option value="bp_systolic">Systolic BP (mmHg)</option>
+            <option value="bp_diastolic">Diastolic BP (mmHg)</option>
+            <option value="weight_lb">Weight (lb)</option>
+            <option value="energy">Energy (/5)</option>
+            <option value="mood">Mood (/5)</option>
+            <option value="stress">Stress (/5)</option>
+            <option value="active_min">Active Minutes</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="if-dir">Goal Direction</label>
+          <select id="if-dir" name="target_direction" autocomplete="off" data-1p-ignore="true">
+            <option value="higher">Higher is better</option>
+            <option value="lower">Lower is better</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="if-auto">Auto-Detect From Logs (optional)</label>
+          <select id="if-auto" name="auto_detect_rule" autocomplete="off" data-1p-ignore="true">
+            <option value="">Manual 1-tap check-off</option>
+            <option value="no_caffeine_after_13">No caffeine after 1:00 PM</option>
+            <option value="no_caffeine_after_14">No caffeine after 2:00 PM</option>
+            <option value="no_alcohol">Alcohol-free day</option>
+            <option value="walk_30m">25+ min walk logged</option>
+            <option value="activity_30m">25+ min any activity</option>
+            <option value="dinner_before_1930">Dinner before 7:30 PM</option>
+            <option value="protein_100g">100g+ protein logged</option>
+            <option value="sodium_under_2300">Sodium under 2,300 mg</option>
+            <option value="sleep_7h">7+ hours sleep</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="if-days">Trial Length (days)</label>
+          <input id="if-days" name="duration_days" type="number" min="5" max="90" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="if-hyp">Hypothesis / Notes</label>
+          <textarea id="if-hyp" name="hypothesis" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Why do you expect this to help?"></textarea>
+        </div>
+      </div>
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-close-dialog="intervention-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Intervention</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Add Medication / Supplement -->
+  <dialog id="med-dialog" closedby="any" aria-labelledby="med-dialog-title">
+    <form id="med-form" class="dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="med-dialog-title" class="dialog-title">Add Medication / Supplement</h1>
+        <button type="button" class="btn btn-icon" data-close-dialog="med-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="mf-name">Name</label>
+          <input id="mf-name" name="name" type="text" required placeholder="e.g. Vitamin D3, Magnesium Glycinate, or Omega-3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+        </div>
+        <div class="field">
+          <label for="mf-kind">Type</label>
+          <select id="mf-kind" name="kind" autocomplete="off" data-1p-ignore="true">
+            <option value="medication">Medication</option>
+            <option value="supplement">Supplement</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="mf-dose">Dose</label>
+          <input id="mf-dose" name="dose" type="text" placeholder="e.g. 5 mg or 400 mg" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="mf-slot">Schedule</label>
+          <select id="mf-slot" name="schedule_slot" autocomplete="off" data-1p-ignore="true">
+            <option value="morning">Daily — Morning</option>
+            <option value="evening">Daily — Evening</option>
+            <option value="bedtime">Daily — Bedtime</option>
+            <option value="with_meals">Daily — With Meals</option>
+            <option value="weekly">Weekly (Pick Weekday)</option>
+            <option value="prn">As Needed (PRN)</option>
+          </select>
+        </div>
+        <div class="field" id="mf-day-wrap" hidden>
+          <label for="mf-day">Day of Week</label>
+          <select id="mf-day" name="schedule_day" autocomplete="off" data-1p-ignore="true">
+            <option value="monday">Monday</option>
+            <option value="tuesday">Tuesday</option>
+            <option value="wednesday">Wednesday</option>
+            <option value="thursday">Thursday</option>
+            <option value="friday" selected>Friday</option>
+            <option value="saturday">Saturday</option>
+            <option value="sunday">Sunday</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="mf-started">Started On</label>
+          <input id="mf-started" name="started_on" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="mf-notes">Notes / Reason</label>
+          <input id="mf-notes" name="notes" type="text" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-close-dialog="med-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add to Regimen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Add Lab Result -->
+  <dialog id="lab-dialog" closedby="any" aria-labelledby="lab-dialog-title">
+    <form id="lab-form" class="dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="lab-dialog-title" class="dialog-title">Add Lab Result</h1>
+        <button type="button" class="btn btn-icon" data-close-dialog="lab-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="lf-date">Test Date</label>
+          <input id="lf-date" name="test_date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-panel">Panel</label>
+          <input id="lf-panel" name="panel_name" type="text" value="Lipid Panel" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="lf-bio">Biomarker</label>
+          <input id="lf-bio" name="biomarker" type="text" required placeholder="e.g. LDL Cholesterol, HbA1c, ApoB" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-val">Value</label>
+          <input id="lf-val" name="value_text" type="text" required placeholder="e.g. 115, <0.1, Neg" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-unit">Unit</label>
+          <input id="lf-unit" name="unit" type="text" placeholder="mg/dL, U/L, %, ng/mL" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-ref-low">Ref Low (optional)</label>
+          <input id="lf-ref-low" name="ref_low" type="number" step="0.01" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-ref-high">Ref High (optional)</label>
+          <input id="lf-ref-high" name="ref_high" type="number" step="0.01" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="lf-flag">Flag</label>
+          <select id="lf-flag" name="flag" autocomplete="off" data-1p-ignore="true">
+            <option value="normal">Normal</option>
+            <option value="high">High</option>
+            <option value="low">Low</option>
+            <option value="borderline">Borderline</option>
+            <option value="abnormal">Abnormal</option>
+          </select>
+        </div>
+        <div class="field field-full">
+          <label for="lf-notes">Notes (optional)</label>
+          <input id="lf-notes" name="notes" type="text" maxlength="300" placeholder="e.g. Non-fasting, Specimen: Breath" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-close-dialog="lab-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Lab</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/app.js?v=6"></script>
+</body>
+</html>

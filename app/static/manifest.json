@@ -1,0 +1,18 @@
+{
+  "name": "Health Tracker — Quick Log & Habits",
+  "short_name": "Health",
+  "description": "Privacy-first personal health quick-tracker, screenshot parser, correlations, and habit tracker.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f6f6",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
