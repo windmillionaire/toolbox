@@ -58,6 +58,9 @@ function markerKindLabel(kind) {
 }
 
 function renderEmpty(container, msg) {
+  if (_activeChart && container.contains(_activeChart.stage)) {
+    _activeChart.hide();
+  }
   container.replaceChildren();
   const p = document.createElement("p");
   p.className = "muted chart-empty";
@@ -248,6 +251,7 @@ function attachInteractiveStage({
   const colW = dates.length <= 1 ? plotW : plotW / (dates.length - 1);
   const hitLayer = svgEl("g", { class: "chart-hit-layer" });
   const hitNodes = [];
+  let lastPointerType = "";
 
   for (let idx = 0; idx < dates.length; idx += 1) {
     const rows = buildRowsForIdx(idx);
@@ -277,12 +281,16 @@ function attachInteractiveStage({
     const nodePos = hitNodes.length;
     hitNodes.push(hit);
 
+    hit.addEventListener("pointerdown", (ev) => {
+      lastPointerType = ev.pointerType || "";
+    });
     hit.addEventListener("pointerenter", (ev) => {
       if (ev.pointerType === "mouse" && pinnedIdx === -1) {
         showTooltipFor(idx, { pin: false });
       }
     });
     hit.addEventListener("focus", () => {
+      if (lastPointerType === "touch") return;
       showTooltipFor(idx, { pin: false });
     });
     hit.addEventListener("click", (ev) => {
@@ -328,6 +336,9 @@ function attachInteractiveStage({
     hideTooltip();
   });
 
+  if (_activeChart && container.contains(_activeChart.stage)) {
+    _activeChart.hide();
+  }
   stage.append(svg, tooltip);
   container.replaceChildren(stage);
 }
@@ -340,47 +351,70 @@ export function renderLineChart(container, series, config) {
     unit = "",
     emptyText = "Not enough data yet.",
     height = 210,
+    yMin = null,
+    yMax = null,
+    rightYMin = null,
+    rightYMax = null,
   } = config;
 
   const dates = series.map((d) => d.date);
-  const allVals = [];
+  const leftVals = [];
+  const rightVals = [];
   for (const ln of lines) {
+    const bucket = ln.axis === "right" ? rightVals : leftVals;
     for (const d of series) {
       const v = d[ln.key];
       if (v !== null && v !== undefined && !Number.isNaN(Number(v))) {
-        allVals.push(Number(v));
+        bucket.push(Number(v));
       }
     }
   }
-  if (!allVals.length) {
+  const hasLeft = leftVals.length > 0;
+  const hasRight = rightVals.length > 0;
+  if (!hasLeft && !hasRight) {
     renderEmpty(container, emptyText);
     return;
   }
-  if (targetLine !== null && targetLine !== undefined) {
-    allVals.push(Number(targetLine));
+
+  // If only right-axis lines have data, promote them to the primary left axis cleanly
+  const useDualAxis = hasLeft && hasRight;
+  const primaryVals = hasLeft ? [...leftVals] : [...rightVals];
+  if (hasLeft && targetLine !== null && targetLine !== undefined) {
+    primaryVals.push(Number(targetLine));
   }
 
-  let minV = Math.min(...allVals);
-  let maxV = Math.max(...allVals);
-  if (minV === maxV) {
-    minV -= 2;
-    maxV += 2;
-  } else {
-    const pad = (maxV - minV) * 0.14;
-    minV -= pad;
-    maxV += pad;
-  }
+  const computeBounds = (vals, fixedMin, fixedMax) => {
+    let lo = fixedMin !== null && fixedMin !== undefined ? Number(fixedMin) : Math.min(...vals);
+    let hi = fixedMax !== null && fixedMax !== undefined ? Number(fixedMax) : Math.max(...vals);
+    if (lo === hi) {
+      lo -= 2;
+      hi += 2;
+    } else if (fixedMin === null && fixedMax === null) {
+      const pad = (hi - lo) * 0.14;
+      lo -= pad;
+      hi += pad;
+    }
+    return [lo, hi];
+  };
+
+  const [minV, maxV] = computeBounds(
+    primaryVals,
+    hasLeft ? yMin : rightYMin,
+    hasLeft ? yMax : rightYMax,
+  );
+  const [rMinV, rMaxV] = useDualAxis ? computeBounds(rightVals, rightYMin, rightYMax) : [minV, maxV];
 
   const width = 560;
   const padL = 44;
-  const padR = 16;
+  const padR = useDualAxis ? 34 : 16;
   const padT = 16;
   const padB = 28;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
   const xForIdx = (i) => padL + (dates.length <= 1 ? plotW / 2 : (i / (dates.length - 1)) * plotW);
-  const yForVal = (v) => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+  const yForLeft = (v) => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+  const yForRight = (v) => padT + plotH - ((v - rMinV) / (rMaxV - rMinV)) * plotH;
 
   const svg = svgEl("svg", {
     viewBox: `0 0 ${width} ${height}`,
@@ -390,6 +424,11 @@ export function renderLineChart(container, series, config) {
   });
 
   // Grid lines (4 horizontal ticks)
+  const leftUnit = hasLeft ? unit : (lines.find((l) => l.axis === "right")?.unit || unit);
+  const leftDecimals = leftUnit === "hrs" || leftUnit === "/5" ? 1 : 0;
+  const rightLine = lines.find((l) => l.axis === "right");
+  const rightDecimals = rightLine?.unit === "/5" || rightLine?.unit === "hrs" ? 1 : 0;
+
   for (let t = 0; t <= 3; t += 1) {
     const frac = t / 3;
     const val = minV + (maxV - minV) * (1 - frac);
@@ -409,14 +448,30 @@ export function renderLineChart(container, series, config) {
       svgEl(
         "text",
         { x: padL - 6, y: y + 4, "text-anchor": "end", class: "chart-tick" },
-        `${Number(val.toFixed(unit === "hrs" ? 1 : 0))}`,
+        `${Number(val.toFixed(leftDecimals))}`,
       ),
     );
+    if (useDualAxis) {
+      const rVal = rMinV + (rMaxV - rMinV) * (1 - frac);
+      svg.append(
+        svgEl(
+          "text",
+          {
+            x: width - padR + 6,
+            y: y + 4,
+            "text-anchor": "start",
+            class: "chart-tick",
+            fill: rightLine?.color || "var(--purple)",
+          },
+          `${Number(rVal.toFixed(rightDecimals))}`,
+        ),
+      );
+    }
   }
 
   // Optional target line
-  if (targetLine !== null && targetLine !== undefined) {
-    const ty = yForVal(Number(targetLine));
+  if (hasLeft && targetLine !== null && targetLine !== undefined) {
+    const ty = yForLeft(Number(targetLine));
     svg.append(
       svgEl("line", {
         x1: padL,
@@ -443,11 +498,12 @@ export function renderLineChart(container, series, config) {
 
   // Series lines & points
   for (const ln of lines) {
+    const yFn = useDualAxis && ln.axis === "right" ? yForRight : yForLeft;
     const pts = [];
     for (let i = 0; i < series.length; i += 1) {
       const raw = series[i][ln.key];
       if (raw === null || raw === undefined || Number.isNaN(Number(raw))) continue;
-      pts.push({ i, x: xForIdx(i), y: yForVal(Number(raw)), val: Number(raw), date: series[i].date });
+      pts.push({ i, x: xForIdx(i), y: yFn(Number(raw)), val: Number(raw), date: series[i].date });
     }
     if (pts.length >= 2) {
       const dPath = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
@@ -504,7 +560,7 @@ export function renderLineChart(container, series, config) {
     dates,
     xForIdx,
     markersByDate,
-    targetLine,
+    targetLine: hasLeft ? targetLine : null,
     unit,
     buildRowsForIdx: (idx) => {
       const pt = series[idx];
@@ -515,7 +571,7 @@ export function renderLineChart(container, series, config) {
         rows.push({
           label: ln.label,
           color: ln.color,
-          text: formatChartVal(raw, unit),
+          text: formatChartVal(raw, ln.unit !== undefined ? ln.unit : unit),
         });
       }
       return rows;
@@ -656,4 +712,103 @@ export function renderBarChart(container, series, config) {
       return [{ label: label || "Value", color, text: formatChartVal(v, unit) }];
     },
   });
+}
+
+export function renderMiniSparkline(
+  points,
+  {
+    refLow = null,
+    refHigh = null,
+    width = 86,
+    height = 24,
+    color = "var(--accent)",
+    dotColor = "",
+    ariaLabel = "Biomarker trend",
+  } = {},
+) {
+  const clean = (points || [])
+    .filter((p) => p && p.value !== null && p.value !== undefined && !Number.isNaN(Number(p.value)))
+    .map((p) => ({ date: String(p.date || ""), value: Number(p.value) }));
+  if (clean.length < 2) return null;
+
+  const vals = clean.map((p) => p.value);
+  const allVals = [...vals];
+  const hasLow = refLow !== null && refLow !== undefined && refLow !== "" && !Number.isNaN(Number(refLow));
+  const hasHigh = refHigh !== null && refHigh !== undefined && refHigh !== "" && !Number.isNaN(Number(refHigh));
+  if (hasLow) allVals.push(Number(refLow));
+  if (hasHigh) allVals.push(Number(refHigh));
+
+  let minV = Math.min(...allVals);
+  let maxV = Math.max(...allVals);
+  if (minV === maxV) {
+    minV -= 1;
+    maxV += 1;
+  } else {
+    const pad = (maxV - minV) * 0.14;
+    minV -= pad;
+    maxV += pad;
+  }
+
+  const padX = 4;
+  const padY = 4;
+  const plotW = width - padX * 2;
+  const plotH = height - padY * 2;
+  const xAt = (i) => padX + (clean.length <= 1 ? plotW / 2 : (i / (clean.length - 1)) * plotW);
+  const yAt = (v) => padY + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    class: "lab-sparkline-svg",
+    role: "img",
+    "aria-label": ariaLabel,
+  });
+
+  if (hasLow || hasHigh) {
+    const bandTop = hasHigh ? Math.max(padY, Math.min(padY + plotH, yAt(Number(refHigh)))) : padY;
+    const bandBot = hasLow ? Math.max(padY, Math.min(padY + plotH, yAt(Number(refLow)))) : padY + plotH;
+    const bandH = Math.max(1.5, bandBot - bandTop);
+    svg.append(
+      svgEl("rect", {
+        x: padX,
+        y: bandTop.toFixed(1),
+        width: plotW,
+        height: bandH.toFixed(1),
+        rx: 2,
+        fill: "var(--ok)",
+        opacity: "0.14",
+      }),
+    );
+  }
+
+  const dPath = clean
+    .map((p, idx) => `${idx === 0 ? "M" : "L"}${xAt(idx).toFixed(1)},${yAt(p.value).toFixed(1)}`)
+    .join(" ");
+  svg.append(
+    svgEl("path", {
+      d: dPath,
+      fill: "none",
+      stroke: color,
+      "stroke-width": 1.65,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }),
+  );
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const isLast = i === clean.length - 1;
+    svg.append(
+      svgEl("circle", {
+        cx: xAt(i).toFixed(1),
+        cy: yAt(clean[i].value).toFixed(1),
+        r: isLast ? 2.9 : 1.7,
+        fill: isLast ? dotColor || color : color,
+        stroke: isLast ? "var(--surface)" : "none",
+        "stroke-width": isLast ? 1 : 0,
+      }),
+    );
+  }
+
+  return svg;
 }

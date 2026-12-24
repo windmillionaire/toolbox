@@ -673,6 +673,23 @@ def compute_timeline_markers(
     return markers
 
 
+def classify_bp_aha(sys_val: float | None, dia_val: float | None) -> dict[str, str] | None:
+    """Classify average adult blood pressure into AHA/ACC clinical categories."""
+    if sys_val is None or dia_val is None:
+        return None
+    s = float(sys_val)
+    d = float(dia_val)
+    if s >= 180 or d >= 120:
+        return {"stage": "Crisis", "tone": "danger"}
+    if s >= 140 or d >= 90:
+        return {"stage": "Stage 2", "tone": "danger"}
+    if s >= 130 or d >= 80:
+        return {"stage": "Stage 1", "tone": "warn"}
+    if s >= 120 and d < 80:
+        return {"stage": "Elevated", "tone": "warn"}
+    return {"stage": "Normal", "tone": "ok"}
+
+
 def find_urgent_bp_alert(vitals: list[dict[str, Any]], *, days: int = 7, today: date | None = None) -> dict[str, Any] | None:
     """Flag hypertensive crisis range readings (>=180 systolic OR >=120 diastolic) in recent days."""
     ref = today or date.today()
@@ -722,6 +739,7 @@ def compute_dashboard(
     chart_series = full_series[-days:]
     last7 = full_series[-7:]
     prev7 = full_series[-14:-7]
+    last30 = full_series[-30:]
 
     def _window_avg(rows: list[dict[str, Any]], key: str, digits: int = 1) -> float | None:
         vals = [float(r[key]) for r in rows if r.get(key) is not None]
@@ -733,10 +751,55 @@ def compute_dashboard(
 
     bp_sys_7d = _window_avg(last7, "bp_systolic", 0)
     bp_dia_7d = _window_avg(last7, "bp_diastolic", 0)
+    bp_sys_30d = _window_avg(last30, "bp_systolic", 0)
+    bp_dia_30d = _window_avg(last30, "bp_diastolic", 0)
+    bp_sys_delta_7d_vs_30d = (
+        int(bp_sys_7d) - int(bp_sys_30d)
+        if (bp_sys_7d is not None and bp_sys_30d is not None)
+        else None
+    )
+    bp_dia_delta_7d_vs_30d = (
+        int(bp_dia_7d) - int(bp_dia_30d)
+        if (bp_dia_7d is not None and bp_dia_30d is not None)
+        else None
+    )
+    bp_aha = classify_bp_aha(bp_sys_7d, bp_dia_7d)
     sleep_7d = _window_avg(last7, "sleep_hours", 2)
     sleep_prev7 = _window_avg(prev7, "sleep_hours", 2)
     active_7d_total = int(sum(r["active_min"] for r in last7))
     energy_7d = _window_avg(last7, "energy", 1)
+
+    # Top-8 frequent repeatable entries for 1-tap Quick-Repeat chips (H1)
+    repeatable_types = {"meal", "activity", "caffeine", "alcohol", "water"}
+    freq_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in entries:
+        et = str(e.get("entry_type") or "").strip().lower()
+        title = str(e.get("title") or "").strip()
+        if et not in repeatable_types or not title:
+            continue
+        fkey = (et, title.lower())
+        rec_ts = str(e.get("occurred_at") or e.get("local_date") or "")
+        bucket_f = freq_buckets.get(fkey)
+        if bucket_f is None:
+            freq_buckets[fkey] = {"count": 1, "latest_ts": rec_ts, "latest": e}
+        else:
+            bucket_f["count"] += 1
+            if rec_ts >= bucket_f["latest_ts"]:
+                bucket_f["latest_ts"] = rec_ts
+                bucket_f["latest"] = e
+    freq_sorted = sorted(freq_buckets.values(), key=lambda b: (b["count"], b["latest_ts"]), reverse=True)
+    frequent_entries = [
+        {
+            "entry_type": b["latest"]["entry_type"],
+            "title": b["latest"]["title"],
+            "meal_slot": b["latest"].get("meal_slot") or "",
+            "tags": list(b["latest"].get("tags") or []),
+            "metrics": dict(b["latest"].get("metrics") or {}),
+            "count": b["count"],
+            "last_date": str(b["latest"].get("local_date") or "")[:10],
+        }
+        for b in freq_sorted[:8]
+    ]
 
     correlations = compute_correlations(full_series)
     eval_interventions, regression_alerts = evaluate_interventions(
@@ -745,16 +808,40 @@ def compute_dashboard(
     markers = compute_timeline_markers(meds, interventions, chart_series[0]["date"] if chart_series else today_str)
     urgent_bp = find_urgent_bp_alert(vitals, today=ref)
 
-    # Today's med stack status (supports daily stacks + weekly weekday schedules like every Friday)
+    # Today's med stack status (supports daily stacks, weekly weekday schedules & PRN quick-log)
     weekdays = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
     today_wd_idx = ref.weekday()
-    today_med_ids = {me["regimen_id"] for me in med_events if me.get("local_date") == today_str and me.get("regimen_id")}
+    today_taken_by_regimen: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for me in med_events:
+        if (
+            me.get("local_date") == today_str
+            and (me.get("status") or "taken") == "taken"
+            and me.get("regimen_id")
+        ):
+            today_taken_by_regimen[me["regimen_id"]].append(me)
+    for ev_list in today_taken_by_regimen.values():
+        ev_list.sort(key=lambda x: str(x.get("taken_at") or x.get("created_at") or ""), reverse=True)
+
     stacks: dict[str, dict[str, Any]] = {}
+    prn_meds: list[dict[str, Any]] = []
     for m in meds:
         if not m.get("active"):
             continue
         slot = m.get("schedule_slot") or "morning"
         if slot == "prn":
+            evs_today = today_taken_by_regimen.get(m["id"], [])
+            prn_meds.append(
+                {
+                    "id": m["id"],
+                    "name": m["name"],
+                    "dose": m["dose"],
+                    "kind": m.get("kind") or "medication",
+                    "notes": m.get("notes") or "",
+                    "today_count": len(evs_today),
+                    "latest_today_event_id": evs_today[0]["id"] if evs_today else "",
+                    "latest_today_time": str(evs_today[0].get("taken_at") or "")[11:16] if evs_today else "",
+                }
+            )
             continue
         if slot == "weekly":
             sched_day = str(m.get("schedule_day") or "friday").strip().lower()
@@ -763,12 +850,17 @@ def compute_dashboard(
             target_wd_idx = weekdays.index(sched_day)
             days_since_due = (today_wd_idx - target_wd_idx) % 7
             last_due_date = (ref - timedelta(days=days_since_due)).isoformat()
-            taken_this_week = any(
-                me.get("regimen_id") == m["id"]
-                and me.get("status") == "taken"
-                and str(me.get("local_date") or "") >= last_due_date
-                for me in med_events
+            weekly_ev = next(
+                (
+                    me
+                    for me in med_events
+                    if me.get("regimen_id") == m["id"]
+                    and (me.get("status") or "taken") == "taken"
+                    and str(me.get("local_date") or "") >= last_due_date
+                ),
+                None,
             )
+            taken_this_week = weekly_ev is not None
             key = f"weekly:{sched_day}"
             bucket = stacks.setdefault(
                 key,
@@ -783,7 +875,15 @@ def compute_dashboard(
                     "total_count": 0,
                 },
             )
-            bucket["meds"].append({"id": m["id"], "name": m["name"], "dose": m["dose"], "taken": taken_this_week})
+            bucket["meds"].append(
+                {
+                    "id": m["id"],
+                    "name": m["name"],
+                    "dose": m["dose"],
+                    "taken": taken_this_week,
+                    "today_event_id": weekly_ev["id"] if weekly_ev else "",
+                }
+            )
             bucket["total_count"] += 1
             if taken_this_week:
                 bucket["taken_count"] += 1
@@ -805,8 +905,17 @@ def compute_dashboard(
                 "total_count": 0,
             },
         )
-        taken = m["id"] in today_med_ids
-        bucket["meds"].append({"id": m["id"], "name": m["name"], "dose": m["dose"], "taken": taken})
+        evs_today = today_taken_by_regimen.get(m["id"], [])
+        taken = bool(evs_today)
+        bucket["meds"].append(
+            {
+                "id": m["id"],
+                "name": m["name"],
+                "dose": m["dose"],
+                "taken": taken,
+                "today_event_id": evs_today[0]["id"] if evs_today else "",
+            }
+        )
         bucket["total_count"] += 1
         if taken:
             bucket["taken_count"] += 1
@@ -827,6 +936,12 @@ def compute_dashboard(
             ),
             "bp_sys_7d": int(bp_sys_7d) if bp_sys_7d is not None else None,
             "bp_dia_7d": int(bp_dia_7d) if bp_dia_7d is not None else None,
+            "bp_sys_30d": int(bp_sys_30d) if bp_sys_30d is not None else None,
+            "bp_dia_30d": int(bp_dia_30d) if bp_dia_30d is not None else None,
+            "bp_sys_delta_7d_vs_30d": bp_sys_delta_7d_vs_30d,
+            "bp_dia_delta_7d_vs_30d": bp_dia_delta_7d_vs_30d,
+            "bp_aha_stage": bp_aha["stage"] if bp_aha else None,
+            "bp_aha_tone": bp_aha["tone"] if bp_aha else None,
             "sleep_7d_hrs": sleep_7d,
             "sleep_delta_7d_hrs": (
                 round(sleep_7d - sleep_prev7, 2) if (sleep_7d is not None and sleep_prev7 is not None) else None
@@ -835,16 +950,22 @@ def compute_dashboard(
             "energy_7d": energy_7d,
             "today_kcal_est": today_rec.get("kcal_est", 0),
             "today_protein_g": today_rec.get("protein_g", 0),
+            "today_fiber_g": today_rec.get("fiber_g", 0),
             "today_sodium_mg": today_rec.get("sodium_mg", 0),
+            "today_high_sodium": bool(today_rec.get("high_sodium_day", False)),
             "today_active_min": today_rec.get("active_min", 0),
             "today_caffeine_mg": today_rec.get("caffeine_mg", 0),
+            "today_late_caffeine_13": bool(today_rec.get("late_caffeine_13", False)),
+            "today_std_drinks": today_rec.get("std_drinks", 0),
             "needs_review_count": needs_review_count,
             "playbook_count": sum(1 for i in eval_interventions if i["status"] == "playbook"),
             "testing_count": sum(1 for i in eval_interventions if i["status"] == "testing"),
             "regression_count": len(regression_alerts),
         },
         "urgent_bp": urgent_bp,
+        "frequent_entries": frequent_entries,
         "med_stacks": list(stacks.values()),
+        "prn_meds": prn_meds,
         "today_checkin": {
             "energy": today_rec.get("energy"),
             "mood": today_rec.get("mood"),

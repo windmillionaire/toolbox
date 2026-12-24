@@ -11,7 +11,7 @@
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="stylesheet" href="/static/styles.css?v=14">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -270,10 +270,18 @@
                 <button type="submit" id="omni-submit-btn" class="btn btn-primary">Log Entry</button>
               </div>
             </form>
+
+            <div id="frequent-chips-wrap" class="frequent-chips-wrap" hidden>
+              <span class="frequent-chips-label">Quick Repeat</span>
+              <div id="frequent-chips" class="frequent-chips" role="group" aria-label="Frequent quick-repeat entries"></div>
+            </div>
           </div>
 
           <!-- KPI Strip -->
           <div class="kpi-grid" id="today-kpis"></div>
+
+          <!-- Today's Live Daily Guardrails Strip -->
+          <section id="daily-guardrails" class="guardrails-strip" aria-label="Today's daily guardrails" hidden></section>
 
           <!-- Pinned Daily Habits + Medications & Quick Check-in -->
           <div class="two-col-grid">
@@ -424,17 +432,30 @@
             </div>
 
             <div class="card">
-              <div class="row-between">
-                <h3>Blood Pressure (mmHg)</h3>
+              <div class="row-between chart-card-head">
+                <div class="row-inline">
+                  <h3>Blood Pressure (mmHg)</h3>
+                  <div class="segmented-pills" id="bp-chart-mode" role="group" aria-label="Blood pressure time-of-day filter">
+                    <button type="button" data-bp-mode="all" aria-pressed="true">All</button>
+                    <button type="button" data-bp-mode="am" aria-pressed="false">AM</button>
+                    <button type="button" data-bp-mode="pm" aria-pressed="false">PM</button>
+                  </div>
+                </div>
                 <span class="chart-legend"><span class="dot dot-danger"></span>Systolic <span class="dot dot-accent"></span>Diastolic</span>
               </div>
               <div id="chart-bp"></div>
             </div>
 
             <div class="card">
-              <div class="row-between">
-                <h3>Sleep Duration (hrs)</h3>
-                <span class="chart-legend"><span class="dot dot-purple"></span>Hours</span>
+              <div class="row-between chart-card-head">
+                <div class="row-inline">
+                  <h3 id="chart-sleep-title">Sleep Duration (hrs)</h3>
+                  <div class="segmented-pills" id="sleep-chart-mode" role="group" aria-label="Sleep chart metric view">
+                    <button type="button" data-sleep-mode="duration" aria-pressed="true">Duration</button>
+                    <button type="button" data-sleep-mode="recovery" aria-pressed="false">Quality &amp; Recovery</button>
+                  </div>
+                </div>
+                <span id="chart-sleep-legend" class="chart-legend"><span class="dot dot-purple"></span>Hours</span>
               </div>
               <div id="chart-sleep"></div>
             </div>
@@ -445,6 +466,14 @@
                 <span class="chart-legend"><span class="dot dot-ok"></span>Minutes / day</span>
               </div>
               <div id="chart-activity"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h3>Daily Check-In (1–5)</h3>
+                <span class="chart-legend"><span class="dot dot-ok"></span>Energy <span class="dot dot-accent"></span>Mood <span class="dot dot-warm"></span>Stress</span>
+              </div>
+              <div id="chart-checkin"></div>
             </div>
           </div>
 
@@ -506,6 +535,7 @@
             </div>
             <div class="labs-controls">
               <input id="labs-search" type="search" placeholder="Search biomarkers, panels, or notes..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <button type="button" id="labs-latest-toggle" class="btn btn-sm" aria-pressed="true">Latest per biomarker</button>
               <button type="button" id="labs-abnormal-toggle" class="btn btn-sm" aria-pressed="false">Abnormal only</button>
             </div>
             <div id="labs-list" class="stack-sm"></div>
@@ -1019,6 +1049,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=11"></script>
+  <script type="module" src="/static/app.js?v=12"></script>
 </body>
 </html>

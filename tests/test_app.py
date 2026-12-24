@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v16 sync
-    assert '/static/styles.css?v=13"' in html
-    assert '/static/app.js?v=11"' in html
-    assert 'from "./charts.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v16"' in sw_js
+    # Cache busting & SW v17 sync
+    assert '/static/styles.css?v=14"' in html
+    assert '/static/app.js?v=12"' in html
+    assert 'from "./charts.js?v=3"' in app_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v17"' in sw_js
     for asset in (
-        '"/static/styles.css?v=13"',
+        '"/static/styles.css?v=14"',
         '"/static/markdown.js?v=2"',
-        '"/static/charts.js?v=2"',
-        '"/static/app.js?v=11"',
+        '"/static/charts.js?v=3"',
+        '"/static/app.js?v=12"',
     ):
         assert asset in sw_js
 
@@ -1352,6 +1352,315 @@ assert.equal(formatSleepSummary({ sleep_hours: 1, awakenings: 0 }), "1 hr");
     )
     res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node helper check failed: {res.stderr}"
+
+
+def test_h1_frequent_entries_and_quick_relog_undo(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    today = date.today()
+    # Log 10 distinct repeatable items (varying counts) + a symptom & note (which must be excluded)
+    for i in range(3):
+        ds = (today - timedelta(days=i)).isoformat()
+        client.post(
+            "/api/entries",
+            json={
+                "entry_type": "caffeine",
+                "title": "Black coffee",
+                "local_date": ds,
+                "occurred_at": f"{ds}T07:45",
+                "tags": ["coffee"],
+                "metrics": {"caffeine_mg": 140},
+            },
+        )
+    for i in range(2):
+        ds = (today - timedelta(days=i)).isoformat()
+        client.post(
+            "/api/entries",
+            json={
+                "entry_type": "meal",
+                "title": "Chicken grain bowl",
+                "meal_slot": "lunch",
+                "local_date": ds,
+                "occurred_at": f"{ds}T12:30",
+                "tags": ["high_protein"],
+                "metrics": {"kcal": 560, "protein_g": 46, "fiber_g": 11, "sodium_mg": 620},
+            },
+        )
+    for idx in range(8):
+        ds = (today - timedelta(days=idx + 1)).isoformat()
+        client.post(
+            "/api/entries",
+            json={
+                "entry_type": "activity",
+                "title": f"Walk route {idx + 1}",
+                "local_date": ds,
+                "occurred_at": f"{ds}T18:00",
+                "metrics": {"duration_min": 30},
+            },
+        )
+    # Symptoms and notes must NOT pollute frequent quick-repeat chips
+    for i in range(4):
+        ds = (today - timedelta(days=i)).isoformat()
+        client.post(
+            "/api/entries",
+            json={"entry_type": "symptom", "title": "Mild headache", "local_date": ds, "occurred_at": f"{ds}T16:00"},
+        )
+        client.post(
+            "/api/entries",
+            json={"entry_type": "note", "title": "Travel day", "local_date": ds, "occurred_at": f"{ds}T09:00"},
+        )
+
+    dash = client.get("/api/dashboard?days=30").json()
+    freq = dash["frequent_entries"]
+    assert len(freq) == 8
+    assert freq[0]["title"] == "Black coffee"
+    assert freq[0]["count"] == 3
+    assert freq[0]["metrics"]["caffeine_mg"] == 140
+    assert freq[1]["title"] == "Chicken grain bowl"
+    assert freq[1]["count"] == 2
+    assert freq[1]["meal_slot"] == "lunch"
+    assert freq[1]["metrics"]["protein_g"] == 46
+    assert all(item["entry_type"] not in {"symptom", "note"} for item in freq)
+
+    # 1-tap Log Again posts directly to POST /api/entries and supports Undo via DELETE
+    tpl = freq[1]
+    relog = client.post(
+        "/api/entries",
+        json={
+            "entry_type": tpl["entry_type"],
+            "title": tpl["title"],
+            "meal_slot": tpl["meal_slot"],
+            "tags": tpl["tags"],
+            "metrics": tpl["metrics"],
+            "local_date": today.isoformat(),
+            "occurred_at": f"{today.isoformat()}T13:05",
+        },
+    )
+    assert relog.status_code == 200
+    relog_id = relog.json()["id"]
+    assert client.delete(f"/api/entries/{relog_id}").status_code == 200
+
+
+def test_h2_clinical_bp_aha_stage_delta_and_am_pm_series(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from app.analytics import classify_bp_aha
+
+    assert classify_bp_aha(None, 78) is None
+    assert classify_bp_aha(116, 74) == {"stage": "Normal", "tone": "ok"}
+    assert classify_bp_aha(124, 76) == {"stage": "Elevated", "tone": "warn"}
+    assert classify_bp_aha(134, 78) == {"stage": "Stage 1", "tone": "warn"}
+    assert classify_bp_aha(122, 84) == {"stage": "Stage 1", "tone": "warn"}
+    assert classify_bp_aha(144, 86) == {"stage": "Stage 2", "tone": "danger"}
+    assert classify_bp_aha(128, 92) == {"stage": "Stage 2", "tone": "danger"}
+    assert classify_bp_aha(182, 110) == {"stage": "Crisis", "tone": "danger"}
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    today = date.today()
+    # Prior weeks (days 10-20 ago): higher BP (~138/88)
+    for d_ago in range(10, 20):
+        ds = (today - timedelta(days=d_ago)).isoformat()
+        client.post(
+            "/api/vitals",
+            json={"vital_type": "bp", "local_date": ds, "recorded_at": f"{ds}T07:30", "time_of_day": "am", "systolic": 136, "diastolic": 86},
+        )
+        client.post(
+            "/api/vitals",
+            json={"vital_type": "bp", "local_date": ds, "recorded_at": f"{ds}T19:30", "time_of_day": "pm", "systolic": 140, "diastolic": 90},
+        )
+    # Recent 7 days: improved BP (AM 120/76, PM 126/78 -> daily avg 123/77 -> Elevated)
+    for d_ago in range(0, 5):
+        ds = (today - timedelta(days=d_ago)).isoformat()
+        client.post(
+            "/api/vitals",
+            json={"vital_type": "bp", "local_date": ds, "recorded_at": f"{ds}T07:30", "time_of_day": "am", "systolic": 120, "diastolic": 76},
+        )
+        client.post(
+            "/api/vitals",
+            json={"vital_type": "bp", "local_date": ds, "recorded_at": f"{ds}T20:00", "time_of_day": "pm", "systolic": 126, "diastolic": 78},
+        )
+
+    dash = client.get("/api/dashboard?days=30").json()
+    kpis = dash["kpis"]
+    assert kpis["bp_sys_7d"] == 123
+    assert kpis["bp_dia_7d"] == 77
+    assert kpis["bp_aha_stage"] == "Elevated"
+    assert kpis["bp_aha_tone"] == "warn"
+    assert kpis["bp_sys_30d"] > kpis["bp_sys_7d"]
+    assert kpis["bp_sys_delta_7d_vs_30d"] == kpis["bp_sys_7d"] - kpis["bp_sys_30d"]
+    assert kpis["bp_sys_delta_7d_vs_30d"] < 0
+    assert kpis["bp_dia_delta_7d_vs_30d"] == kpis["bp_dia_7d"] - kpis["bp_dia_30d"]
+
+    today_pt = dash["series"][-1]
+    assert today_pt["bp_sys_am"] == 120.0
+    assert today_pt["bp_dia_am"] == 76.0
+    assert today_pt["bp_sys_pm"] == 126.0
+    assert today_pt["bp_dia_pm"] == 78.0
+
+
+def test_h4_daily_guardrails_kpi_fields(tmp_path: Path) -> None:
+    from datetime import date
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    today = date.today().isoformat()
+    client.post(
+        "/api/entries",
+        json={
+            "entry_type": "meal",
+            "title": "Ramen & Gyoza",
+            "local_date": today,
+            "occurred_at": f"{today}T12:30",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 860, "protein_g": 42, "fiber_g": 14, "sodium_mg": 2450},
+        },
+    )
+    client.post(
+        "/api/entries",
+        json={
+            "entry_type": "caffeine",
+            "title": "Afternoon Cold Brew",
+            "local_date": today,
+            "occurred_at": f"{today}T14:45",
+            "metrics": {"caffeine_mg": 180},
+        },
+    )
+    client.post(
+        "/api/entries",
+        json={
+            "entry_type": "alcohol",
+            "title": "Pinot Noir",
+            "local_date": today,
+            "occurred_at": f"{today}T20:00",
+            "metrics": {"std_drinks": 1.5, "kcal": 190},
+        },
+    )
+
+    dash = client.get("/api/dashboard?days=30").json()
+    kpis = dash["kpis"]
+    assert kpis["today_fiber_g"] == 14.0
+    assert kpis["today_std_drinks"] == 1.5
+    assert kpis["today_late_caffeine_13"] is True
+    assert kpis["today_high_sodium"] is True
+    assert kpis["today_sodium_mg"] == 2450
+    assert kpis["today_caffeine_mg"] == 180
+
+
+def test_h5_per_med_event_id_undo_prn_and_recent_events(tmp_path: Path) -> None:
+    from datetime import date
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    today = date.today().isoformat()
+    m1 = client.post("/api/meds", json={"name": "Amlodipine", "dose": "5 mg", "schedule_slot": "morning"}).json()
+    m2 = client.post("/api/meds", json={"name": "Vitamin D3", "dose": "2000 IU", "schedule_slot": "morning"}).json()
+    m_prn = client.post("/api/meds", json={"name": "Ibuprofen", "dose": "200 mg", "schedule_slot": "prn"}).json()
+
+    # Log only m1 via POST /api/med-events (per-med toggle)
+    ev1 = client.post(
+        "/api/med-events",
+        json={
+            "regimen_id": m1["id"],
+            "med_name": m1["name"],
+            "dose": m1["dose"],
+            "schedule_slot": "morning",
+            "local_date": today,
+            "taken_at": f"{today}T08:05",
+        },
+    ).json()
+
+    # Log 1 PRN dose
+    ev_prn = client.post(
+        "/api/med-events",
+        json={
+            "regimen_id": m_prn["id"],
+            "med_name": m_prn["name"],
+            "dose": m_prn["dose"],
+            "schedule_slot": "prn",
+            "local_date": today,
+            "taken_at": f"{today}T14:20",
+        },
+    ).json()
+
+    dash = client.get("/api/dashboard?days=30").json()
+    morning_stack = next(s for s in dash["med_stacks"] if s["slot"] == "morning")
+    assert morning_stack["taken_count"] == 1
+    assert morning_stack["total_count"] == 2
+    by_id = {m["id"]: m for m in morning_stack["meds"]}
+    assert by_id[m1["id"]]["taken"] is True
+    assert by_id[m1["id"]]["today_event_id"] == ev1["id"]
+    assert by_id[m2["id"]]["taken"] is False
+    assert by_id[m2["id"]]["today_event_id"] == ""
+
+    assert len(dash["prn_meds"]) == 1
+    prn = dash["prn_meds"][0]
+    assert prn["id"] == m_prn["id"]
+    assert prn["today_count"] == 1
+    assert prn["latest_today_event_id"] == ev_prn["id"]
+    assert prn["latest_today_time"] == "14:20"
+
+    # Undo individual med and PRN dose via DELETE /api/med-events/{event_id}
+    assert client.delete(f"/api/med-events/{ev1['id']}").status_code == 200
+    assert client.delete(f"/api/med-events/{ev_prn['id']}").status_code == 200
+    dash2 = client.get("/api/dashboard?days=30").json()
+    morning2 = next(s for s in dash2["med_stacks"] if s["slot"] == "morning")
+    assert morning2["taken_count"] == 0
+    assert all(m["today_event_id"] == "" for m in morning2["meds"])
+    assert dash2["prn_meds"][0]["today_count"] == 0
+    assert dash2["prn_meds"][0]["latest_today_event_id"] == ""
+
+    # GET /api/meds returns recent_events for 30d adherence pills
+    med_res = client.get("/api/meds").json()
+    assert "recent_events" in med_res
+    assert isinstance(med_res["recent_events"], list)
+
+
+def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    for dom_id in (
+        'id="frequent-chips-wrap"',
+        'id="frequent-chips"',
+        'id="daily-guardrails"',
+        'id="bp-chart-mode"',
+        'id="sleep-chart-mode"',
+        'id="chart-checkin"',
+        'id="labs-latest-toggle"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+
+    # Charts module exports renderMiniSparkline and guards touch focus
+    assert "export function renderMiniSparkline(" in charts_js
+    assert 'if (lastPointerType === "touch") return;' in charts_js
+    assert "renderMiniSparkline" in app_js
+
+    # Zero native popup regressions & zero font: inherit on inputs
+    for bad in ("window.confirm(", "window.prompt(", "window.alert("):
+        assert bad not in app_js
+    input_rule = css[css.index("input, textarea, select {") : css.index("input:user-invalid")]
+    assert "font: inherit;" not in input_rule
+    assert "font-family: inherit;" in input_rule
+
+    # Modern Web Guidance <progress> separate vendor pseudo-elements (never grouped)
+    assert ".guardrail-progress::-webkit-progress-value" in css
+    assert ".guardrail-progress::-moz-progress-bar" in css
+    assert "::-webkit-progress-value,\n.guardrail-progress::-moz-progress-bar" not in css
+
 
 
 

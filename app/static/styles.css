@@ -1083,7 +1083,8 @@ kbd {
 /* ── Forms & Buttons ─────────────────────────────────────────────────────── */
 
 input, textarea, select {
-  font: inherit;
+  font-family: inherit;
+  line-height: inherit;
   font-size: max(1rem, 1em);
   color: var(--text);
   background: var(--bg);
@@ -2015,6 +2016,14 @@ thead th {
   .labs-table td:nth-child(5)::before { content: "Ref Range"; }
   .labs-table td:nth-child(6)::before { content: "Flag"; }
   .labs-table td:nth-child(7)::before { content: "Actions"; }
+
+  .labs-table tr.lab-history-row td {
+    display: block;
+    padding: 0.65rem 0.75rem;
+  }
+  .labs-table tr.lab-history-row td::before {
+    content: none;
+  }
 }
 
 /* ── Responsive Mobile PWA, Container Queries & Touch Targets ────────────── */
@@ -2200,6 +2209,515 @@ thead th {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+}
+
+/* ── H1–H7 Editorial Enhancements ────────────────────────────────────────── */
+
+/* H1: Frequent Quick-Repeat Chips under Omni-Log */
+.frequent-chips-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.6rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.frequent-chips-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.frequent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.frequent-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.24rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.79rem;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  max-width: 100%;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.frequent-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.frequent-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.frequent-chip[data-tl-type="meal"] .tl-type-dot,
+.frequent-chip[data-tl-type="caffeine"] .tl-type-dot,
+.frequent-chip[data-tl-type="alcohol"] .tl-type-dot {
+  background: var(--warm);
+}
+
+.frequent-chip[data-tl-type="activity"] .tl-type-dot {
+  background: var(--ok);
+}
+
+.frequent-chip[data-tl-type="water"] .tl-type-dot {
+  background: var(--accent);
+}
+
+.frequent-chip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 22ch;
+}
+
+.frequent-chip-meta,
+.frequent-chip-count {
+  font-size: 0.73rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* H2: KPI Stage Pill Row & Chart Segmented Pills */
+.kpi-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.kpi-stage-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.14rem 0.48rem;
+}
+
+.chart-card-head {
+  align-items: center;
+}
+
+.segmented-pills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  gap: 2px;
+}
+
+.segmented-pills button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.56rem;
+  border-radius: 999px;
+  cursor: pointer;
+  min-block-size: 24px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.segmented-pills button:hover {
+  color: var(--text);
+}
+
+.segmented-pills button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+/* H4: Today's Live Daily Guardrails Strip (Modern Web Guidance <progress>) */
+.guardrails-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.55rem 0.75rem;
+  padding: 0.75rem 0.95rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.guardrail-item {
+  display: grid;
+  gap: 0.26rem;
+  align-content: start;
+  --guardrail-fill: var(--accent);
+}
+
+.guardrail-item[data-tone="ok"]     { --guardrail-fill: var(--ok); }
+.guardrail-item[data-tone="warm"]   { --guardrail-fill: var(--warm); }
+.guardrail-item[data-tone="danger"] { --guardrail-fill: var(--danger); }
+
+.guardrail-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.guardrail-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guardrail-val {
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.guardrail-progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 7px;
+  border: 0 solid;
+  border-radius: 999px;
+  overflow: clip;
+  background: var(--surface-2);
+  box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.08);
+}
+
+.guardrail-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.guardrail-progress::-webkit-progress-value {
+  background: var(--guardrail-fill);
+  border-radius: 999px;
+  transition: inline-size 220ms ease;
+}
+
+.guardrail-progress::-moz-progress-bar {
+  background: var(--guardrail-fill);
+  border-radius: 999px;
+  transition: inline-size 220ms ease;
+}
+
+.guardrail-note {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
+.guardrail-note-ok { color: var(--ok); }
+.guardrail-note-warm { color: var(--warm); }
+.guardrail-note-danger { color: var(--danger); }
+
+/* H5: Per-Med Toggle Chips & PRN Quick-Log */
+.med-stack-block {
+  display: grid;
+  gap: 0.42rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.med-prn-block {
+  border-style: dashed;
+}
+
+.med-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.med-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.24rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.med-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.med-chip.is-taken {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.med-prn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.med-prn-undo {
+  padding-inline: 0.42rem;
+  font-size: 0.76rem;
+}
+
+/* H3: Labs Reference-Range Bar, Mini-Sparklines & Expandable History */
+.lab-bio-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.lab-history-toggle {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0.12rem 0.44rem;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-block-size: 22px;
+}
+
+.lab-history-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.lab-val-cell {
+  display: grid;
+  gap: 0.22rem;
+}
+
+.lab-val-main {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+}
+
+.lab-delta {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0.06rem 0.34rem;
+  border-radius: 5px;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+
+.lab-spark-btn {
+  appearance: none;
+  border: 0;
+  padding: 2px 3px;
+  margin: 0;
+  background: transparent;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-block-size: auto;
+}
+
+.lab-spark-btn:hover {
+  background: var(--surface-2);
+}
+
+.lab-sparkline-svg {
+  display: block;
+}
+
+.lab-ref-cell {
+  display: grid;
+  gap: 0.26rem;
+  min-width: 96px;
+}
+
+.lab-range-bar {
+  position: relative;
+  height: 7px;
+  width: 100%;
+  max-width: 120px;
+  min-width: 76px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  --range-marker: var(--ok);
+}
+
+.lab-range-bar[data-tone="warn"]   { --range-marker: var(--warm); }
+.lab-range-bar[data-tone="danger"] { --range-marker: var(--danger); }
+
+.lab-range-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--ok) 26%, transparent);
+  border-radius: 999px;
+}
+
+.lab-range-marker {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--range-marker);
+  border: 1.5px solid var(--surface);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--range-marker) 45%, transparent);
+}
+
+.lab-row-expanded td,
+.lab-row-expanded th {
+  border-bottom-color: transparent;
+}
+
+.lab-history-row td {
+  background: var(--surface-2);
+  padding: 0.65rem 0.9rem;
+}
+
+.lab-history-list {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.lab-history-heading {
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.lab-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.82rem;
+}
+
+/* H7: Day-Grouped Timeline, Daily Rollups, Visible Notes & Symptom Trigger Strip */
+.tl-day-group {
+  display: grid;
+  gap: 0.42rem;
+}
+
+.tl-day-group + .tl-day-group {
+  margin-top: 0.35rem;
+}
+
+.tl-day-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.28rem 0.15rem 0.2rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tl-day-title {
+  font-size: 0.81rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.tl-day-rollup {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.tl-day-rows {
+  display: grid;
+  gap: 0.42rem;
+}
+
+.timeline-note {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.4;
+  padding-inline-start: 0.55rem;
+  border-inline-start: 2px solid var(--border);
+}
+
+.tl-symptom-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.65rem;
+  padding: 0.34rem 0.55rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warm) 9%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warm) 32%, var(--border));
+  font-size: 0.78rem;
+}
+
+.tl-trigger-summary {
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .frequent-chip,
+  .med-chip,
+  .segmented-pills button,
+  .lab-history-toggle {
+    min-block-size: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guardrail-progress::-webkit-progress-value {
+    transition: none;
+  }
+  .guardrail-progress::-moz-progress-bar {
+    transition: none;
   }
 }
 

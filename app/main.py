@@ -1159,7 +1159,7 @@ def create_health_app(
     def list_meds(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         return {
             "meds": db.list_meds(user["id"]),
-            "recent_events": db.list_med_events(user["id"], limit=100),
+            "recent_events": db.list_med_events(user["id"], limit=500),
         }
 
     @app.post("/api/meds")
