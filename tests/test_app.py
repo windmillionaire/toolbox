@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v15 sync
-    assert '/static/styles.css?v=12"' in html
-    assert '/static/app.js?v=10"' in html
+    # Cache busting & SW v16 sync
+    assert '/static/styles.css?v=13"' in html
+    assert '/static/app.js?v=11"' in html
     assert 'from "./charts.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v15"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v16"' in sw_js
     for asset in (
-        '"/static/styles.css?v=12"',
+        '"/static/styles.css?v=13"',
         '"/static/markdown.js?v=2"',
         '"/static/charts.js?v=2"',
-        '"/static/app.js?v=10"',
+        '"/static/app.js?v=11"',
     ):
         assert asset in sw_js
 
@@ -1282,6 +1282,76 @@ def test_main_pane_tabs_bar_flex_shrink_guard() -> None:
     banner_match = re.search(r"(?m)^\.alert-banner, \.sample-banner\s*\{([^}]*)\}", styles_css)
     assert banner_match, ".alert-banner, .sample-banner rule missing in styles.css"
     assert "flex-shrink: 0;" in banner_match.group(1)
+
+
+def test_timeline_editorial_badges_muted_tags_and_sleep_pluralization() -> None:
+    import re
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # Unified editorial badge helpers & muted dot-separated tags in renderTimeline
+    assert "const TIMELINE_TYPE_LABELS = Object.freeze({" in app_js
+    assert 'createTimelineTypeBadge(e.entry_type, "entry")' in app_js
+    assert 'createTimelineTypeBadge(v.vital_type, "vital")' in app_js
+    assert "formatTimelineTags(e.tags, e.entry_type)" in app_js
+
+    rt_start = app_js.index("function renderTimeline()")
+    rt_end = app_js.index("function renderPlaybookTab(")
+    rt_body = app_js[rt_start:rt_end]
+    assert "vital_type.toUpperCase()" not in rt_body
+    assert "pill-ok" not in rt_body
+    assert "tag-chip" not in rt_body
+    assert 'tagsEl.className = "timeline-tags"' in rt_body
+    assert 'cleanTags.join(" · ")' in rt_body
+
+    # CSS contract for uniform compact editorial badges & muted tags
+    badge_match = re.search(r"(?m)^\.tl-type-badge\s*\{([^}]*)\}", styles_css)
+    assert badge_match, ".tl-type-badge rule missing in styles.css"
+    badge_block = badge_match.group(1)
+    for decl in (
+        "border-radius: 6px;",
+        "background: var(--surface-2);",
+        "border: 1px solid var(--border);",
+        "min-height: auto;",
+    ):
+        assert decl in badge_block, f"Missing {decl!r} in .tl-type-badge"
+    assert ".tl-type-dot {" in styles_css
+    assert ".timeline-tags {" in styles_css
+
+    # Execute actual JS helpers in Node to verify Title Case mapping, tag dedupe, and singular/plural wakeups
+    helper_start = app_js.index("const TIMELINE_TYPE_LABELS")
+    helper_end = app_js.index("async function copyTextSafe(")
+    helper_src = app_js[helper_start:helper_end]
+    node_check = (
+        helper_src
+        + "\n"
+        + """
+const assert = require("node:assert/strict");
+assert.equal(formatTimelineTypeLabel("bp"), "BP");
+assert.equal(formatTimelineTypeLabel("sleep"), "Sleep");
+assert.equal(formatTimelineTypeLabel("weight"), "Weight");
+assert.equal(formatTimelineTypeLabel("checkin"), "Check-in");
+assert.equal(formatTimelineTypeLabel("meal"), "Meal");
+assert.equal(formatTimelineTypeLabel("activity"), "Activity");
+assert.equal(formatTimelineTypeLabel("caffeine"), "Caffeine");
+assert.equal(formatTimelineTypeLabel("alcohol"), "Alcohol");
+assert.equal(formatTimelineTypeLabel("symptom"), "Symptom");
+assert.equal(formatTimelineTypeLabel("water"), "Water");
+assert.equal(formatTimelineTypeLabel("note"), "Note");
+assert.equal(formatTimelineTypeLabel("stretching"), "Stretching");
+assert.deepEqual(formatTimelineTags(["walking", "cardio"], "activity"), ["walking", "cardio"]);
+assert.deepEqual(formatTimelineTags(["coffee", "caffeine"], "caffeine"), ["coffee"]);
+assert.deepEqual(formatTimelineTags(["high_sodium", "High Sodium", "meal"], "meal"), ["high sodium"]);
+assert.equal(formatSleepSummary({ sleep_hours: 6, awakenings: 1 }), "6 hrs · 1 wakeup");
+assert.equal(formatSleepSummary({ sleep_hours: 7.5, awakenings: 2 }), "7.5 hrs · 2 wakeups");
+assert.equal(formatSleepSummary({ sleep_hours: 1, awakenings: 0 }), "1 hr");
+"""
+    )
+    res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node helper check failed: {res.stderr}"
 
 
 

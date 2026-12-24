@@ -156,13 +156,74 @@ function formatBpReading(systolic, diastolic, pulse = null) {
   return "Incomplete reading — click Edit";
 }
 
+const TIMELINE_TYPE_LABELS = Object.freeze({
+  bp: "BP",
+  sleep: "Sleep",
+  weight: "Weight",
+  checkin: "Check-in",
+  meal: "Meal",
+  activity: "Activity",
+  caffeine: "Caffeine",
+  alcohol: "Alcohol",
+  symptom: "Symptom",
+  water: "Water",
+  note: "Note",
+});
+
+function formatTimelineTypeLabel(rawType) {
+  const key = String(rawType || "").trim().toLowerCase();
+  if (!key) return "Note";
+  if (Object.hasOwn(TIMELINE_TYPE_LABELS, key)) return TIMELINE_TYPE_LABELS[key];
+  const clean = key.replaceAll("_", " ");
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+function createTimelineTypeBadge(rawType, kind = "entry") {
+  const key = String(rawType || "").trim().toLowerCase() || (kind === "vital" ? "vital" : "note");
+  const badge = document.createElement("span");
+  badge.className = "tl-type-badge";
+  badge.dataset.tlType = key;
+  badge.dataset.tlKind = kind === "vital" ? "vital" : "entry";
+
+  const dot = document.createElement("span");
+  dot.className = "tl-type-dot";
+  dot.setAttribute("aria-hidden", "true");
+
+  const label = document.createElement("span");
+  label.className = "tl-type-label";
+  label.textContent = formatTimelineTypeLabel(key);
+
+  badge.append(dot, label);
+  return badge;
+}
+
+function formatTimelineTags(tags, entryType = "") {
+  const typeNorm = String(entryType || "").trim().toLowerCase().replaceAll("_", " ");
+  const typeLabelNorm = formatTimelineTypeLabel(entryType).toLowerCase();
+  const seen = new Set();
+  const out = [];
+  for (const raw of tags || []) {
+    const clean = String(raw || "").trim().replaceAll("_", " ").replace(/\s+/g, " ");
+    if (!clean) continue;
+    const norm = clean.toLowerCase();
+    if (norm === typeNorm || norm === typeLabelNorm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(clean);
+  }
+  return out;
+}
+
 function formatSleepSummary(v) {
   const bits = [];
   if (v.sleep_hours !== null && v.sleep_hours !== undefined && v.sleep_hours !== "") {
-    bits.push(`${v.sleep_hours} hrs`);
+    const hrs = Number(v.sleep_hours);
+    bits.push(`${v.sleep_hours} ${hrs === 1 ? "hr" : "hrs"}`);
   }
   if (v.sleep_quality) bits.push(`quality ${v.sleep_quality}/5`);
-  if (v.awakenings) bits.push(`${v.awakenings} wakeups`);
+  if (v.awakenings) {
+    const n = Number(v.awakenings);
+    bits.push(`${v.awakenings} ${n === 1 ? "wakeup" : "wakeups"}`);
+  }
   if (v.hrv_ms !== null && v.hrv_ms !== undefined && v.hrv_ms !== "") bits.push(`HRV ${v.hrv_ms} ms`);
   if (v.resting_hr !== null && v.resting_hr !== undefined && v.resting_hr !== "") bits.push(`RHR ${v.resting_hr}`);
   return bits.length ? bits.join(" · ") : "Incomplete sleep log — click Edit";
@@ -1689,9 +1750,7 @@ function renderTimeline() {
 
       const left = document.createElement("div");
       left.className = "row-inline";
-      const typePill = document.createElement("span");
-      typePill.className = "pill";
-      typePill.textContent = e.entry_type;
+      const typePill = createTimelineTypeBadge(e.entry_type, "entry");
       const title = document.createElement("strong");
       title.textContent = e.title;
       const when = document.createElement("span");
@@ -1774,25 +1833,28 @@ function renderTimeline() {
       if (m.active_kcal) metricBits.push(`${Math.round(m.active_kcal)} active kcal`);
       if (m.avg_hr) metricBits.push(`${Math.round(m.avg_hr)} avg HR`);
       if (m.caffeine_mg) metricBits.push(`~${Math.round(m.caffeine_mg)} mg caffeine`);
-      if (m.std_drinks) metricBits.push(`${m.std_drinks} std drinks`);
+      if (m.std_drinks) {
+        const drinks = Number(m.std_drinks);
+        metricBits.push(`${m.std_drinks} ${drinks === 1 ? "std drink" : "std drinks"}`);
+      }
       if (m.severity_1_5) metricBits.push(`severity ${m.severity_1_5}/5`);
 
-      if (metricBits.length || (e.tags && e.tags.length)) {
+      const cleanTags = formatTimelineTags(e.tags, e.entry_type);
+      if (metricBits.length || cleanTags.length) {
         const sub = document.createElement("div");
-        sub.className = "row-between";
-        const mEl = document.createElement("span");
-        mEl.className = "muted num";
-        mEl.style.fontSize = "0.82rem";
-        mEl.textContent = metricBits.join(" · ");
-        const tagsWrap = document.createElement("div");
-        tagsWrap.className = "tag-list";
-        for (const t of e.tags || []) {
-          const chip = document.createElement("span");
-          chip.className = "tag-chip";
-          chip.textContent = t.replaceAll("_", " ");
-          tagsWrap.append(chip);
+        sub.className = "timeline-sub";
+        if (metricBits.length) {
+          const mEl = document.createElement("span");
+          mEl.className = "timeline-metrics num";
+          mEl.textContent = metricBits.join(" · ");
+          sub.append(mEl);
         }
-        sub.append(mEl, tagsWrap);
+        if (cleanTags.length) {
+          const tagsEl = document.createElement("span");
+          tagsEl.className = "timeline-tags";
+          tagsEl.textContent = cleanTags.join(" · ");
+          sub.append(tagsEl);
+        }
         row.append(sub);
       }
     } else {
@@ -1801,9 +1863,7 @@ function renderTimeline() {
       top.className = "row-between";
       const left = document.createElement("div");
       left.className = "row-inline";
-      const pill = document.createElement("span");
-      pill.className = "pill pill-ok";
-      pill.textContent = v.vital_type.toUpperCase();
+      const pill = createTimelineTypeBadge(v.vital_type, "vital");
       const summary = document.createElement("strong");
       summary.className = "num";
       if (v.vital_type === "weight") {
@@ -1841,7 +1901,7 @@ function renderTimeline() {
         const snapshot = v;
         scheduleUndoableDelete({
           key: `vital:${v.id}`,
-          label: `${v.vital_type.toUpperCase()} (${v.local_date})`,
+          label: `${formatTimelineTypeLabel(v.vital_type)} (${v.local_date})`,
           deleteUrl: `/api/vitals/${v.id}`,
           removeLocal: () => {
             state.vitals = state.vitals.filter((x) => x.id !== v.id);
@@ -3021,7 +3081,7 @@ function openEditVitalDialog(vital) {
   const dlg = $("edit-vital-dialog");
   const prof = currentProfile();
   const metric = isMetric(prof);
-  $("edit-vital-dialog-title").textContent = `Edit ${vital.vital_type.toUpperCase()} Vital`;
+  $("edit-vital-dialog-title").textContent = `Edit ${formatTimelineTypeLabel(vital.vital_type)} Vital`;
   $("vf-id").value = vital.id;
   $("vf-type").value = vital.vital_type;
   $("vf-recorded").value = toDatetimeLocalValue(vital.recorded_at, vital.local_date);

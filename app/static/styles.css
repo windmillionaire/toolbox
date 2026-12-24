@@ -1390,7 +1390,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .btn-icon { padding-block: 0.48rem; }
   .pill { padding-block: 0.42rem; }
   .filter-pills button { padding-block: 0.52rem; }
-  .tag-chip, .step-chip { padding-block: 0.32rem; }
+  .step-chip { padding-block: 0.32rem; }
   .tab-badge { padding-block: 0.26rem; }
 }
 
@@ -1494,16 +1494,101 @@ button.dot-day-btn:hover {
 
 .tag-chip {
   font-size: 0.75rem;
-  padding: 0.08rem 0.45rem;
+  padding: 0.16rem 0.48rem;
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--muted);
   text-box: trim-both cap alphabetic;
 }
 
+@supports (text-box: trim-both cap alphabetic) {
+  .tag-chip {
+    padding-block: 0.32rem;
+  }
+}
+
 .timeline-list {
   display: grid;
   gap: 0.5rem;
+}
+
+.tl-type-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.36rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  min-height: auto;
+  min-block-size: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tl-type-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--muted);
+}
+
+.tl-type-badge[data-tl-kind="vital"] .tl-type-dot {
+  background: var(--accent);
+}
+
+.tl-type-badge[data-tl-type="meal"] .tl-type-dot,
+.tl-type-badge[data-tl-type="caffeine"] .tl-type-dot,
+.tl-type-badge[data-tl-type="alcohol"] .tl-type-dot {
+  background: var(--warm);
+}
+
+.tl-type-badge[data-tl-type="activity"] .tl-type-dot {
+  background: var(--ok);
+}
+
+.tl-type-badge[data-tl-type="symptom"] .tl-type-dot {
+  background: var(--danger);
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .tl-type-badge {
+    padding-block: 0.32rem;
+  }
+  .tl-type-label {
+    text-box: trim-both cap alphabetic;
+  }
+}
+
+@media (forced-colors: active) {
+  .tl-type-dot {
+    background: CanvasText;
+  }
+}
+
+.timeline-sub {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.85rem;
+  flex-wrap: wrap;
+}
+
+.timeline-metrics {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.timeline-tags {
+  font-size: 0.8rem;
+  color: var(--muted);
 }
 
 /* ── Charts ──────────────────────────────────────────────────────────────── */
