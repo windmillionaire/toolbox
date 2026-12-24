@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=22";
-import { renderMarkdown } from "/static/markdown.js?v=22";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=23";
+import { renderMarkdown } from "/static/markdown.js?v=23";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=22";
+} from "/static/offline_queue.js?v=23";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -117,6 +117,23 @@ function llcLabel() {
 
 function scopeLabel(scope) {
   return scope === "llc" ? llcLabel() : (scope === "personal" ? "Personal" : "Any");
+}
+
+const BADGE_ACRONYMS = new Set(["cc", "atm", "ach", "irs", "ai", "csv", "ytd", "fi", "usd"]);
+
+function formatBadgeLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  return s
+    .replaceAll("_", " ")
+    .split(/\s+/)
+    .map((word) => {
+      const low = word.toLowerCase();
+      if (low === "llc") return llcLabel();
+      if (BADGE_ACRONYMS.has(low)) return low.toUpperCase();
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(" ");
 }
 
 function syncEntityLabels() {
@@ -851,7 +868,7 @@ function updateOfflineUi() {
 
   if (pill) {
     if (pendingCount > 0) {
-      pill.textContent = `${pendingCount} queued`;
+      pill.textContent = `${pendingCount} Queued`;
       pill.hidden = false;
     } else if (state.offlineMode) {
       pill.textContent = "Offline";
@@ -1587,7 +1604,7 @@ function syncTimeframeControls() {
   if (tfSel && tfSel.value !== state.timeframe) tfSel.value = state.timeframe;
 
   $("sample-banner").hidden = !ov.is_sample_data;
-  $("topbar-spend-pill").textContent = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} base · ${ov.timeframe_label}`;
+  $("topbar-spend-pill").textContent = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Base · ${ov.timeframe_label}`;
 
   const scopeTitle = state.scope === "combined" ? `Combined (Personal + ${llcLabel()})` : scopeLabel(state.scope);
   const winCap = $("overview-window-caption");
@@ -1708,7 +1725,7 @@ function renderOverview() {
       h3.textContent = title;
       const badge = document.createElement("span");
       badge.className = `pill ${badgeClass} num`;
-      badge.textContent = `${fmtUsd(d.total_usd || 0)} total`;
+      badge.textContent = `${fmtUsd(d.total_usd || 0)} Total`;
       head.append(h3, badge);
 
       const line1 = document.createElement("div");
@@ -1797,7 +1814,7 @@ function renderPortfolioRunwayStrip() {
 
   const metaEl = $("portfolio-runway-meta");
   if (metaEl) {
-    metaEl.textContent = `${fmtUsd(totInv)} investable · as of ${p.as_of_date || "latest"}`;
+    metaEl.textContent = `${fmtUsd(totInv)} Investable · As of ${p.as_of_date || "Latest"}`;
   }
   const samplePill = $("portfolio-runway-sample-pill");
   if (samplePill) samplePill.hidden = !p.is_sample_portfolio;
@@ -2116,7 +2133,7 @@ function renderMonthlyTrendSection() {
   title.textContent = `${formatMonthLabel(entry.month)} — Top Categories`;
   const totalPill = document.createElement("span");
   totalPill.className = "pill pill-accent num";
-  totalPill.textContent = `${fmtUsd(entry.total_usd)} spend`;
+  totalPill.textContent = `${fmtUsd(entry.total_usd)} Spend`;
   titleRow.append(title, totalPill);
 
   const metaParts = [];
@@ -2507,9 +2524,9 @@ function renderTriageCard() {
   $("dismiss-opaque-btn").hidden = opCnt === 0;
 
   const summaryParts = [];
-  if (uncatCnt > 0 || (opCnt === 0 && dupCnt === 0)) summaryParts.push(`${uncatCnt} uncategorized`);
-  if (opCnt > 0) summaryParts.push(`${opCnt} opaque ≥ ${fmtUsd(triage.opaque_threshold_usd)}`);
-  if (dupCnt > 0) summaryParts.push(`${dupCnt} duplicate${dupCnt === 1 ? "" : "s"}`);
+  if (uncatCnt > 0 || (opCnt === 0 && dupCnt === 0)) summaryParts.push(`${uncatCnt} Uncategorized`);
+  if (opCnt > 0) summaryParts.push(`${opCnt} Opaque ≥ ${fmtUsd(triage.opaque_threshold_usd)}`);
+  if (dupCnt > 0) summaryParts.push(`${dupCnt} Duplicate${dupCnt === 1 ? "" : "s"}`);
   $("triage-summary-pill").textContent = summaryParts.join(" · ");
   $("triage-body").hidden = !state.triageExpanded;
   $("toggle-triage-body-btn").textContent = state.triageExpanded ? "Collapse" : "Expand";
@@ -2907,12 +2924,12 @@ function syncTxBulkBar() {
         }
         totalEl.hidden = false;
         if (outflows > 0 && inflows === 0) {
-          totalEl.textContent = `${fmtExactUsd(outflows)} total`;
+          totalEl.textContent = `${fmtExactUsd(outflows)} Total`;
         } else if (inflows > 0 && outflows === 0) {
-          totalEl.textContent = `+${fmtExactUsd(inflows)} inflow`;
+          totalEl.textContent = `+${fmtExactUsd(inflows)} Inflow`;
         } else {
           const netSpend = outflows - inflows;
-          totalEl.textContent = `Net ${fmtExactUsd(netSpend)} (${fmtExactUsd(outflows)} out · +${fmtExactUsd(inflows)} in)`;
+          totalEl.textContent = `Net ${fmtExactUsd(netSpend)} (${fmtExactUsd(outflows)} Out · +${fmtExactUsd(inflows)} In)`;
         }
       } else {
         totalEl.hidden = true;
@@ -3017,10 +3034,9 @@ function renderTransactionsTable() {
   if (monthChip) {
     if (state.txFilters.month) {
       monthChip.hidden = false;
-      monthChip.replaceChildren(
-        document.createTextNode(formatMonthLabel(state.txFilters.month)),
-        makeSvgIcon("x"),
-      );
+      const monthLabel = document.createElement("span");
+      monthLabel.textContent = formatMonthLabel(state.txFilters.month);
+      monthChip.replaceChildren(monthLabel, makeSvgIcon("x"));
     } else {
       monthChip.hidden = true;
     }
@@ -3063,7 +3079,7 @@ function renderTransactionsTable() {
     mTitle.textContent = p.merchant_name || "Queued transaction";
     const badge = document.createElement("span");
     badge.className = "pill pill-queued";
-    badge.textContent = "Queued offline";
+    badge.textContent = "Queued Offline";
     mHead.append(mTitle, badge);
     mBox.append(mHead);
     if (p.memo) {
@@ -3084,7 +3100,7 @@ function renderTransactionsTable() {
 
     const tdFlow = document.createElement("td");
     tdFlow.dataset.label = "Flow & Scope";
-    const fMeta = [p.flow_kind || "expense", scopeLabel(p.entity_scope || "personal")];
+    const fMeta = [formatBadgeLabel(p.flow_kind || "expense"), scopeLabel(p.entity_scope || "personal")];
     if (p.is_one_off) fMeta.push("One-off");
     tdFlow.textContent = fMeta.join(" · ");
 
@@ -3264,7 +3280,7 @@ function renderTransactionsTable() {
     } else {
       const badge = document.createElement("span");
       badge.className = "pill muted";
-      badge.textContent = tx.transfer_subtype ? tx.transfer_subtype.replaceAll("_", " ") : tx.flow_kind;
+      badge.textContent = formatBadgeLabel(tx.transfer_subtype || tx.flow_kind);
       tdCat.append(badge);
     }
 
@@ -3894,7 +3910,7 @@ function renderRulesManager() {
 
   const ui = state.rulesUi;
   const allRules = state.rules || [];
-  $("rules-count-pill").textContent = `${allRules.length.toLocaleString()} rule${allRules.length === 1 ? "" : "s"}`;
+  $("rules-count-pill").textContent = `${allRules.length.toLocaleString()} Rule${allRules.length === 1 ? "" : "s"}`;
 
   // Sync category filter dropdown without clobbering current selection
   const catSel = $("rules-category-filter");
@@ -4017,14 +4033,13 @@ function renderRulesManager() {
     pill.className = "pill";
     if (r.category_color) {
       const dot = document.createElement("span");
-      dot.className = "swatch";
-      dot.style.width = "7px";
-      dot.style.height = "7px";
-      dot.style.borderRadius = "50%";
+      dot.className = "badge-dot";
       dot.style.background = r.category_color;
       pill.append(dot);
     }
-    pill.append(document.createTextNode(r.category_name || r.flow_kind || "Rule"));
+    const pillLabel = document.createElement("span");
+    pillLabel.textContent = r.category_name || formatBadgeLabel(r.flow_kind) || "Rule";
+    pill.append(pillLabel);
     mCell.append(makeSvgIcon("arrow-right"), pill);
     tdMap.append(mCell);
 
@@ -4034,8 +4049,6 @@ function renderRulesManager() {
     const scPill = document.createElement("span");
     const scVal = r.account_scope || "any";
     scPill.className = `pill ${scVal === "llc" ? "pill-llc" : ""}`;
-    scPill.style.fontSize = "0.72rem";
-    scPill.style.padding = "0.12rem 0.45rem";
     scPill.textContent = scopeLabel(scVal);
     tdScope.append(scPill);
 
@@ -4044,7 +4057,7 @@ function renderRulesManager() {
     tdSrc.dataset.label = "Source";
     tdSrc.className = "muted";
     tdSrc.style.fontSize = "0.78rem";
-    tdSrc.textContent = r.source === "user" ? "Manual" : (r.source || "ai").toUpperCase();
+    tdSrc.textContent = r.source === "user" ? "Manual" : formatBadgeLabel(r.source || "ai");
 
     // Added date
     const tdDate = document.createElement("td");
@@ -4149,7 +4162,7 @@ function renderPortfolioBridge() {
   pill.hidden = false;
   if (!p.found) {
     pill.className = "pill muted portfolio-pill-link";
-    pill.textContent = p.connected ? "Portfolio: No user data" : "Portfolio: Offline";
+    pill.textContent = p.connected ? "Portfolio: No User Data" : "Portfolio: Offline";
     const div = document.createElement("p");
     div.className = "muted";
     div.textContent = p.reason || "No Portfolio Planner summary found for your email.";
@@ -4298,7 +4311,7 @@ function isAccountCompatibleWithDialect(acc, dialect) {
 
 function matchAccountForCsv(info, accounts, fallbackAccountId) {
   if (!accounts.length) {
-    return { accountId: "", confident: false, reason: "No accounts configured", compatibleCount: 0 };
+    return { accountId: "", confident: false, reason: "No Accounts Configured", compatibleCount: 0 };
   }
   const fnameLow = info.name.toLowerCase();
   const searchText = `${info.name} ${info.preamble}`;
@@ -4308,7 +4321,7 @@ function matchAccountForCsv(info, accounts, fallbackAccountId) {
     return {
       accountId: fallbackAccountId || accounts[0].id,
       confident: false,
-      reason: info.dialect ? `No matching ${CSV_DIALECT_LABELS[info.dialect] || info.dialect} account` : "Select account",
+      reason: info.dialect ? `No Matching ${CSV_DIALECT_LABELS[info.dialect] || info.dialect}` : "Select Account",
       compatibleCount: 0,
     };
   }
@@ -4336,10 +4349,10 @@ function matchAccountForCsv(info, accounts, fallbackAccountId) {
     }
     if (/\b(llc|business|biz)\b/i.test(fnameLow) && acc.entity_scope === "llc") {
       score += 14;
-      reasons.push("LLC filename");
+      reasons.push(`${llcLabel()} Filename`);
     } else if (/\bpersonal\b/i.test(fnameLow) && acc.entity_scope === "personal") {
       score += 10;
-      reasons.push("Personal filename");
+      reasons.push("Personal Filename");
     }
     if (acc.id === fallbackAccountId) {
       score += 2;
@@ -4357,11 +4370,11 @@ function matchAccountForCsv(info, accounts, fallbackAccountId) {
   let reason = top.reason;
   if (!reason) {
     if (uniqueCompatible && info.dialect && info.dialect !== "generic_csv") {
-      reason = `Auto-matched ${CSV_DIALECT_LABELS[info.dialect]}`;
+      reason = `Auto-Matched ${CSV_DIALECT_LABELS[info.dialect]}`;
     } else if (info.dialect === "generic_csv") {
-      reason = "Using selected account";
+      reason = "Selected Account";
     } else if (!confident) {
-      reason = "Confirm target account";
+      reason = "Confirm Account";
     } else {
       reason = `Matched ${CSV_DIALECT_LABELS[info.dialect] || "CSV"}`;
     }
@@ -4420,7 +4433,7 @@ function renderCsvRoutingPanel() {
     }
     const rPill = document.createElement("span");
     rPill.className = `pill ${route.confident ? "pill-ok" : "pill-warm"}`;
-    rPill.textContent = route.reason || "Select account";
+    rPill.textContent = route.reason || "Select Account";
     badges.append(rPill);
     fBox.append(nameEl, badges);
 
@@ -4441,7 +4454,7 @@ function renderCsvRoutingPanel() {
         state.accounts.find((a) => a.id === sel.value) || {},
         route.dialect,
       );
-      route.reason = route.confident ? "Selected manually" : "Format mismatch warning";
+      route.reason = route.confident ? "Selected Manually" : "Format Mismatch";
       renderCsvRoutingPanel();
     });
 
@@ -4616,10 +4629,17 @@ function renderAiCategorizeCard() {
   card.hidden = !shouldShow;
   if (!shouldShow) return;
 
-  $("ai-cat-count-pill").textContent = state.swarmRunning
-    ? "● Workers running..."
-    : `${savedCnt} saved suggestion${savedCnt === 1 ? "" : "s"}`;
-  $("ai-cat-count-pill").className = `pill ${state.swarmRunning ? "pill-warm" : "pill-accent"}`;
+  const aiCountPill = $("ai-cat-count-pill");
+  aiCountPill.className = `pill ${state.swarmRunning ? "pill-warm" : "pill-accent"}`;
+  if (state.swarmRunning) {
+    const dot = document.createElement("span");
+    dot.className = "badge-dot";
+    const lblSpan = document.createElement("span");
+    lblSpan.textContent = "Workers Running…";
+    aiCountPill.replaceChildren(dot, lblSpan);
+  } else {
+    aiCountPill.textContent = `${savedCnt} Saved Suggestion${savedCnt === 1 ? "" : "s"}`;
+  }
   $("categorize-results-wrap").classList.toggle("is-busy", state.swarmRunning);
   $("cat-start-swarm-btn").textContent = savedCnt > 0 ? "Re-run on Unknowns" : "Run AI Categorize";
   $("cat-start-swarm-btn").hidden = state.swarmRunning || uncatCnt === 0;
@@ -4676,7 +4696,13 @@ async function startCategorizeSwarm() {
   $("cat-start-swarm-btn").hidden = true;
   $("cat-cancel-swarm-btn").hidden = false;
   $("cat-clear-all-btn").hidden = true;
-  $("ai-cat-count-pill").textContent = "Workers running...";
+  const aiCountPill = $("ai-cat-count-pill");
+  aiCountPill.className = "pill pill-warm";
+  const runDot = document.createElement("span");
+  runDot.className = "badge-dot";
+  const runLabel = document.createElement("span");
+  runLabel.textContent = "Workers Running…";
+  aiCountPill.replaceChildren(runDot, runLabel);
 
   const progress = $("categorize-progress-box");
   progress.hidden = false;
@@ -4850,7 +4876,7 @@ function renderCategorizeSuggestions() {
     confHead.className = "cat-conf-head";
     const confPill = document.createElement("span");
     confPill.className = `pill ${s.confidence === "high" ? "pill-ok" : s.confidence === "low" ? "pill-warm" : ""}`;
-    confPill.textContent = s.confidence;
+    confPill.textContent = formatBadgeLabel(s.confidence || "medium");
     confHead.append(confPill);
     if (s.id) {
       const disBtn = document.createElement("button");
@@ -5118,7 +5144,7 @@ async function openMerchantDrilldown(merchantRef) {
       ? Number(summary.avg_expense_usd || 0)
       : (rows.length ? rows.reduce((acc, r) => acc + Math.abs(Number(r.amount_usd || 0)), 0) / rows.length : 0);
 
-    $("inspect-rows-pill").textContent = `${totalCount} tx · ${fmtUsd(allTimeTotal)} all-time`;
+    $("inspect-rows-pill").textContent = `${totalCount} Tx · ${fmtUsd(allTimeTotal)} All-Time`;
 
     if (statsEl && rows.length) {
       statsEl.hidden = false;
@@ -5171,8 +5197,8 @@ async function openInspectRowsDialog(suggestion) {
   inspectRuleSampleTx = null;
 
   $("inspect-rows-title").textContent = suggestion.clean_name || suggestion.merchant_key;
-  $("inspect-rows-pill").textContent = `${suggestion.tx_count} tx · ${fmtUsd(suggestion.total_usd)}`;
-  $("inspect-rows-sub").textContent = `Exact uncategorized rows matching "${suggestion.merchant_key}" (${suggestion.entity_scope.toUpperCase()}) — changes save immediately.`;
+  $("inspect-rows-pill").textContent = `${suggestion.tx_count} Tx · ${fmtUsd(suggestion.total_usd)}`;
+  $("inspect-rows-sub").textContent = `Exact uncategorized rows matching "${suggestion.merchant_key}" (${scopeLabel(suggestion.entity_scope)}) — changes save immediately.`;
   if (statsEl) {
     statsEl.hidden = true;
     statsEl.replaceChildren();
@@ -5192,7 +5218,7 @@ async function openInspectRowsDialog(suggestion) {
     const res = await api(`/api/transactions?${params.toString()}`);
     const rows = res.transactions || [];
     const totalExact = rows.reduce((acc, r) => acc + Math.abs(Number(r.amount_usd || 0)), 0);
-    $("inspect-rows-pill").textContent = `${rows.length} tx · ${fmtUsd(totalExact)}`;
+    $("inspect-rows-pill").textContent = `${rows.length} Tx · ${fmtUsd(totalExact)}`;
     statusEl.textContent = rows.length ? "Edit any row individually below, or click Done to return." : "All rows in this group are already categorized!";
     renderInspectDialogRows(rows, tbody, statusEl, "No remaining uncategorized rows in this group.");
   } catch (err) {

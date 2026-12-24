@@ -83,7 +83,7 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
         const isUp = pct > 0;
         const drift = document.createElement("span");
         drift.className = `pill pill-drift ${isUp ? "pill-drift-up" : "pill-drift-down"} num`;
-        drift.textContent = `${isUp ? "+" : ""}${pct}% vs 3M avg`;
+        drift.textContent = `${isUp ? "+" : ""}${pct}% vs 3M Avg`;
         if (c.baseline_3m_avg_usd !== null && c.baseline_3m_avg_usd !== undefined) {
           const paceStr = c.recent_pace_usd !== null && c.recent_pace_usd !== undefined
             ? `${fmtUsd(c.recent_pace_usd)}/mo`

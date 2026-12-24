@@ -89,12 +89,19 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v22" in sw_text
-    assert "spending-tracker-data-v22" in sw_text
+    assert "spending-tracker-shell-v23" in sw_text
+    assert "spending-tracker-data-v23" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
-    assert "/static/offline_queue.js?v=22" in sw_text
+    for asset in (
+        "/static/styles.css?v=23",
+        "/static/markdown.js?v=23",
+        "/static/charts.js?v=23",
+        "/static/offline_queue.js?v=23",
+        "/static/app.js?v=23",
+    ):
+        assert asset in sw_text
 
     r_manifest = client.get("/manifest.json")
     assert r_manifest.status_code == 200
@@ -229,7 +236,7 @@ def test_extract_receipt_with_mocked_extractor_and_normalizer(tmp_path: Path) ->
     assert norm_edge["entity_scope"] == "llc"
 
 
-def test_stage3_frontend_contracts_and_v22_assets() -> None:
+def test_stage3_frontend_contracts_and_v23_assets() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
@@ -237,19 +244,35 @@ def test_stage3_frontend_contracts_and_v22_assets() -> None:
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=22 with zero stale ?v=21, ?v=20, or ?v=19
-    for stale in ("?v=19", "?v=20", "?v=21"):
+    # Cache-bust bumped cleanly to ?v=23 with zero stale ?v=22, ?v=21, ?v=20, or ?v=19
+    for stale in ("?v=19", "?v=20", "?v=21", "?v=22"):
         assert stale not in html
         assert stale not in js
         assert stale not in sw
-    assert "/static/styles.css?v=22" in html
-    assert "/static/app.js?v=22" in html
+    assert "/static/styles.css?v=23" in html
+    assert "/static/app.js?v=23" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html
     assert 'id="offline-queue-banner"' in html
     assert 'id="overview-ask-advisor-btn"' in html
     assert 'id="tx-ask-advisor-btn"' in html
+
+    # Editorial Badge & Pill Contract (§1): crisp 6px badges, restrained semantic tints, 999px counters only
+    assert "padding: 0.36rem 0.6rem" not in css
+    assert "padding: 0.2rem 0.5rem;" in css
+    assert "border-radius: 6px;" in css
+    assert "min-height: auto;" in css
+    assert "padding-block: 0.28rem;" in css
+    assert "padding-block: 0.22rem;" in css
+    assert "text-box: trim-both cap alphabetic;" in css
+    assert ".pill > span:not(.badge-dot):not(.swatch)" in css
+    assert ".tx-total-chip > span" in css
+    for tok in ("--accent", "--ok", "--warm", "--danger", "--llc"):
+        assert f"color-mix(in srgb, var({tok}) 12%, var(--surface))" in css
+        assert f"color-mix(in srgb, var({tok}) 32%, var(--border))" in css
+    # Only scrollbar thumb and Type C .tab-badge use 999px
+    assert css.count("border-radius: 999px") == 2
 
     # S1-S7 key DOM hooks
     for dom_id in (

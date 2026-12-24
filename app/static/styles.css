@@ -703,20 +703,40 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.25rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;
+  min-height: auto;
+  min-block-size: auto;
+  white-space: nowrap;
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
 }
 
+.pill.muted,
+.badge.muted {
+  color: var(--muted);
+}
+
+.badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
 @supports (text-box: trim-both cap alphabetic) {
   .pill,
   .badge {
-    padding: 0.36rem 0.6rem;
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .pill > span:not(.badge-dot):not(.swatch),
+  .badge > span:not(.badge-dot):not(.swatch) {
     text-box: trim-both cap alphabetic;
   }
 }
@@ -725,34 +745,49 @@ button.pill {
   cursor: pointer;
 }
 
+button.pill:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
 .pill-accent {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  color: var(--accent);
+}
+
+button.pill.pill-accent {
   background: var(--accent);
-  border-color: transparent;
+  border-color: var(--accent);
   color: var(--accent-fg);
 }
 
-.pill-ok {
-  background: var(--ok);
-  border-color: transparent;
-  color: var(--ok-fg);
+button.pill.pill-accent:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
-.pill-warm {
-  background: var(--warm);
-  border-color: transparent;
-  color: var(--warm-fg);
+.pill-ok {
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  color: var(--ok);
+}
+
+.pill-warm,
+.pill-warn {
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
+  color: var(--warm);
 }
 
 .pill-danger {
-  background: var(--danger);
-  border-color: transparent;
-  color: var(--danger-fg);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+  color: var(--danger);
 }
 
 .pill-llc {
-  background: var(--llc);
-  border-color: transparent;
-  color: var(--llc-fg);
+  background: color-mix(in srgb, var(--llc) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--llc) 32%, var(--border));
+  color: var(--llc);
 }
 
 .segmented {
@@ -1001,8 +1036,6 @@ button.pill {
 .chat-model-pill {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  font-weight: 500;
   color: var(--muted);
 }
 
@@ -1077,12 +1110,34 @@ button.pill {
 }
 
 .step-chip {
-  font-size: 0.72rem;
-  font-family: var(--font-mono);
-  padding: 0.14rem 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.5rem;
   border-radius: 6px;
+  border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  min-height: auto;
+  min-block-size: auto;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .step-chip {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .step-chip > span {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .proposal-card {
@@ -1280,16 +1335,31 @@ button.pill {
 }
 
 .tab-badge {
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 0.38rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  min-height: auto;
+  min-block-size: auto;
+  padding: 0.12rem 0.4rem;
   border-radius: 999px;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   background: var(--warm);
   color: var(--warm-fg);
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .tab-badge {
+    padding-block: 0.22rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .tab-badge > span {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .panel-body {
@@ -1410,27 +1480,19 @@ button.pill {
 }
 
 .pill-drift {
-  font-size: 0.72rem;
-  padding: 0.14rem 0.48rem;
-  white-space: nowrap;
-}
-
-@supports (text-box: trim-both cap alphabetic) {
-  .pill-drift {
-    padding: 0.24rem 0.48rem;
-  }
+  flex-shrink: 0;
 }
 
 .pill-drift-up {
-  background: var(--warm-soft);
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
   color: var(--warm);
-  border-color: color-mix(in srgb, var(--warm) 42%, var(--border));
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
 }
 
 .pill-drift-down {
-  background: var(--ok-soft);
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
   color: var(--ok);
-  border-color: color-mix(in srgb, var(--ok) 42%, var(--border));
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
 }
 
 .cat-bar-head {
@@ -1451,7 +1513,7 @@ button.pill {
 
 .cat-bar-track {
   height: 10px;
-  border-radius: 999px;
+  border-radius: 5px;
   background: var(--surface-2);
   overflow: hidden;
   display: flex;
@@ -1918,15 +1980,28 @@ button.pill {
 .tx-total-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.28rem;
-  padding: 0.14rem 0.52rem;
-  border-radius: 999px;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 600;
+  line-height: 1.2;
+  min-height: auto;
+  min-block-size: auto;
   color: var(--text);
   white-space: nowrap;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .tx-total-chip {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .tx-total-chip > span {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .tx-total-chip-label {
@@ -1935,8 +2010,8 @@ button.pill {
 }
 
 .tx-total-chip-inflow {
-  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
-  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
   color: var(--ok);
 }
 
@@ -1996,10 +2071,8 @@ button.pill {
 }
 
 .triage-dup-tag {
-  font-weight: 700;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  font-weight: 600;
+  font-size: 0.75rem;
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -2394,9 +2467,7 @@ tbody tr:hover {
 }
 
 .tx-table-compact .tx-flow-row .pill {
-  padding: 0.14rem 0.46rem;
-  font-size: 0.72rem;
-  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tx-table-compact .tx-amt-td {
@@ -2554,15 +2625,6 @@ tbody tr:hover {
 
 .cat-chip-scope {
   flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 0.72rem;
-  padding: 0.16rem 0.48rem;
-}
-
-@supports (text-box: trim-both cap alphabetic) {
-  .cat-chip-scope {
-    padding: 0.28rem 0.48rem;
-  }
 }
 
 .cat-chip-actions {
@@ -2851,17 +2913,32 @@ dialog::backdrop {
 }
 
 .cat-inspect-btn {
-  padding: 0.08rem 0.4rem;
-  font-size: 0.74rem;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  min-height: auto;
+  min-block-size: auto;
+  white-space: nowrap;
   color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  border-radius: 5px;
-  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   cursor: pointer;
 }
 
+@supports (text-box: trim-both cap alphabetic) {
+  .cat-inspect-btn {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+}
+
 .cat-inspect-btn:hover {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
 }
 
 .cat-conf-head {
@@ -3049,10 +3126,8 @@ dialog::backdrop {
 }
 
 .cat-picker-option-tag {
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
   flex-shrink: 0;
 }
 
@@ -3196,9 +3271,9 @@ dialog::backdrop {
 }
 
 .pill-queued {
-  background: color-mix(in srgb, var(--warm) 18%, var(--surface));
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
   color: var(--warm);
-  border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--border));
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
 }
 
 .tx-quick-capture {
