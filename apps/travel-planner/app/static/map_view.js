@@ -1,10 +1,6 @@
-/* Interactive Leaflet + OpenStreetMap pin/route viewer + Google/Apple Maps deep links. */
+/* Interactive Leaflet + OpenStreetMap pin/route viewer + Google Maps deep links. */
 
-import {
-  appleMapsDirectionsUrl,
-  googleMapsDirectionsUrl,
-  googleMapsSearchUrl,
-} from "/static/travel_utils.js?v=8";
+import { googleMapsSearchUrl } from "/static/travel_utils.js?v=10";
 
 let activeMap = null;
 
@@ -169,25 +165,7 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
 
     const linksWrap = document.createElement("div");
     linksWrap.className = "map-popup-links";
-    const dirUrl = googleMapsDirectionsUrl({ name: pt.label, address: pt.address, lat: pt.lat, lng: pt.lng });
-    const appleUrl = appleMapsDirectionsUrl({ name: pt.label, address: pt.address, lat: pt.lat, lng: pt.lng });
     const searchUrl = googleMapsSearchUrl({ name: pt.label, address: pt.address, lat: pt.lat, lng: pt.lng });
-    if (dirUrl) {
-      const a = document.createElement("a");
-      a.href = dirUrl;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = "Directions ↗";
-      linksWrap.append(a);
-    }
-    if (appleUrl) {
-      const a = document.createElement("a");
-      a.href = appleUrl;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = "Apple Maps ↗";
-      linksWrap.append(a);
-    }
     if (searchUrl) {
       const a = document.createElement("a");
       a.href = searchUrl;

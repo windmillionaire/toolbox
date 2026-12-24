@@ -226,6 +226,15 @@ class DecisionUpdateRequest(BaseModel):
     attachment_filename: str | None = None
 
 
+class DecisionPrefillRequest(BaseModel):
+    stage: str = "destinations"
+    artifact_id: str = ""
+    option_id: str = ""
+    decision_id: str = ""
+    title_hint: str = ""
+    summary_hint: str = ""
+
+
 class ScheduleItemCreateRequest(BaseModel):
     title: str
     leg_id: str = ""
@@ -874,6 +883,80 @@ def create_travel_app(
         return {"shifted_items_count": shifted_items_count, **bundle}
 
     # ── Canonical Decisions (Admin Lock / Unlock) ────────────────────────
+
+    @app.post("/api/trips/{trip_id}/decisions/prefill", dependencies=[Depends(require_csrf)])
+    async def prefill_decision_with_helium(
+        trip_id: str,
+        body: DecisionPrefillRequest,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        trip = require_trip(trip_id, admin)
+        stage = body.stage.strip().lower()
+        if stage not in STAGES:
+            stage = "destinations"
+
+        artifact: dict[str, Any] | None = None
+        option_obj: dict[str, Any] | None = None
+        if body.artifact_id.strip():
+            artifact = db.get_artifact(trip_id, body.artifact_id.strip())
+            if artifact and body.option_id.strip():
+                for opt in (artifact.get("data") or {}).get("options") or []:
+                    if opt.get("id") == body.option_id.strip():
+                        option_obj = opt
+                        break
+
+        legs = db.list_legs(trip_id)
+        decisions = db.list_decisions(trip_id)
+        uploads = db.list_uploads(trip_id)
+        turns = db.list_turns(trip_id)[-10:]
+
+        title_hint = body.title_hint.strip()[:160]
+        summary_hint = body.summary_hint.strip()[:300]
+        if body.decision_id.strip():
+            existing = next((d for d in decisions if d.get("id") == body.decision_id.strip()), None)
+            if existing:
+                if not title_hint:
+                    title_hint = str(existing.get("title") or "")[:160]
+                if not summary_hint:
+                    summary_hint = str(existing.get("summary") or "")[:300]
+                if not artifact and existing.get("artifact_id"):
+                    artifact = db.get_artifact(trip_id, str(existing["artifact_id"]))
+                    if artifact and existing.get("option_id"):
+                        for opt in (artifact.get("data") or {}).get("options") or []:
+                            if opt.get("id") == existing["option_id"]:
+                                option_obj = opt
+                                break
+
+        trip_context = {
+            "trip_title": trip.get("title", ""),
+            "home_origin": trip.get("home_origin", ""),
+            "budget_notes": trip.get("budget_notes", ""),
+            "description": trip.get("description", ""),
+            "legs": legs,
+            "decisions": decisions,
+            "uploads": uploads,
+            "recent_turns": turns,
+        }
+
+        try:
+            result = await asyncio.to_thread(
+                booking_extractor.prefill_decision,
+                stage=stage,
+                option=option_obj,
+                artifact=artifact,
+                trip_context=trip_context,
+                title_hint=title_hint,
+                summary_hint=summary_hint,
+            )
+        except ExtractionError as exc:
+            status_code = 503 if "GEMINI_API_KEY" in str(exc) else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+        return {
+            "prefill": result["prefill"],
+            "model": result.get("model", "gemini-helium"),
+            "usage": result.get("usage", {}),
+        }
 
     @app.post("/api/trips/{trip_id}/decisions", dependencies=[Depends(require_csrf)])
     def create_decision(

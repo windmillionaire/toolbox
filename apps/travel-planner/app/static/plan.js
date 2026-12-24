@@ -7,9 +7,8 @@ import {
   formatShortDuration,
   getTripTimingStatus,
   parseTimeMinutes,
-} from "/static/dates.js?v=8";
+} from "/static/dates.js?v=10";
 import {
-  appleMapsDirectionsUrl,
   buildItineraryDigest,
   copyText,
   flashCopyButtonState,
@@ -19,8 +18,9 @@ import {
   formatTimeSlotLabel,
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
+  googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=8";
+} from "/static/travel_utils.js?v=10";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
@@ -207,15 +207,17 @@ function makeCopyAddressButton(addressText, { display = "", label = "address" } 
   return btn;
 }
 
-function buildPlaceLinks({ name = "", address = "", lat = null, lng = null } = {}) {
-  const dirUrl = googleMapsDirectionsUrl({ name, address, lat, lng });
-  const appleUrl = appleMapsDirectionsUrl({ name, address, lat, lng });
+function buildPlaceLinks({ name = "", address = "", lat = null, lng = null, includeDirections = false } = {}) {
+  const gurl = googleMapsSearchUrl({ name, address, lat, lng });
   const links = [];
-  if (dirUrl) {
-    links.push(el("a", { className: "quiet-link", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+  if (gurl) {
+    links.push(el("a", { className: "quiet-link", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
   }
-  if (appleUrl) {
-    links.push(el("a", { className: "quiet-link", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
+  if (includeDirections) {
+    const dirUrl = googleMapsDirectionsUrl({ name, address, lat, lng });
+    if (dirUrl) {
+      links.push(el("a", { className: "quiet-link", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+    }
   }
   return links;
 }
@@ -344,7 +346,7 @@ function setStatus(mode, syncedAt = "") {
   const timeStr = syncedAt ? formatRelativeTime(syncedAt) : "";
   if (mode === "live") {
     badgeEl.classList.add("live");
-    badgeEl.textContent = "Synced";
+    badgeEl.replaceChildren(el("span", { textContent: "Synced" }));
     badgeEl.title = timeStr ? `Synced · ${timeStr}` : "Online · Cached";
     if (syncDetailEl) {
       syncDetailEl.textContent = timeStr ? `Synced · ${timeStr}` : "Online · Cached on device";
@@ -353,7 +355,7 @@ function setStatus(mode, syncedAt = "") {
     wakeLink.hidden = true;
   } else if (mode === "cached") {
     badgeEl.classList.add("cached");
-    badgeEl.textContent = "Offline";
+    badgeEl.replaceChildren(el("span", { textContent: "Offline" }));
     badgeEl.title = timeStr ? `Offline Copy · ${timeStr}` : "Offline Copy";
     if (syncDetailEl) {
       syncDetailEl.textContent = timeStr ? `Offline Copy · ${timeStr}` : "Offline Copy";
@@ -364,7 +366,7 @@ function setStatus(mode, syncedAt = "") {
       wakeLink.hidden = false;
     }
   } else {
-    badgeEl.textContent = mode;
+    badgeEl.replaceChildren(el("span", { textContent: mode }));
     badgeEl.title = mode;
     if (syncDetailEl) {
       syncDetailEl.textContent = mode;
@@ -850,7 +852,7 @@ function renderTripDossier(plan) {
       const det = st.details || {};
       const leg = legById[st.leg_id];
       const legRange = leg ? formatDateRange(leg.start_date, leg.end_date) : "";
-      const placeLinks = buildPlaceLinks({ name: st.title, address: det.address, lat: det.lat, lng: det.lng });
+      const placeLinks = buildPlaceLinks({ name: st.title, address: det.address || leg?.name || "", lat: det.lat, lng: det.lng });
       const stayLinks = el("div", { className: "item-links-row" },
         ...placeLinks,
         st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
@@ -952,12 +954,18 @@ function renderTripDossier(plan) {
           const timeLabel = it.start_time
             ? (it.end_time ? `${it.start_time}–${it.end_time}` : it.start_time)
             : formatTimeSlotLabel(it.time_slot || "anytime");
-          const placeLinks = buildPlaceLinks({
-            name: it.location_name || it.title,
-            address: it.address,
-            lat: it.lat,
-            lng: it.lng,
-          });
+          const hasItemPlace = Boolean(
+            it.address || it.location_name || (typeof it.lat === "number" && typeof it.lng === "number"),
+          );
+          const placeLinks = hasItemPlace
+            ? buildPlaceLinks({
+                name: it.location_name || it.title,
+                address: it.address || day.leg_name || "",
+                lat: it.lat,
+                lng: it.lng,
+                includeDirections: isToday,
+              })
+            : [];
           const copyAddrText = it.address || it.location_name || "";
           const displayAddrText = [it.location_name, it.address].filter(Boolean).join(" · ");
           const linksEl = el("div", { className: "item-links-row" },
@@ -1032,12 +1040,17 @@ function renderTripDossier(plan) {
   if (ideas_pool.length) {
     const grid = el("div", { className: "dossier-grid" });
     for (const it of ideas_pool) {
-      const placeLinks = buildPlaceLinks({
-        name: it.location_name || it.title,
-        address: it.address,
-        lat: it.lat,
-        lng: it.lng,
-      });
+      const hasIdeaPlace = Boolean(
+        it.address || it.location_name || (typeof it.lat === "number" && typeof it.lng === "number"),
+      );
+      const placeLinks = hasIdeaPlace
+        ? buildPlaceLinks({
+            name: it.location_name || it.title,
+            address: it.address,
+            lat: it.lat,
+            lng: it.lng,
+          })
+        : [];
       const copyAddrText = it.address || it.location_name || "";
       grid.append(
         el("article", { className: "sub-card" },

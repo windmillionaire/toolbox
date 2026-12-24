@@ -1,15 +1,15 @@
-import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=8";
-import { renderMarkdown } from "/static/markdown.js?v=8";
-import { invalidateMapSize } from "/static/map_view.js?v=8";
-import { renderStageBoard } from "/static/boards.js?v=8";
-import { renderScheduleStage } from "/static/schedule.js?v=8";
+import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=10";
+import { renderMarkdown } from "/static/markdown.js?v=10";
+import { invalidateMapSize } from "/static/map_view.js?v=10";
+import { renderStageBoard } from "/static/boards.js?v=10";
+import { renderScheduleStage } from "/static/schedule.js?v=10";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=8";
+} from "/static/travel_utils.js?v=10";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -3656,6 +3656,7 @@ const decExtractor = createScreenshotExtractor({
   getStage: () => decisionCtx.stage || state.activeStage,
   getExistingTitle: () => document.getElementById("dec-title-input").value.trim(),
   onExtracted(ext) {
+    cancelDecisionHeliumPrefill();
     const filled = [];
     const titleEl = document.getElementById("dec-title-input");
     const summaryEl = document.getElementById("dec-summary-input");
@@ -3722,12 +3723,271 @@ const decExtractor = createScreenshotExtractor({
 });
 
 const decForm = document.getElementById("decision-form");
+const decPrefillBar = document.getElementById("dec-prefill-bar");
+const decPrefillDot = document.getElementById("dec-prefill-dot");
+const decPrefillStatus = document.getElementById("dec-prefill-status");
+const decPrefillBtn = document.getElementById("dec-prefill-btn");
 const decApplyLegsBox = document.getElementById("dec-apply-legs-box");
 const decApplyLegsCheck = document.getElementById("dec-apply-legs-check");
 const decStartDateWrap = document.getElementById("dec-start-date-wrap");
 const decMetaRow = document.getElementById("dec-meta-row");
 const decStatusSelect = document.getElementById("dec-status-select");
 const decBookingDetails = document.getElementById("dec-booking-details");
+
+let decPrefillAbort = null;
+const decDirtyFields = new Set();
+
+function escapeRegExp(str) {
+  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function inferLegIdForDecision(legs = [], { stage = "", artifact = null, option = null } = {}) {
+  if (stage === "destinations" || !Array.isArray(legs) || !legs.length) return "";
+  if (artifact?.leg_id && legs.some((l) => l.id === artifact.leg_id)) {
+    return artifact.leg_id;
+  }
+  const optText = [
+    option?.address,
+    option?.neighborhood,
+    option?.name,
+    option?.title,
+    option?.direction_or_leg,
+    option?.route_label,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const fullText = [optText, artifact?.title, artifact?.summary].filter(Boolean).join(" ").toLowerCase();
+
+  const sortedLegs = [...legs]
+    .filter((l) => l?.id && String(l.name || "").trim())
+    .sort((a, b) => String(b.name || "").length - String(a.name || "").length);
+
+  for (const hay of [optText, fullText]) {
+    if (!hay) continue;
+    for (const leg of sortedLegs) {
+      const name = String(leg.name || "").trim().toLowerCase();
+      if (name.length < 2) continue;
+      const rx = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(name)}([^\\p{L}\\p{N}]|$)`, "u");
+      if (rx.test(hay)) return leg.id;
+    }
+    for (const leg of sortedLegs) {
+      const name = String(leg.name || "").trim().toLowerCase();
+      if (name.length >= 3 && hay.includes(name)) return leg.id;
+    }
+  }
+  if (stage === "accommodations" && sortedLegs.length === 1) {
+    return sortedLegs[0].id;
+  }
+  return "";
+}
+
+function computeFallbackOptionCost(option, matchedLeg) {
+  if (!option) return "";
+  if (option.total_estimate !== null && option.total_estimate !== undefined && option.total_estimate !== "") {
+    return option.total_estimate;
+  }
+  if (option.estimated_price !== null && option.estimated_price !== undefined && option.estimated_price !== "") {
+    return option.estimated_price;
+  }
+  if (option.nightly_rate !== null && option.nightly_rate !== undefined && option.nightly_rate !== "") {
+    const rate = Number(option.nightly_rate);
+    const nights = Number(matchedLeg?.nights || 0);
+    if (Number.isFinite(rate) && rate > 0 && Number.isFinite(nights) && nights > 0) {
+      return Math.round(rate * nights * 100) / 100;
+    }
+    return option.nightly_rate;
+  }
+  return "";
+}
+
+function cancelDecisionHeliumPrefill() {
+  if (decPrefillAbort) {
+    decPrefillAbort.abort();
+    decPrefillAbort = null;
+  }
+  if (decPrefillDot) decPrefillDot.hidden = true;
+  if (decPrefillBtn) decPrefillBtn.disabled = false;
+}
+
+async function runDecisionHeliumPrefill({ force = false } = {}) {
+  if (!state.activeTripId || !decisionDialog.open) return;
+  cancelDecisionHeliumPrefill();
+  const ctrl = new AbortController();
+  decPrefillAbort = ctrl;
+
+  const isDestinationStage = decisionCtx.stage === "destinations";
+  if (decPrefillBar) {
+    decPrefillBar.hidden = false;
+    decPrefillBar.classList.remove("is-ready");
+  }
+  if (decPrefillDot) decPrefillDot.hidden = false;
+  if (decPrefillStatus) {
+    decPrefillStatus.textContent = "Auto-filling decision from trip context with Gemini Helium…";
+  }
+  if (decPrefillBtn) {
+    decPrefillBtn.disabled = true;
+    decPrefillBtn.textContent = "Filling…";
+  }
+
+  try {
+    const res = await apiJson(
+      `/api/trips/${encodeURIComponent(state.activeTripId)}/decisions/prefill`,
+      {
+        method: "POST",
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          stage: decisionCtx.stage || state.activeStage,
+          artifact_id: decisionCtx.artifact?.id || "",
+          option_id: decisionCtx.option?.id || "",
+          decision_id: decisionCtx.decision?.id || "",
+          title_hint: document.getElementById("dec-title-input").value.trim(),
+          summary_hint: document.getElementById("dec-summary-input").value.trim(),
+        }),
+      },
+    );
+    if (ctrl.signal.aborted || !decisionDialog.open) return;
+
+    const pf = res?.prefill || {};
+    const filled = [];
+    const canFill = (el) => Boolean(el && (force || !decDirtyFields.has(el.id)));
+
+    const titleEl = document.getElementById("dec-title-input");
+    const summaryEl = document.getElementById("dec-summary-input");
+    const legEl = document.getElementById("dec-leg-select");
+    const statusEl = decStatusSelect;
+    const confEl = document.getElementById("dec-conf-input");
+    const costEl = document.getElementById("dec-cost-input");
+    const curEl = document.getElementById("dec-currency-select");
+    const urlEl = document.getElementById("dec-url-input");
+    const attachEl = document.getElementById("dec-attach-select");
+    const startDateEl = document.getElementById("dec-start-date-input");
+
+    if (pf.title && canFill(titleEl) && (force || !titleEl.value.trim())) {
+      if (titleEl.value.trim() !== pf.title) {
+        titleEl.value = pf.title;
+        filled.push({ el: titleEl, label: "Title" });
+      }
+    }
+    if (pf.summary && canFill(summaryEl) && summaryEl.value.trim() !== pf.summary) {
+      summaryEl.value = pf.summary;
+      filled.push({ el: summaryEl, label: "Summary" });
+    }
+
+    if (isDestinationStage) {
+      if (
+        pf.trip_start_date
+        && canFill(startDateEl)
+        && decStartDateWrap
+        && !decStartDateWrap.hidden
+        && startDateEl.value !== pf.trip_start_date
+      ) {
+        startDateEl.value = pf.trip_start_date;
+        filled.push({ el: startDateEl, label: "Start date" });
+      }
+    } else {
+      if (
+        pf.leg_id
+        && canFill(legEl)
+        && Array.from(legEl.options).some((o) => o.value === pf.leg_id)
+        && legEl.value !== pf.leg_id
+      ) {
+        legEl.value = pf.leg_id;
+        filled.push({ el: legEl, label: "Stop" });
+      }
+      if (
+        pf.booking_status
+        && ["decided", "to_book", "booked"].includes(pf.booking_status)
+        && canFill(statusEl)
+        && statusEl.value !== pf.booking_status
+      ) {
+        statusEl.value = pf.booking_status;
+        filled.push({ el: statusEl, label: "Status" });
+      }
+      let revealBookingDetails = pf.booking_status === "booked";
+      if (pf.confirmation_code && canFill(confEl) && confEl.value.trim() !== pf.confirmation_code) {
+        confEl.value = pf.confirmation_code;
+        filled.push({ el: confEl, label: "Confirmation code" });
+        revealBookingDetails = true;
+      }
+      if (
+        pf.estimated_cost !== null
+        && pf.estimated_cost !== undefined
+        && canFill(costEl)
+        && String(pf.estimated_cost) !== costEl.value
+      ) {
+        costEl.value = String(pf.estimated_cost);
+        filled.push({ el: costEl, label: "Cost" });
+      }
+      if (pf.currency && canFill(curEl) && curEl.value !== pf.currency) {
+        setCurrencySelectValue(curEl, pf.currency);
+        filled.push({ el: curEl, label: "Currency" });
+      }
+      if (pf.booking_url && canFill(urlEl) && urlEl.value.trim() !== pf.booking_url) {
+        urlEl.value = pf.booking_url;
+        filled.push({ el: urlEl, label: "Booking URL" });
+      }
+      if (
+        pf.attachment_filename
+        && canFill(attachEl)
+        && Array.from(attachEl.options).some((o) => o.value === pf.attachment_filename)
+        && attachEl.value !== pf.attachment_filename
+      ) {
+        attachEl.value = pf.attachment_filename;
+        decExtractor.syncAttachBtn();
+        filled.push({ el: attachEl, label: "Attachment" });
+        revealBookingDetails = true;
+      }
+      if (revealBookingDetails && decBookingDetails && !decBookingDetails.hidden) {
+        decBookingDetails.open = true;
+      }
+    }
+
+    decisionCtx.extractedDetails = {
+      ...(decisionCtx.extractedDetails || {}),
+      ...(pf.date ? { date: pf.date } : {}),
+      ...(pf.address ? { address: pf.address } : {}),
+    };
+
+    flashAutofilled(filled.map((f) => f.el));
+    const labels = filled.map((f) => f.label).filter(Boolean);
+    if (decPrefillBar) decPrefillBar.classList.add("is-ready");
+    if (decPrefillDot) decPrefillDot.hidden = true;
+    if (decPrefillStatus) {
+      decPrefillStatus.textContent = labels.length
+        ? `✓ Filled by Gemini Helium: ${labels.join(", ")}`
+        : "✓ Verified by Gemini Helium from trip context";
+    }
+    if (decPrefillBtn) {
+      decPrefillBtn.disabled = false;
+      decPrefillBtn.textContent = "↻ Re-fill";
+    }
+  } catch (err) {
+    if (err?.name === "AbortError" || ctrl.signal.aborted) return;
+    if (decPrefillDot) decPrefillDot.hidden = true;
+    if (decPrefillStatus) {
+      decPrefillStatus.textContent = "Using local trip defaults — click Fill with Helium to retry.";
+    }
+    if (decPrefillBtn) {
+      decPrefillBtn.disabled = false;
+      decPrefillBtn.textContent = "✦ Fill with Helium";
+    }
+  } finally {
+    if (decPrefillAbort === ctrl) decPrefillAbort = null;
+  }
+}
+
+decForm?.addEventListener("input", (event) => {
+  const id = event.target?.id;
+  if (id) decDirtyFields.add(id);
+});
+decForm?.addEventListener("change", (event) => {
+  const id = event.target?.id;
+  if (id) decDirtyFields.add(id);
+});
+decPrefillBtn?.addEventListener("click", () => {
+  runDecisionHeliumPrefill({ force: true });
+});
 
 decApplyLegsCheck?.addEventListener("change", () => {
   if (decStartDateWrap) decStartDateWrap.hidden = !decApplyLegsCheck.checked;
@@ -3750,8 +4010,11 @@ decForm?.addEventListener(
 );
 
 function openDecisionDialog({ stage = state.activeStage, artifact = null, option = null, decision = null } = {}) {
+  cancelDecisionHeliumPrefill();
+  decDirtyFields.clear();
   const resolvedStage = decision?.stage || stage;
   const isDestinationStage = resolvedStage === "destinations";
+  const legs = state.tripDetail?.legs || [];
   decisionCtx = {
     stage: resolvedStage,
     artifact,
@@ -3764,7 +4027,7 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
 
   const legSel = document.getElementById("dec-leg-select");
   legSel.replaceChildren(new Option("Trip-wide", ""));
-  for (const l of state.tripDetail?.legs || []) {
+  for (const l of legs) {
     legSel.append(new Option(l.name, l.id));
   }
 
@@ -3786,11 +4049,13 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
     fillAttachmentSelect(document.getElementById("dec-attach-select"), "");
     if (decBookingDetails) decBookingDetails.open = false;
   } else {
-    legSel.value = decision?.leg_id || artifact?.leg_id || "";
+    const inferredLegId = decision?.leg_id || inferLegIdForDecision(legs, { stage: resolvedStage, artifact, option });
+    const matchedLeg = legs.find((l) => l.id === inferredLegId) || null;
+    legSel.value = inferredLegId;
     decStatusSelect.value = decision?.booking_status || "decided";
     document.getElementById("dec-conf-input").value = decision?.confirmation_code || "";
     document.getElementById("dec-cost-input").value =
-      decision?.estimated_cost ?? option?.total_estimate ?? option?.estimated_price ?? option?.nightly_rate ?? "";
+      decision?.estimated_cost ?? computeFallbackOptionCost(option, matchedLeg);
     setCurrencySelectValue(document.getElementById("dec-currency-select"), decision?.currency || option?.currency || "USD");
     document.getElementById("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
     fillAttachmentSelect(document.getElementById("dec-attach-select"), decision?.attachment_filename || "");
@@ -3807,15 +4072,36 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
   decApplyLegsBox.hidden = !canApplyLegs;
   decApplyLegsCheck.checked = canApplyLegs;
   if (decStartDateWrap) decStartDateWrap.hidden = !decApplyLegsCheck.checked;
-  document.getElementById("dec-start-date-input").value = "";
+  document.getElementById("dec-start-date-input").value =
+    canApplyLegs ? (legs.find((l) => l.start_date)?.start_date || "") : "";
 
   decExtractor.reset();
   decisionDialog.showModal();
+
+  if (decPrefillBar) {
+    decPrefillBar.hidden = false;
+    decPrefillBar.classList.remove("is-ready");
+  }
+  if (!decision && option) {
+    runDecisionHeliumPrefill({ force: false });
+  } else {
+    if (decPrefillDot) decPrefillDot.hidden = true;
+    if (decPrefillStatus) {
+      decPrefillStatus.textContent = decision
+        ? "Refresh details from your trip & chat with Gemini Helium."
+        : "Already decided in chat? Let Gemini Helium fill this from trip context.";
+    }
+    if (decPrefillBtn) {
+      decPrefillBtn.disabled = false;
+      decPrefillBtn.textContent = "✦ Fill with Helium";
+    }
+  }
 }
 
 decisionDialog.addEventListener("close", async () => {
   const rv = decisionDialog.returnValue;
   decisionDialog.returnValue = "";
+  cancelDecisionHeliumPrefill();
   decExtractor.reset();
   if (rv !== "save" || !state.activeTripId) return;
   const isDestinationStage = decisionCtx.stage === "destinations";
@@ -4417,7 +4703,7 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
       const sidebarW = isTablet() || ws.classList.contains("sidebar-collapsed")
         ? 0
         : (sidebar?.getBoundingClientRect().width || 265);
-      const avail = Math.max(1, wsRect.width - sidebarW - 6);
+      const avail = Math.max(1, wsRect.width - sidebarW - 1);
       return ((clientX - wsRect.left - sidebarW) / avail) * 100;
     };
 

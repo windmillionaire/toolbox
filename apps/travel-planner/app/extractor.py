@@ -113,6 +113,66 @@ DECISION_RESPONSE_SCHEMA: dict[str, Any] = {
     "required": ["title", "summary", "booking_status"],
 }
 
+DECISION_PREFILL_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {
+            "type": "STRING",
+            "description": "Concise canonical trip decision title (hotel name, flight route, or destination/route).",
+        },
+        "summary": {
+            "type": "STRING",
+            "description": "Concise practical summary synthesizing already-decided details (neighborhood, nights/dates, cancellation or room notes, carrier/times/stops, or route pacing).",
+        },
+        "leg_id": {
+            "type": "STRING",
+            "description": "Exact matching leg id from the trip's stops list if this decision belongs to a specific stop/city; empty string only if genuinely trip-wide.",
+        },
+        "leg_name": {
+            "type": "STRING",
+            "description": "Matching trip stop/city name if applicable, else empty string.",
+        },
+        "booking_status": {
+            "type": "STRING",
+            "enum": ["decided", "to_book", "booked"],
+        },
+        "confirmation_code": {
+            "type": "STRING",
+            "description": "Confirmation / record locator / reservation code ONLY if explicitly stated in the option, comments, or chat; else empty string.",
+        },
+        "estimated_cost": {
+            "type": "NUMBER",
+            "nullable": True,
+            "description": "Total estimated or paid numeric amount (for stays, total stay estimate across the matched stop's nights if known), or null if unknown.",
+        },
+        "currency": {
+            "type": "STRING",
+            "description": "3-letter ISO currency code such as USD, EUR, GBP, JPY.",
+        },
+        "booking_url": {
+            "type": "STRING",
+            "description": "Full http(s) URL explicitly present in the option or chat, else empty string.",
+        },
+        "attachment_filename": {
+            "type": "STRING",
+            "description": "Exact filename from the trip's uploads list ONLY if clearly tied to this decision's confirmation, else empty string.",
+        },
+        "trip_start_date": {
+            "type": "STRING",
+            "description": "Trip start date in YYYY-MM-DD format if already decided in trip notes/chat/legs (for destinations stage), else empty string.",
+        },
+        "date": {
+            "type": "STRING",
+            "description": "Primary departure or check-in date in YYYY-MM-DD format if known, else empty string.",
+        },
+        "address": {
+            "type": "STRING",
+            "description": "Property or terminal street address if known, else empty string.",
+        },
+    },
+    "required": ["title", "summary", "leg_id", "booking_status"],
+}
+
 OPTION_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
@@ -289,6 +349,188 @@ def normalize_extracted_decision(raw: Any) -> dict[str, Any]:
     }
 
 
+def normalize_prefilled_decision(
+    raw: Any,
+    *,
+    legs: list[dict[str, Any]] | None = None,
+    valid_uploads: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ExtractionError("Model returned an invalid response structure.")
+
+    base = normalize_extracted_decision(raw)
+    leg_list = [leg for leg in (legs or []) if isinstance(leg, dict) and leg.get("id")]
+    leg_by_id = {str(leg["id"]): leg for leg in leg_list}
+
+    resolved_leg_id = str(raw.get("leg_id") or "").strip()
+    resolved_leg_name = base["leg_name"]
+    if resolved_leg_id in leg_by_id:
+        resolved_leg_name = str(leg_by_id[resolved_leg_id].get("name") or resolved_leg_name)[:100]
+    else:
+        resolved_leg_id = ""
+        if resolved_leg_name:
+            target_l = resolved_leg_name.lower()
+            exact = next(
+                (leg for leg in leg_list if str(leg.get("name") or "").strip().lower() == target_l),
+                None,
+            )
+            matched = exact or next(
+                (
+                    leg
+                    for leg in leg_list
+                    if (ln := str(leg.get("name") or "").strip().lower())
+                    and (ln in target_l or target_l in ln)
+                ),
+                None,
+            )
+            if matched:
+                resolved_leg_id = str(matched["id"])
+                resolved_leg_name = str(matched.get("name") or resolved_leg_name)[:100]
+
+    raw_attach = str(raw.get("attachment_filename") or "").strip()
+    if valid_uploads is not None:
+        attachment_filename = raw_attach if raw_attach in valid_uploads else ""
+    else:
+        attachment_filename = ""
+
+    return {
+        **base,
+        "leg_id": resolved_leg_id,
+        "leg_name": resolved_leg_name,
+        "attachment_filename": attachment_filename,
+        "trip_start_date": _normalize_date_iso(raw.get("trip_start_date")),
+    }
+
+
+def _build_decision_prefill_prompt(
+    *,
+    stage: str,
+    option: dict[str, Any] | None = None,
+    artifact: dict[str, Any] | None = None,
+    trip_context: dict[str, Any] | None = None,
+    title_hint: str = "",
+    summary_hint: str = "",
+) -> str:
+    ctx = trip_context or {}
+    sections: list[str] = []
+
+    trip_meta: list[str] = [f"- Target decision stage: {stage}"]
+    if ctx.get("trip_title"):
+        trip_meta.append(f"- Trip: {ctx['trip_title']}")
+    if ctx.get("home_origin"):
+        trip_meta.append(f"- Home / departure origin: {ctx['home_origin']}")
+    if ctx.get("budget_notes"):
+        trip_meta.append(f"- Budget / style notes: {ctx['budget_notes']}")
+    if ctx.get("description"):
+        trip_meta.append(f"- Trip overview / constraints: {str(ctx['description'])[:500]}")
+    if title_hint.strip():
+        trip_meta.append(f"- Existing form title hint: {title_hint.strip()[:160]}")
+    if summary_hint.strip():
+        trip_meta.append(f"- Existing form summary hint: {summary_hint.strip()[:300]}")
+    sections.append("Trip metadata:\n" + "\n".join(trip_meta))
+
+    legs = ctx.get("legs") or []
+    if legs:
+        leg_lines: list[str] = []
+        for leg in legs[:15]:
+            bits = [f"id={leg.get('id', '')}", f"name={leg.get('name', 'Stop')}"]
+            if leg.get("country"):
+                bits.append(f"country={leg['country']}")
+            if leg.get("start_date") and leg.get("end_date"):
+                bits.append(f"dates={leg['start_date']} to {leg['end_date']}")
+            elif leg.get("start_date"):
+                bits.append(f"start_date={leg['start_date']}")
+            if leg.get("nights"):
+                bits.append(f"nights={leg['nights']}")
+            if leg.get("notes"):
+                bits.append(f"notes={str(leg['notes'])[:120]}")
+            leg_lines.append("- " + " | ".join(bits))
+        sections.append("Trip stops / legs:\n" + "\n".join(leg_lines))
+    else:
+        sections.append("Trip stops / legs:\n- (None configured yet)")
+
+    decisions = ctx.get("decisions") or []
+    if decisions:
+        dec_lines: list[str] = []
+        for d in decisions[:15]:
+            bits = [
+                f"[{d.get('stage', '')}]",
+                str(d.get("title") or ""),
+                f"status={d.get('booking_status', 'decided')}",
+            ]
+            if d.get("leg_id"):
+                bits.append(f"leg_id={d['leg_id']}")
+            if d.get("summary"):
+                bits.append(f"summary={str(d['summary'])[:120]}")
+            if d.get("confirmation_code"):
+                bits.append(f"conf={d['confirmation_code']}")
+            dec_lines.append("- " + " · ".join(bits))
+        sections.append("Existing locked trip decisions:\n" + "\n".join(dec_lines))
+
+    if artifact:
+        art_lines = [
+            f"- Board title: {artifact.get('title', '')}",
+            f"- Template: {artifact.get('template_type', '')}",
+            f"- Board leg_id: {artifact.get('leg_id') or '(none)'}",
+        ]
+        if artifact.get("summary"):
+            art_lines.append(f"- Board summary: {str(artifact['summary'])[:240]}")
+        opt_id = str((option or {}).get("id") or "")
+        comments = artifact.get("comments") or []
+        rel_comments = [
+            c for c in comments if (c.get("option_id") or "") in {"", opt_id}
+        ][-8:]
+        if rel_comments:
+            art_lines.append("- Relevant board/option comments:")
+            for cm in rel_comments:
+                who = cm.get("user_name") or cm.get("user_email") or "Traveler"
+                art_lines.append(f"  - {who}: {str(cm.get('body') or '')[:220]}")
+        sections.append("Source board context:\n" + "\n".join(art_lines))
+
+    if option:
+        opt_json = json.dumps(option, ensure_ascii=False)[:3500]
+        sections.append(f"Selected board option JSON:\n{opt_json}")
+
+    uploads = ctx.get("uploads") or []
+    if uploads:
+        up_lines = [
+            f"- {u.get('filename', '')} (original: {u.get('original_name', '')})"
+            for u in uploads[:15]
+            if u.get("filename")
+        ]
+        if up_lines:
+            sections.append("Uploaded trip files:\n" + "\n".join(up_lines))
+
+    turns = ctx.get("recent_turns") or []
+    if turns:
+        turn_lines: list[str] = []
+        for t in turns[-10:]:
+            who = t.get("user_name") or t.get("user_email") or "Traveler"
+            prompt_txt = " ".join(str(t.get("user_prompt") or "").split())[:260]
+            resp_txt = " ".join(str(t.get("response_md") or "").split())[:380]
+            turn_lines.append(f"- {who}: {prompt_txt}")
+            if resp_txt:
+                turn_lines.append(f"  Assistant: {resp_txt}")
+        sections.append("Recent shared trip chat:\n" + "\n".join(turn_lines))
+
+    body = "\n\n".join(sections)
+    return f"""Pre-fill the Save Trip Decision form using ONLY already-decided facts from the trip context below (selected board option, board comments, trip stops/dates, existing decisions, and recent trip chat).
+
+{body}
+
+Rules:
+- Ground every field strictly in the provided context. NEVER fabricate confirmation codes, URLs, prices, addresses, or dates. Leave unknown fields as empty string or null.
+- `title`: concise canonical decision title (e.g., hotel name, flight/transit route, or destination/route name).
+- `summary`: write a genuinely useful 1-line decision summary (<= 220 chars) combining key already-decided facts rather than repeating a bare neighborhood name — e.g. for stays include neighborhood, matched stop dates/nights if available, nightly rate or cancellation/key standout; for flights include carrier, route, times, stops, duration; for destinations include stops & nights/dates.
+- `leg_id` & `leg_name`: match the exact `id` from `Trip stops / legs` whenever this decision belongs to a specific stop/city (for example, a hotel in Barcelona MUST use Barcelona's `id`, NOT empty string!). Use empty string ONLY when `stage` is `destinations` or the decision genuinely spans multiple stops / the whole trip (such as an international round-trip flight).
+- `booking_status`: set `"booked"` ONLY if chat, comments, or option explicitly state it is already booked or give a confirmation code; `"to_book"` if travelers explicitly noted they still need to book it; `"decided"` otherwise.
+- `estimated_cost` & `currency`: for stays, prefer `total_estimate` if given, otherwise compute `nightly_rate * leg.nights` when a single nightly rate and the matched stop's night count are known (or use an explicit total paid/quoted amount from chat); for flights, use total ticket/fare cost if stated.
+- `booking_url`: carry over the real booking/check URL from the option or chat if present.
+- `attachment_filename`: ONLY choose an exact filename from `Uploaded trip files` if chat or filename clearly ties that upload to this decision's confirmation.
+- `trip_start_date`: for `destinations` stage, fill `YYYY-MM-DD` if a trip start date was already agreed in chat, trip notes, or existing legs; otherwise empty string.
+- Return strictly valid JSON matching the schema."""
+
+
 def normalize_extracted_option(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ExtractionError("Model returned an invalid response structure.")
@@ -398,46 +640,17 @@ class GeminiBookingExtractor:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
-    def extract(
+    def _call_helium_json(
         self,
         *,
-        raw_bytes: bytes = b"",
-        mime_type: str = "",
-        snippet_text: str = "",
-        target: str = "schedule",
-        trip_context: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        parts: list[dict[str, Any]],
+        schema: dict[str, Any],
+        empty_error_msg: str,
+        parse_error_msg: str,
+    ) -> tuple[Any, dict[str, int]]:
         api_key = self.settings.gemini_api_key.strip()
         if not api_key:
             raise ExtractionError("GEMINI_API_KEY is not configured on the server.")
-
-        clean_snippet = str(snippet_text or "").strip()[:8000]
-        if raw_bytes:
-            if mime_type not in SUPPORTED_EXTRACT_MIMES:
-                raise ExtractionError(
-                    f"Unsupported file type '{mime_type}' for screenshot extraction. Use PNG, JPEG, WebP, GIF, HEIC, or PDF."
-                )
-            if len(raw_bytes) > MAX_EXTRACT_BYTES:
-                raise ExtractionError("File is too large for instant extraction (12 MiB max).")
-        elif not clean_snippet:
-            raise ExtractionError("Paste a screenshot, PDF, or text snippet first.")
-
-        clean_target = target if target in {"decision", "option", "schedule"} else "schedule"
-        if clean_target == "decision":
-            schema = DECISION_RESPONSE_SCHEMA
-        elif clean_target == "option":
-            schema = OPTION_RESPONSE_SCHEMA
-        else:
-            schema = SCHEDULE_RESPONSE_SCHEMA
-        prompt = _build_extraction_prompt(clean_target, trip_context)
-
-        parts: list[dict[str, Any]] = []
-        if raw_bytes:
-            encoded = base64.b64encode(raw_bytes).decode("ascii")
-            parts.append({"inline_data": {"mime_type": mime_type, "data": encoded}})
-            parts.append({"text": prompt})
-        else:
-            parts.append({"text": f"{prompt}\n\nPasted travel snippet:\n{clean_snippet}"})
 
         payload = {
             "contents": [
@@ -479,22 +692,74 @@ class GeminiBookingExtractor:
         try:
             body = resp.json()
             candidates = body.get("candidates") or []
-            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+            resp_parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
             text_part = ""
-            for part in parts:
+            for part in resp_parts:
                 if not isinstance(part, dict) or part.get("thought"):
                     continue
                 if isinstance(part.get("text"), str) and part["text"].strip():
                     text_part = part["text"].strip()
                     break
             if not text_part:
-                raise ExtractionError("Gemini Helium could not read booking details from that image.")
+                raise ExtractionError(empty_error_msg)
             parsed = json.loads(text_part)
         except ExtractionError:
             raise
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Failed to parse Gemini Helium JSON: %s", exc)
-            raise ExtractionError("Could not parse structured booking details from screenshot.") from exc
+            raise ExtractionError(parse_error_msg) from exc
+
+        raw_usage = body.get("usageMetadata") or {}
+        usage = {
+            "input_tokens": int(raw_usage.get("promptTokenCount") or 0),
+            "output_tokens": int(raw_usage.get("candidatesTokenCount") or 0),
+            "thinking_tokens": int(raw_usage.get("thoughtsTokenCount") or 0),
+        }
+        return parsed, usage
+
+    def extract(
+        self,
+        *,
+        raw_bytes: bytes = b"",
+        mime_type: str = "",
+        snippet_text: str = "",
+        target: str = "schedule",
+        trip_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean_snippet = str(snippet_text or "").strip()[:8000]
+        if raw_bytes:
+            if mime_type not in SUPPORTED_EXTRACT_MIMES:
+                raise ExtractionError(
+                    f"Unsupported file type '{mime_type}' for screenshot extraction. Use PNG, JPEG, WebP, GIF, HEIC, or PDF."
+                )
+            if len(raw_bytes) > MAX_EXTRACT_BYTES:
+                raise ExtractionError("File is too large for instant extraction (12 MiB max).")
+        elif not clean_snippet:
+            raise ExtractionError("Paste a screenshot, PDF, or text snippet first.")
+
+        clean_target = target if target in {"decision", "option", "schedule"} else "schedule"
+        if clean_target == "decision":
+            schema = DECISION_RESPONSE_SCHEMA
+        elif clean_target == "option":
+            schema = OPTION_RESPONSE_SCHEMA
+        else:
+            schema = SCHEDULE_RESPONSE_SCHEMA
+        prompt = _build_extraction_prompt(clean_target, trip_context)
+
+        parts: list[dict[str, Any]] = []
+        if raw_bytes:
+            encoded = base64.b64encode(raw_bytes).decode("ascii")
+            parts.append({"inline_data": {"mime_type": mime_type, "data": encoded}})
+            parts.append({"text": prompt})
+        else:
+            parts.append({"text": f"{prompt}\n\nPasted travel snippet:\n{clean_snippet}"})
+
+        parsed, usage = self._call_helium_json(
+            parts=parts,
+            schema=schema,
+            empty_error_msg="Gemini Helium could not read booking details from that image.",
+            parse_error_msg="Could not parse structured booking details from screenshot.",
+        )
 
         if clean_target == "decision":
             normalized = normalize_extracted_decision(parsed)
@@ -502,14 +767,49 @@ class GeminiBookingExtractor:
             normalized = normalize_extracted_option(parsed)
         else:
             normalized = normalize_extracted_schedule(parsed)
-        raw_usage = body.get("usageMetadata") or {}
-        usage = {
-            "input_tokens": int(raw_usage.get("promptTokenCount") or 0),
-            "output_tokens": int(raw_usage.get("candidatesTokenCount") or 0),
-            "thinking_tokens": int(raw_usage.get("thoughtsTokenCount") or 0),
-        }
         return {
             "extracted": normalized,
+            "model": self.model,
+            "usage": usage,
+        }
+
+    def prefill_decision(
+        self,
+        *,
+        stage: str,
+        option: dict[str, Any] | None = None,
+        artifact: dict[str, Any] | None = None,
+        trip_context: dict[str, Any] | None = None,
+        title_hint: str = "",
+        summary_hint: str = "",
+    ) -> dict[str, Any]:
+        ctx = trip_context or {}
+        prompt = _build_decision_prefill_prompt(
+            stage=stage,
+            option=option,
+            artifact=artifact,
+            trip_context=ctx,
+            title_hint=title_hint,
+            summary_hint=summary_hint,
+        )
+        parsed, usage = self._call_helium_json(
+            parts=[{"text": prompt}],
+            schema=DECISION_PREFILL_RESPONSE_SCHEMA,
+            empty_error_msg="Gemini Helium could not synthesize trip decision details.",
+            parse_error_msg="Could not parse structured trip decision details from Gemini Helium.",
+        )
+        valid_uploads = {
+            str(u.get("filename"))
+            for u in (ctx.get("uploads") or [])
+            if isinstance(u, dict) and u.get("filename")
+        }
+        normalized = normalize_prefilled_decision(
+            parsed,
+            legs=ctx.get("legs") or [],
+            valid_uploads=valid_uploads,
+        )
+        return {
+            "prefill": normalized,
             "model": self.model,
             "usage": usage,
         }

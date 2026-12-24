@@ -6,7 +6,7 @@
  * - Plain-text / Markdown itinerary digest generator
  */
 
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=8";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=10";
 
 // ── Editorial Badge Label Formatters (Consistent Title Case) ────────────
 
@@ -141,13 +141,21 @@ function hasCoords(lat, lng) {
 }
 
 export function googleMapsSearchUrl({ name = "", address = "", lat = null, lng = null } = {}) {
-  if (hasCoords(lat, lng)) {
-    const q = name ? `${name} ${lat},${lng}` : `${lat},${lng}`;
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+  const cleanName = String(name || "").trim();
+  const cleanAddr = String(address || "").trim();
+  if (cleanAddr) {
+    const query = cleanName && !cleanAddr.toLowerCase().includes(cleanName.toLowerCase())
+      ? `${cleanName}, ${cleanAddr}`
+      : cleanAddr;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
   }
-  const query = [name, address].filter(Boolean).join(", ");
-  if (!query) return "";
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  if (hasCoords(lat, lng)) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`;
+  }
+  if (cleanName) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanName)}`;
+  }
+  return "";
 }
 
 export function googleMapsDirectionsUrl({ name = "", address = "", lat = null, lng = null } = {}) {

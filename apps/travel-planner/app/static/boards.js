@@ -1,15 +1,13 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=8";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=8";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=10";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=10";
 import {
-  appleMapsDirectionsUrl,
   flashCopyButtonState,
   flashTemporaryLabel,
   formatBadgeTitleCase,
   formatBookingStatusLabel,
   formatCategoryLabel,
   formatTimeSlotLabel,
-  googleMapsDirectionsUrl,
-} from "/static/travel_utils.js?v=8";
+} from "/static/travel_utils.js?v=10";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -568,11 +566,8 @@ export function renderStageBoard(container, state, callbacks) {
     for (const dec of stageDecisions) {
       const leg = legById[dec.leg_id];
       const det = dec.details || {};
-      const dirUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
-        ? googleMapsDirectionsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
-        : "";
-      const appleUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
-        ? appleMapsDirectionsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
+      const mapUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
+        ? googleMapsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
         : "";
       const statusTone = dec.booking_status === "booked" ? "ok" : (dec.booking_status === "to_book" ? "warm" : "accent");
       const meta = el("div", { className: "decision-meta" },
@@ -588,8 +583,7 @@ export function renderStageBoard(container, state, callbacks) {
             })
           : null,
         dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
-        dirUrl ? el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }) : null,
-        appleUrl ? el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }) : null,
+        mapUrl ? el("a", { className: "tag-chip", href: mapUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }) : null,
         dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
         dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank", textContent: `📎 ${dec.attachment_filename}` }) : null,
       );
@@ -908,9 +902,17 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         const approvers = approvalsByOpt.get(blk.id) || [];
         const cmts = commentsByOpt.get(blk.id) || [];
         const linkedBlk = findLinkedScheduleItem(artifact.id, blk, scheduleItems);
-        const gurl = googleMapsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
-        const dirUrl = googleMapsDirectionsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
-        const appleUrl = appleMapsDirectionsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
+        const hasBlkPlace = Boolean(
+          blk.address || blk.location_name || (typeof blk.lat === "number" && typeof blk.lng === "number"),
+        );
+        const gurl = hasBlkPlace
+          ? googleMapsUrl({
+              name: blk.location_name || blk.title,
+              address: blk.address || day.leg_name || "",
+              lat: blk.lat,
+              lng: blk.lng,
+            })
+          : "";
         body.append(
           el("article", { className: "sched-item-card" },
             el("div", { className: "sched-item-top" },
@@ -931,9 +933,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                   compact: true,
                   onVote: (v) => callbacks.toggleApproval(artifact.id, blk.id, v),
                 }),
-                dirUrl ? el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }) : null,
-                appleUrl ? el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }) : null,
-                !dirUrl && gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Map ↗" }) : null,
+                gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }) : null,
               ),
             ),
             blk.address ? makeCopyAddressButton({ value: blk.address, display: [blk.location_name, blk.address].filter(Boolean).join(" · "), label: "address", callbacks }) : null,
@@ -1084,21 +1084,17 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         card.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
       }
 
-      // Links row
-      const gurl = googleMapsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
-      const dirUrl = googleMapsDirectionsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
-      const appleUrl = appleMapsDirectionsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
+      // Links row (default to Google Maps place view rather than directions from home)
+      const placeAddress = opt.address || [opt.neighborhood, opt.country].filter(Boolean).join(", ");
+      const hasOptionPlace = Boolean(
+        placeAddress || (typeof opt.lat === "number" && typeof opt.lng === "number"),
+      );
+      const gurl = hasOptionPlace
+        ? googleMapsUrl({ name: titleText, address: placeAddress, lat: opt.lat, lng: opt.lng })
+        : "";
       const linksRow = el("div", { className: "meta-row" });
-      if (tpl !== "flight_transit_matrix") {
-        if (dirUrl) {
-          linksRow.append(el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
-        }
-        if (appleUrl) {
-          linksRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
-        }
-        if (!dirUrl && gurl) {
-          linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
-        }
+      if (tpl !== "flight_transit_matrix" && tpl !== "route_options" && gurl) {
+        linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
       }
       if (opt.booking_url) {
         linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Check / Book ↗" }));

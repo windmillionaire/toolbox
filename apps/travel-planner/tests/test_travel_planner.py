@@ -932,6 +932,45 @@ class FakeExtractor:
         }
 
 
+    def prefill_decision(
+        self,
+        *,
+        stage: str,
+        option: dict[str, Any] | None = None,
+        artifact: dict[str, Any] | None = None,
+        trip_context: dict[str, Any] | None = None,
+        title_hint: str = "",
+        summary_hint: str = "",
+    ) -> dict[str, Any]:
+        from app.extractor import normalize_prefilled_decision
+
+        ctx = trip_context or {}
+        self.calls.append({
+            "kind": "prefill_decision",
+            "stage": stage,
+            "option": option,
+            "artifact_id": artifact.get("id") if isinstance(artifact, dict) else "",
+            "title_hint": title_hint,
+            "summary_hint": summary_hint,
+            "trip_context": ctx,
+        })
+        valid_uploads = {
+            str(u.get("filename"))
+            for u in (ctx.get("uploads") or [])
+            if isinstance(u, dict) and u.get("filename")
+        }
+        normalized = normalize_prefilled_decision(
+            dict(self.next_result),
+            legs=ctx.get("legs") or [],
+            valid_uploads=valid_uploads,
+        )
+        return {
+            "prefill": normalized,
+            "model": "gemini-helium",
+            "usage": {"input_tokens": 900, "output_tokens": 140, "thinking_tokens": 0},
+        }
+
+
 def test_screenshot_booking_extraction_and_pool_promotion(tmp_path: Path) -> None:
     import base64
 
@@ -1786,19 +1825,19 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v8
+    # Verify static cache-busters & sw.js v10
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v8" in sw_text
-    assert "/static/travel_utils.js?v=8" in sw_text
-    assert not re.search(r"\?v=[1-7]\b", sw_text)
+    assert "travel-plan-shell-v10" in sw_text
+    assert "/static/travel_utils.js?v=10" in sw_text
+    assert not re.search(r"\?v=[1-9]\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=8" in index_html
-    assert "/static/app.js?v=8" in index_html
-    assert not re.search(r"\?v=[1-7]\b", index_html)
+    assert "/static/styles.css?v=10" in index_html
+    assert "/static/app.js?v=10" in index_html
+    assert not re.search(r"\?v=[1-9]\b", index_html)
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=8" in plan_html
-    assert "/static/plan.js?v=8" in plan_html
-    assert not re.search(r"\?v=[1-7]\b", plan_html)
+    assert "/static/plan.css?v=10" in plan_html
+    assert "/static/plan.js?v=10" in plan_html
+    assert not re.search(r"\?v=[1-9]\b", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1817,6 +1856,10 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     dec_dialog_html = dec_dialog_match.group(1)
 
     for required_id in (
+        'id="dec-prefill-bar"',
+        'id="dec-prefill-dot"',
+        'id="dec-prefill-status"',
+        'id="dec-prefill-btn"',
         'id="dec-title-input"',
         'id="dec-summary-input"',
         'id="dec-apply-legs-box"',
@@ -1911,11 +1954,179 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert 'zone.closest("[hidden]")' in app_js
     assert 'zone?.closest("details")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..7) across all static HTML/JS files
+    # 4. Zero stale cache-busters (?v=1..9) across all static HTML/JS files
     for static_file in sorted(static_dir.iterdir()):
         if static_file.suffix not in {".html", ".js"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=[1-7]\b", text)
+        stale = re.findall(r"\?v=[1-9]\b", text)
         assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v8" in (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "travel-plan-shell-v10" in (static_dir / "sw.js").read_text(encoding="utf-8")
+
+
+def test_helium_decision_prefill_endpoint_and_normalization(tmp_path: Path) -> None:
+    import base64
+
+    from app.extractor import normalize_prefilled_decision
+
+    # Unit-test leg_id resolution via leg_name fallback, upload allowlist guard, and date/URL cleaning
+    sample_legs = [
+        {"id": "leg-bcn", "name": "Barcelona", "country": "Spain", "nights": 4},
+        {"id": "leg-mad", "name": "Madrid", "country": "Spain", "nights": 3},
+    ]
+    norm = normalize_prefilled_decision(
+        {
+            "title": "H10 Casa Mimosa",
+            "summary": "4 nights (May 10–14) · Eixample · Boutique stay with rooftop terrace",
+            "leg_id": "nonexistent-id",
+            "leg_name": "Barcelona",
+            "booking_status": "to_book",
+            "estimated_cost": "1320.00",
+            "currency": "eur",
+            "booking_url": "https://h10hotels.example.com/casa-mimosa",
+            "attachment_filename": "fake-hallucinated.pdf",
+            "trip_start_date": "2027-05-10",
+            "date": "2027-05-10",
+            "address": "Carrer de Pau Claris, 179, 08037 Barcelona, Spain",
+        },
+        legs=sample_legs,
+        valid_uploads={"real-conf.pdf"},
+    )
+    assert norm["leg_id"] == "leg-bcn"
+    assert norm["leg_name"] == "Barcelona"
+    assert norm["booking_status"] == "to_book"
+    assert norm["estimated_cost"] == 1320.0
+    assert norm["currency"] == "EUR"
+    assert norm["attachment_filename"] == ""
+    assert norm["trip_start_date"] == "2027-05-10"
+
+    # Integration test: POST /api/trips/{trip_id}/decisions/prefill
+    cfg = _make_settings(tmp_path)
+    extractor = FakeExtractor()
+    app = create_travel_app(cfg, runner=FakeRunner(), extractor=extractor)
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Alex", "admin")
+    alice = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Spain Spring",
+            "member_emails": ["alice@example.com"],
+            "legs": [
+                {"name": "Barcelona", "country": "Spain", "start_date": "2027-05-10", "end_date": "2027-05-14", "nights": 4},
+                {"name": "Madrid", "country": "Spain", "start_date": "2027-05-14", "end_date": "2027-05-17", "nights": 3},
+            ],
+        },
+    ).json()["trip"]
+    tid = trip["id"]
+    legs = admin.get(f"/api/trips/{tid}").json()["legs"]
+    bcn_leg_id = legs[0]["id"]
+
+    # Create a stay comparison board WITHOUT leg_id set on the artifact (reproducing Trip-wide default bug)
+    stay_art = admin.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=CSRF_HEADERS,
+        json={
+            "template_type": "stay_comparison",
+            "stage": "accommodations",
+            "title": "Barcelona Stays",
+            "data": {
+                "options": [
+                    {
+                        "id": "stay-mimosa",
+                        "name": "H10 Casa Mimosa",
+                        "neighborhood": "Eixample (Dreta de l'Eixample)",
+                        "address": "Carrer de Pau Claris, 179, 08037 Barcelona, Spain",
+                        "nightly_rate": 330,
+                        "currency": "EUR",
+                        "booking_url": "https://h10hotels.example.com/casa-mimosa",
+                    }
+                ]
+            },
+        },
+    ).json()["artifact"]
+    admin.post(
+        f"/api/trips/{tid}/artifacts/{stay_art['id']}/comments",
+        headers=CSRF_HEADERS,
+        json={"option_id": "stay-mimosa", "body": "Let's book this one for Barcelona!"},
+    )
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    up_name = admin.post(
+        f"/api/trips/{tid}/uploads",
+        headers=CSRF_HEADERS,
+        files={"files": ("mimosa-quote.png", tiny_png, "image/png")},
+    ).json()["uploads"][0]["filename"]
+
+    # Non-admin member cannot call decision prefill
+    assert alice.post(
+        f"/api/trips/{tid}/decisions/prefill",
+        headers=CSRF_HEADERS,
+        json={"stage": "accommodations", "artifact_id": stay_art["id"], "option_id": "stay-mimosa"},
+    ).status_code == 403
+
+    extractor.next_result = {
+        "title": "H10 Casa Mimosa",
+        "summary": "4 nights (May 10–14) · Eixample · Quiet boutique hotel with terrace",
+        "leg_id": bcn_leg_id,
+        "leg_name": "Barcelona",
+        "booking_status": "to_book",
+        "estimated_cost": 1320,
+        "currency": "EUR",
+        "booking_url": "https://h10hotels.example.com/casa-mimosa",
+        "attachment_filename": up_name,
+        "address": "Carrer de Pau Claris, 179, 08037 Barcelona, Spain",
+    }
+    resp = admin.post(
+        f"/api/trips/{tid}/decisions/prefill",
+        headers=CSRF_HEADERS,
+        json={"stage": "accommodations", "artifact_id": stay_art["id"], "option_id": "stay-mimosa"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["model"] == "gemini-helium"
+    assert data["prefill"]["leg_id"] == bcn_leg_id
+    assert data["prefill"]["estimated_cost"] == 1320.0
+    assert data["prefill"]["currency"] == "EUR"
+    assert data["prefill"]["attachment_filename"] == up_name
+    last_call = extractor.calls[-1]
+    assert last_call["kind"] == "prefill_decision"
+    assert last_call["option"]["id"] == "stay-mimosa"
+    assert last_call["artifact_id"] == stay_art["id"]
+    assert len(last_call["trip_context"]["legs"]) == 2
+
+
+def test_badge_optical_centering_and_google_maps_default_links() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    plan_css = (static_dir / "plan.css").read_text(encoding="utf-8")
+    boards_js = (static_dir / "boards.js").read_text(encoding="utf-8")
+    schedule_js = (static_dir / "schedule.js").read_text(encoding="utf-8")
+    map_view_js = (static_dir / "map_view.js").read_text(encoding="utf-8")
+    plan_js = (static_dir / "plan.js").read_text(encoding="utf-8")
+    travel_utils_js = (static_dir / "travel_utils.js").read_text(encoding="utf-8")
+
+    # 1. Text-only Editorial Badges render as inline-block under @supports (text-box) so cap/alphabetic trim applies
+    assert ".tag-chip:not(:has(*))" in styles_css
+    assert ".chip:not(:has(*))" in plan_css
+    assert "padding-block: 0.3125rem;" in styles_css
+    assert "padding-block: 0.3125rem;" in plan_css
+
+    # 2. Planning boards, schedule cards, and map popups default to Google Maps place view (no Directions from home / Apple Maps)
+    assert '"Google Maps ↗"' in boards_js
+    assert '"Directions ↗"' not in boards_js
+    assert '"Apple Maps ↗"' not in boards_js
+    assert '"Google Maps ↗"' in schedule_js
+    assert '"Directions ↗"' not in schedule_js
+    assert '"Apple Maps ↗"' not in schedule_js
+    assert '"Google Maps ↗"' in map_view_js
+    assert '"Directions ↗"' not in map_view_js
+    assert '"Apple Maps ↗"' not in map_view_js
+
+    # 3. Pocket /plan defaults to Google Maps place view and restricts Directions to active today items
+    assert '"Google Maps ↗"' in plan_js
+    assert '"Apple Maps ↗"' not in plan_js
+    assert "includeDirections: isToday" in plan_js
+    assert "if (cleanAddr)" in travel_utils_js

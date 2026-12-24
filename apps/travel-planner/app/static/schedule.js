@@ -6,19 +6,17 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=8";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=8";
+} from "/static/dates.js?v=10";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=10";
 import {
-  appleMapsDirectionsUrl,
   dayColor,
   formatBookingStatusLabel,
   formatCategoryLabel,
   formatDistanceKm,
   formatTimeSlotLabel,
-  googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=8";
+} from "/static/travel_utils.js?v=10";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -28,7 +26,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=8";
+} from "/static/boards.js?v=10";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -626,9 +624,12 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   const isAdmin = user?.role === "admin";
   const canDelete = isAdmin || item.created_by_email === user?.email;
   const approvers = item.approvals || [];
-  const gurl = googleMapsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
-  const dirUrl = googleMapsDirectionsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
-  const appleUrl = appleMapsDirectionsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
+  const hasPlaceInfo = Boolean(
+    item.address || item.location_name || (typeof item.lat === "number" && typeof item.lng === "number"),
+  );
+  const gurl = hasPlaceInfo
+    ? googleMapsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng })
+    : "";
 
   const isBooked = item.booking_status === "booked";
   const statusClass = isBooked ? "ok" : (item.booking_status === "to_book" ? "warm" : "");
@@ -762,9 +763,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   }
 
   const linkRow = el("div", { className: "meta-row" });
-  if (dirUrl) linkRow.append(el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
-  if (appleUrl) linkRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
-  if (!dirUrl && gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+  if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
   if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }));
   if (item.attachment_filename) {
     linkRow.append(

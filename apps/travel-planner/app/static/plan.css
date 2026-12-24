@@ -1003,13 +1003,24 @@ a.chip:hover {
 
 /* Editorial Badge Optical Trim & Touch Ergonomics (placed last to prevent cascade overrides) */
 @supports (text-box: trim-both cap alphabetic) {
+  /* text-box-trim does not inherit into anonymous flex items created for direct text nodes;
+     render text-only badges as inline-block so cap/alphabetic trim applies directly and evenly. */
+  .chip:not(:has(*)),
+  .status-badge:not(:has(*)),
+  .code-pill:not(:has(*)),
+  .copyable-chip:not(:has(*)) {
+    display: inline-block;
+    min-block-size: auto;
+    vertical-align: middle;
+    text-align: center;
+  }
   .chip,
   .status-pill,
   .status-badge,
   .code-pill,
   .copyable-chip,
   .quick-nav-pill {
-    padding-block: 0.28rem;
+    padding-block: 0.3125rem;
     text-box: trim-both cap alphabetic;
   }
   .chip > span,

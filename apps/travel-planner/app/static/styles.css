@@ -244,6 +244,8 @@ p, li { text-wrap: pretty; }
 }
 
 .topbar {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -621,15 +623,15 @@ p, li { text-wrap: pretty; }
   --chat-pane-pct: 42;
   grid-template-columns:
     var(--sidebar-active)
-    minmax(260px, calc((100% - var(--sidebar-active) - 6px) * var(--chat-pane-pct) / 100))
-    6px
+    minmax(260px, calc((100% - var(--sidebar-active) - 1px) * var(--chat-pane-pct) / 100))
+    1px
     minmax(260px, 1fr);
 }
 .workspace.sidebar-collapsed {
   --sidebar-active: 0px;
   grid-template-columns:
-    minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100))
-    6px
+    minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100))
+    1px
     minmax(260px, 1fr);
 }
 .workspace.sidebar-collapsed > #sidebar {
@@ -638,9 +640,10 @@ p, li { text-wrap: pretty; }
 
 .pane-resizer {
   position: relative;
-  inline-size: 6px;
+  inline-size: 1px;
+  z-index: 15;
   cursor: col-resize;
-  background: transparent;
+  background: var(--border);
   touch-action: none;
   user-select: none;
 }
@@ -648,15 +651,22 @@ p, li { text-wrap: pretty; }
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline: 2px;
-  background: var(--border);
-  transition: background-color 120ms ease, inset-inline 120ms ease;
+  inset-inline: -4px;
+  background: transparent;
 }
-.pane-resizer:hover::before,
-.pane-resizer:focus-visible::before,
-.pane-resizer.dragging::before {
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -1px;
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer.dragging::after {
   background: var(--accent);
-  inset-inline: 1px;
 }
 
 /* Sidebar */
@@ -845,6 +855,7 @@ p, li { text-wrap: pretty; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   padding: 0.2rem 0.5rem;
   min-height: auto;
   white-space: nowrap;
@@ -1814,6 +1825,7 @@ p, li { text-wrap: pretty; }
 .meta-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.35rem;
   font-size: 0.8rem;
 }
@@ -1869,6 +1881,7 @@ a.tag-chip:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   font-size: 0.7rem;
   font-weight: 700;
   line-height: 1.2;
@@ -2971,6 +2984,37 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   font-size: 0.88rem;
   font-weight: 600;
 }
+.decision-prefill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.65rem;
+  padding: 0.5rem 0.7rem;
+  margin-bottom: 0.75rem;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-2));
+}
+.decision-prefill-bar.is-ready {
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--border));
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface-2));
+}
+.decision-prefill-bar.is-ready .decision-prefill-status {
+  color: var(--ok);
+  font-weight: 600;
+}
+.decision-prefill-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+  flex: 1 1 200px;
+}
+.decision-prefill-status {
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
 .decision-booking-details {
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -3202,8 +3246,8 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   .workspace.sidebar-collapsed {
     --sidebar-active: 0px;
     grid-template-columns:
-      minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100))
-      6px
+      minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100))
+      1px
       minmax(260px, 1fr);
   }
   .workspace.sidebar-collapsed > #sidebar {
@@ -3397,6 +3441,23 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
 
 /* Editorial Badge Optical Trim & Touch Ergonomics (placed last to prevent cascade overrides) */
 @supports (text-box: trim-both cap alphabetic) {
+  /* text-box-trim does not inherit into anonymous flex items created for direct text nodes;
+     render text-only badges as inline-block so cap/alphabetic trim applies directly and evenly. */
+  .tag-chip:not(:has(*)),
+  .status-badge:not(:has(*)),
+  .mini-chip:not(:has(*)),
+  .trip-countdown-pill:not(:has(*)),
+  .file-type-badge:not(:has(*)),
+  .upload-offline-btn:not(:has(*)),
+  .readiness-pill:not(:has(*)),
+  .sched-warning-chip:not(:has(*)),
+  .filter-pill:not(:has(*)),
+  .day-jump-pill:not(:has(*)),
+  .count-pill:not(:has(*)) {
+    display: inline-block;
+    min-block-size: auto;
+    vertical-align: middle;
+  }
   .tag-chip,
   .status-badge,
   .mini-chip,
@@ -3409,7 +3470,7 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   .filter-pill,
   .day-jump-pill,
   .map-route-stop-chip {
-    padding-block: 0.28rem;
+    padding-block: 0.3125rem;
     text-box: trim-both cap alphabetic;
   }
   .tag-chip > span,
@@ -3425,7 +3486,7 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
     text-box: trim-both cap alphabetic;
   }
   .count-pill {
-    padding-block: 0.22rem;
+    padding-block: 0.25rem;
     text-box: trim-both cap alphabetic;
   }
 }

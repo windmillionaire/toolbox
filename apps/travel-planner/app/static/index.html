@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=10">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -507,6 +507,13 @@
   <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
     <h1 id="decision-dialog-title">Save Trip Decision</h1>
     <form id="decision-form" method="dialog" autocomplete="off">
+      <div id="dec-prefill-bar" class="decision-prefill-bar" hidden>
+        <div class="decision-prefill-copy">
+          <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
+          <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite"></span>
+        </div>
+        <button id="dec-prefill-btn" type="button" class="ghost-btn small">✦ Fill with Helium</button>
+      </div>
       <label class="field" for="dec-title-input">
         <span>Decision title</span>
         <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
@@ -802,6 +809,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=8"></script>
+  <script type="module" src="/static/app.js?v=10"></script>
 </body>
 </html>
