@@ -136,7 +136,9 @@ def build_advisor_prompt(
     archived = [e for e in exps if e["status"] == "archived"]
 
     med_list = [
-        f"{m['name']} {m.get('dose', '')}".strip() + ("" if m.get("active", 1) else " (inactive)")
+        f"{m['name']} {m.get('dose', '')}".strip()
+        + (f" [{m['med_type']}]" if m.get("med_type") else "")
+        + ("" if m.get("active", 1) else " (inactive)")
         for m in (medications or [])
     ]
     tag_list = [f"{t['label']} ({t['slug']})" for t in (user_tags or [])[:30]]
@@ -153,6 +155,22 @@ def build_advisor_prompt(
         f"Playbook: {', '.join(e['title'] for e in playbook) or 'None'}",
         f"Archived (do NOT re-suggest): {', '.join(e['title'] for e in archived) or 'None'}",
     ]
+    if med.get("by_medication"):
+        bm_parts = [
+            f"{bm['med_name']} (taken {bm.get('days_taken', bm.get('days', 0))}d"
+            + (f", skipped {bm['days_skipped']}d" if bm.get("days_skipped") else "")
+            + (f", {bm['wearing_off_count']} wear-off" if bm.get("wearing_off_count") else "")
+            + (f", {bm['crash_count']} crash" if bm.get("crash_count") else "")
+            + f"; focus={bm.get('focus')}, mood={bm.get('mood')})"
+            for bm in med["by_medication"]
+        ]
+        summary_lines.append(f"Per-medication breakdown: {'; '.join(bm_parts)}")
+    if med.get("combinations") and len(med["combinations"]) >= 2:
+        combo_parts = [
+            f"{c['label']} ({c['days']}d: focus={c.get('focus')}, mood={c.get('mood')})"
+            for c in med["combinations"]
+        ]
+        summary_lines.append(f"Daily med combinations: {'; '.join(combo_parts)}")
     if mw.get("active"):
         summary_lines.append(f"Mood trend (14d): Low on {mw['heavy_days_14']}/{mw['logged_mood_days_14']} logged days.")
 

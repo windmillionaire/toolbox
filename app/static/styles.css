@@ -1362,8 +1362,88 @@ kbd {
   background: var(--surface-alt);
 }
 
-.med-picker-row {
-  margin-top: 0.45rem;
+.med-rows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.med-log-row {
+  padding: 0.56rem 0.68rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.med-log-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.med-log-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.med-log-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.med-type-pill {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface);
+}
+
+.med-logged-pill {
+  font-size: 0.7rem;
+}
+
+.med-seg-row {
+  gap: 0.35rem;
+}
+
+.med-seg-btn {
+  min-height: 38px;
+  padding: 0.34rem 0.4rem;
+  font-size: 0.83rem;
+  background: var(--surface);
+}
+
+@media (pointer: coarse) {
+  .med-seg-btn {
+    min-height: 44px;
+    padding: 0.45rem 0.45rem;
+  }
+}
+
+.med-seg-btn[data-value="no_med"][aria-pressed="true"] {
+  background: var(--surface-2);
+  border-color: var(--muted);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+
+.med-seg-btn[data-value="wearing_off"][aria-pressed="true"],
+.med-seg-btn[data-value="crash"][aria-pressed="true"] {
+  background: var(--warm-soft);
+  border-color: var(--warm);
+  color: var(--warm);
+  box-shadow: inset 0 0 0 1px var(--warm);
 }
 
 .inline-add-form {
@@ -1447,6 +1527,10 @@ kbd {
   gap: 0.45rem;
 }
 
+.seg-row-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .seg-row-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
@@ -1457,6 +1541,7 @@ kbd {
   font-size: 0.9rem;
   font-weight: 600;
   min-height: 48px;
+  min-width: 0;
   padding: 0.5rem 0.45rem;
   border-radius: var(--radius-sm);
   border: 1.5px solid var(--border);
@@ -1715,6 +1800,18 @@ select:focus {
   color: var(--text);
 }
 
+.badge-ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+}
+
+.badge-med-skip {
+  background: var(--surface);
+  border-style: dashed;
+  color: var(--muted);
+}
+
 .exp-title {
   margin: 0;
   font-size: 1.02rem;
@@ -1961,6 +2058,41 @@ select:focus {
 .stat-box h3 {
   margin: 0 0 0.5rem;
   font-size: 0.92rem;
+}
+
+.med-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.3rem;
+}
+
+.med-stat-head h3 {
+  margin: 0;
+}
+
+.med-stat-sub {
+  font-size: 0.77rem;
+  color: var(--muted);
+  margin: 0 0 0.45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.med-subhead {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0.85rem 0 0.4rem;
+  letter-spacing: 0.01em;
+}
+
+.metric-compare {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-row {
@@ -2473,6 +2605,12 @@ dialog::backdrop {
   .two-col,
   .med-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@container main-pane (inline-size < 460px) {
+  .seg-row-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

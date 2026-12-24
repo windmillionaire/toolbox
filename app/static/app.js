@@ -1,12 +1,12 @@
-import { renderTrendChart } from "/static/charts.js?v=7";
-import { renderMarkdown } from "/static/markdown.js?v=7";
+import { renderTrendChart } from "/static/charts.js?v=8";
+import { renderMarkdown } from "/static/markdown.js?v=8";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=7";
+} from "/static/offline_queue.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 
@@ -78,10 +78,111 @@ const MED_EVENT_TEXT = {
 const MED_TYPE_TEXT = {
   stimulant: "Stimulant",
   non_stimulant: "Non-stimulant",
-  mood: "Mood",
+  antidepressant: "Antidepressant",
+  mood: "Antidepressant",
+  mood_anxiety: "Anxiety / Sleep",
+  anxiety_sleep: "Anxiety / Sleep",
+  sleep: "Sleep",
   supplement: "Supplement",
   other: "Other",
 };
+
+function normalizeMedTypeForSelect(raw) {
+  const t = String(raw || "stimulant").trim().toLowerCase();
+  if (t === "mood") return "antidepressant";
+  if (t === "mood_anxiety" || t === "sleep") return "anxiety_sleep";
+  if (t === "other") return "supplement";
+  if (["stimulant", "non_stimulant", "antidepressant", "anxiety_sleep", "supplement"].includes(t)) {
+    return t;
+  }
+  return "supplement";
+}
+
+function isStimulantMed(med) {
+  return String(med?.med_type || "").trim().toLowerCase() === "stimulant";
+}
+
+function medButtonsFor(med) {
+  if (isStimulantMed(med)) {
+    return [
+      ["no_med", "Skipped"],
+      ["took_med", "Took"],
+      ["wearing_off", "Wearing off"],
+      ["crash", "Crash"],
+    ];
+  }
+  return [
+    ["took_med", "Took"],
+    ["no_med", "Skipped"],
+  ];
+}
+
+function formatMedEventPill(ev) {
+  const name = String(ev?.med_name || "").trim();
+  const kind = String(ev?.event || "").trim().toLowerCase();
+  if (!name) return MED_EVENT_TEXT[kind] || kind;
+  if (kind === "took_med") return `Took ${name}`;
+  if (kind === "no_med") return `Skipped ${name}`;
+  if (kind === "wearing_off") return `${name} wearing off`;
+  if (kind === "crash") return `${name} crash`;
+  if (kind === "kicking_in") return `${name} kicking in`;
+  if (kind === "peaking") return `${name} peaking`;
+  return `${MED_EVENT_TEXT[kind] || kind} · ${name}`;
+}
+
+function medEventBadgeClass(kind) {
+  if (kind === "no_med") return "badge badge-med-skip";
+  if (kind === "wearing_off" || kind === "crash") return "badge badge-warn";
+  return "badge badge-accent";
+}
+
+function pulseMedEventsList(item) {
+  if (Array.isArray(item?.med_events) && item.med_events.length) {
+    return item.med_events.filter((e) => e && e.event);
+  }
+  if (item?.med_event) {
+    return [
+      {
+        med_id: item.med_id || "",
+        med_name: item.med_name || "",
+        med_type: "",
+        event: item.med_event,
+      },
+    ];
+  }
+  return [];
+}
+
+function buildMedPayloadFromDraft(draft, medsList) {
+  if (!medsList.length) {
+    const ev = String(draft.med_event || "").trim();
+    return {
+      med_event: ev,
+      med_id: "",
+      med_name: "",
+      med_events: ev ? [{ med_id: "", med_name: "", med_type: "", event: ev }] : [],
+    };
+  }
+  const events = [];
+  const map = draft.med_events || {};
+  for (const med of medsList) {
+    const ev = String(map[med.id] || "").trim();
+    if (!ev) continue;
+    events.push({
+      med_id: String(med.id || "").startsWith("__legacy__:") ? "" : String(med.id || ""),
+      med_name: med._unspecified ? "" : medDisplayName(med),
+      med_type: med.med_type || "",
+      event: ev,
+    });
+  }
+  const primary = events.find((e) => e.med_type === "stimulant") || events[0] || null;
+  return {
+    med_event: primary ? primary.event : "",
+    med_id: primary ? primary.med_id : "",
+    med_name: primary ? primary.med_name : "",
+    med_events: events,
+  };
+}
 
 function localDateIso(d = new Date()) {
   const y = d.getFullYear();
@@ -154,7 +255,7 @@ const state = {
     mood: null,
     energy: null,
     med_event: "",
-    med_id: "",
+    med_events: {},
     tags: [],
     customTimeOpen: false,
   },
@@ -164,7 +265,8 @@ const state = {
     mood: null,
     energy: null,
     med_event: "",
-    med_id: "",
+    med_events: {},
+    extraMeds: [],
     tags: [],
   },
   editMedId: "",
@@ -454,7 +556,9 @@ async function apiJson(url, options = {}) {
 }
 
 function activeMedications() {
-  return (state.medications || []).filter((m) => Number(m.active) === 1);
+  return (state.medications || []).filter(
+    (m) => Number(m.active) === 1 && !state.pendingDeletes.meds.has(m.id),
+  );
 }
 
 function tagLabelFor(slug) {
@@ -920,6 +1024,8 @@ const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 let googleButtonInitialized = false;
 
 function showAuthGate(errMsg = "") {
+  state.user = null;
+  state.suite = null;
   $("auth-view").hidden = false;
   $("app-shell").hidden = true;
   const errEl = $("auth-error");
@@ -1102,18 +1208,16 @@ async function loadDashboard() {
     state.hasHiddenDefaults = Boolean(data.has_hidden_defaults);
     state.medications = Array.isArray(data.medications) ? data.medications : [];
 
-    const actives = activeMedications();
-    if (actives.length === 1) {
-      state.pulseDraft.med_id = actives[0].id;
-    } else if (state.pulseDraft.med_id && !actives.some((m) => m.id === state.pulseDraft.med_id)) {
-      state.pulseDraft.med_id = actives[0]?.id || "";
+    const activeIds = new Set(activeMedications().map((m) => m.id));
+    for (const key of Object.keys(state.pulseDraft.med_events || {})) {
+      if (!activeIds.has(key)) delete state.pulseDraft.med_events[key];
     }
 
     await updateOfflineBadge();
     updateTabBadges();
     renderRecentActivitiesAutocomplete();
     renderPulseTagsRow();
-    renderMedPicker();
+    renderPulseMedControls();
     renderLogTab();
     renderSetupTab();
     if (state.activeTab === "lab") {
@@ -1220,44 +1324,245 @@ function renderPulseTagsRow() {
     : "Edit";
 }
 
-function renderMedPicker() {
-  const actives = activeMedications();
-  const hintEl = $("active-med-hint");
-  const picker = $("pulse-med-picker");
-  picker.replaceChildren();
+function loggedMedStatusForDate(targetDate) {
+  const statusByKey = new Map();
+  const pulses = [];
+  if (targetDate === state.selectedDate) {
+    for (const p of state.dashboard?.today_pulses || []) {
+      if (!state.pendingDeletes.pulses.has(p.id)) pulses.push(p);
+    }
+  }
+  for (const act of state.pendingOfflineActions || []) {
+    if (act.kind === "pulse" && act.payload?.local_date === targetDate) {
+      pulses.push(act.payload);
+    }
+  }
+  const record = (key, ev) => {
+    if (!key) return;
+    const prev = statusByKey.get(key);
+    if (ev === "took_med" || !prev) {
+      statusByKey.set(key, ev);
+    }
+  };
+  for (const p of pulses) {
+    for (const ev of pulseMedEventsList(p)) {
+      if (ev.event !== "took_med" && ev.event !== "no_med") continue;
+      if (ev.med_id) record(`id:${ev.med_id}`, ev.event);
+      if (ev.med_name) record(`name:${ev.med_name.toLowerCase()}`, ev.event);
+    }
+  }
+  return statusByKey;
+}
 
-  if (actives.length === 1) {
-    hintEl.textContent = `· ${medDisplayName(actives[0])}`;
-    picker.hidden = true;
+function lookupLoggedMedStatus(statusMap, med) {
+  if (!statusMap || !med) return "";
+  return (
+    statusMap.get(`id:${med.id}`) ||
+    statusMap.get(`name:${medDisplayName(med).toLowerCase()}`) ||
+    ""
+  );
+}
+
+function renderMedControls({
+  fallbackEl,
+  rowsEl,
+  legendLabelEl,
+  hintEl,
+  medsList,
+  draft,
+  onChange,
+  loggedStatusMap = null,
+  isToday = true,
+  idPrefix = "pulse",
+}) {
+  if (!fallbackEl || !rowsEl) return;
+
+  if (!medsList.length) {
+    if (legendLabelEl) legendLabelEl.textContent = "Medication";
+    if (hintEl) hintEl.textContent = "";
+    fallbackEl.hidden = false;
+    rowsEl.hidden = true;
+    if (rowsEl.dataset.renderSig) {
+      rowsEl.replaceChildren();
+      rowsEl.dataset.renderSig = "";
+    }
+    for (const btn of fallbackEl.querySelectorAll("button")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.value === (draft.med_event || "")));
+    }
     return;
   }
-  if (actives.length === 0) {
-    hintEl.textContent = "";
-    picker.hidden = true;
+
+  fallbackEl.hidden = true;
+  rowsEl.hidden = false;
+
+  if (medsList.length === 1) {
+    const med = medsList[0];
+    const loggedStatus = lookupLoggedMedStatus(loggedStatusMap, med);
+    if (legendLabelEl) legendLabelEl.textContent = "Medication";
+    if (hintEl) {
+      hintEl.replaceChildren(document.createTextNode(`· ${medDisplayName(med)}`));
+      if (loggedStatus) {
+        hintEl.append(document.createTextNode(" "));
+        const badge = document.createElement("span");
+        badge.className = "badge badge-ok med-logged-pill";
+        badge.textContent = isToday ? "Logged today ✓" : "Logged ✓";
+        badge.title = loggedStatus === "took_med" ? "Marked Took earlier" : "Marked Skipped earlier";
+        hintEl.append(badge);
+      }
+    }
+
+    const sig = `single:${med.id}:${medDisplayName(med)}:${med.med_type}`;
+    if (rowsEl.dataset.renderSig !== sig) {
+      rowsEl.replaceChildren();
+      const buttons = medButtonsFor(med);
+      const seg = document.createElement("div");
+      seg.className = `seg-row ${buttons.length === 4 ? "seg-row-4" : "seg-row-2"}`;
+      seg.dataset.medId = med.id;
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", `${medDisplayName(med)} status`);
+
+      for (const [evVal, label] of buttons) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "seg-btn";
+        b.dataset.medId = med.id;
+        b.dataset.value = evVal;
+        b.setAttribute("aria-label", `${label} ${medDisplayName(med)}`);
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          if (draft.med_events[med.id] === evVal) delete draft.med_events[med.id];
+          else draft.med_events[med.id] = evVal;
+          onChange();
+        });
+        seg.append(b);
+      }
+      rowsEl.append(seg);
+      rowsEl.dataset.renderSig = sig;
+    }
+
+    for (const btn of rowsEl.querySelectorAll("button[data-med-id]")) {
+      const pressed = draft.med_events[btn.dataset.medId] === btn.dataset.value;
+      btn.setAttribute("aria-pressed", String(pressed));
+    }
     return;
   }
 
-  hintEl.textContent = `· ${actives.length} saved`;
-  const showPicker =
-    Boolean(state.pulseDraft.med_event) && state.pulseDraft.med_event !== "no_med";
-  picker.hidden = !showPicker;
-  if (!showPicker) return;
-
-  if (!state.pulseDraft.med_id || !actives.some((m) => m.id === state.pulseDraft.med_id)) {
-    state.pulseDraft.med_id = actives[0].id;
+  // 2+ medications: one compact row per medication
+  if (legendLabelEl) legendLabelEl.textContent = "Medications";
+  if (hintEl) {
+    const allActive = medsList.every((m) => !m._paused && !m._historical);
+    hintEl.textContent = allActive ? `· ${medsList.length} active` : `· ${medsList.length} meds`;
   }
-  for (const med of actives) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chip-btn";
-    b.setAttribute("aria-pressed", String(state.pulseDraft.med_id === med.id));
-    b.textContent = medDisplayName(med);
-    b.addEventListener("click", () => {
-      state.pulseDraft.med_id = med.id;
-      renderMedPicker();
+
+  const sig =
+    "multi:" +
+    medsList
+      .map((m) => {
+        const st = lookupLoggedMedStatus(loggedStatusMap, m);
+        return `${m.id}:${medDisplayName(m)}:${m.med_type}:${m._paused ? 1 : 0}:${m._historical ? 1 : 0}:${st}`;
+      })
+      .join("|") +
+    `::${isToday ? 1 : 0}`;
+
+  if (rowsEl.dataset.renderSig !== sig) {
+    rowsEl.replaceChildren();
+    medsList.forEach((med, idx) => {
+      const row = document.createElement("div");
+      row.className = "med-log-row";
+      row.dataset.medId = med.id;
+
+      const head = document.createElement("div");
+      head.className = "med-log-row-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "med-log-title-wrap";
+      const nameId = `${idPrefix}-med-name-${idx}`;
+      const nameEl = document.createElement("span");
+      nameEl.id = nameId;
+      nameEl.className = "med-log-name";
+      nameEl.textContent = medDisplayName(med);
+      titleWrap.append(nameEl);
+
+      if (med.med_type) {
+        const typePill = document.createElement("span");
+        typePill.className = "badge med-type-pill";
+        typePill.textContent = MED_TYPE_TEXT[med.med_type] || med.med_type;
+        titleWrap.append(typePill);
+      }
+      if (med._paused) {
+        const pPill = document.createElement("span");
+        pPill.className = "badge";
+        pPill.textContent = "Paused";
+        titleWrap.append(pPill);
+      } else if (med._historical) {
+        const hPill = document.createElement("span");
+        hPill.className = "badge";
+        hPill.textContent = "Past";
+        titleWrap.append(hPill);
+      }
+      head.append(titleWrap);
+
+      const loggedStatus = lookupLoggedMedStatus(loggedStatusMap, med);
+      if (loggedStatus) {
+        const loggedBadge = document.createElement("span");
+        loggedBadge.className = "badge badge-ok med-logged-pill";
+        loggedBadge.textContent = isToday ? "Logged today ✓" : "Logged ✓";
+        loggedBadge.title = loggedStatus === "took_med" ? "Marked Took earlier" : "Marked Skipped earlier";
+        head.append(loggedBadge);
+      }
+
+      const buttons = medButtonsFor(med);
+      const seg = document.createElement("div");
+      seg.className = `seg-row ${buttons.length === 4 ? "seg-row-4" : "seg-row-2"} med-seg-row`;
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-labelledby", nameId);
+
+      for (const [evVal, label] of buttons) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "seg-btn med-seg-btn";
+        b.dataset.medId = med.id;
+        b.dataset.value = evVal;
+        b.setAttribute("aria-label", `${label} ${medDisplayName(med)}`);
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          if (draft.med_events[med.id] === evVal) delete draft.med_events[med.id];
+          else draft.med_events[med.id] = evVal;
+          onChange();
+        });
+        seg.append(b);
+      }
+
+      row.append(head, seg);
+      rowsEl.append(row);
     });
-    picker.append(b);
+    rowsEl.dataset.renderSig = sig;
   }
+
+  for (const btn of rowsEl.querySelectorAll("button[data-med-id]")) {
+    const pressed = draft.med_events[btn.dataset.medId] === btn.dataset.value;
+    btn.setAttribute("aria-pressed", String(pressed));
+  }
+}
+
+function renderPulseMedControls() {
+  const targetDate =
+    state.pulseDraft.customTimeOpen && $("pulse-custom-date")?.value
+      ? $("pulse-custom-date").value
+      : state.selectedDate || localDateIso();
+  const loggedMap = loggedMedStatusForDate(targetDate);
+  renderMedControls({
+    fallbackEl: $("pulse-med-fallback"),
+    rowsEl: $("pulse-med-rows"),
+    legendLabelEl: $("pulse-med-legend-label"),
+    hintEl: $("active-med-hint"),
+    medsList: activeMedications(),
+    draft: state.pulseDraft,
+    onChange: syncPulseFormUi,
+    loggedStatusMap: loggedMap,
+    isToday: targetDate === localDateIso(),
+    idPrefix: "pulse",
+  });
 }
 
 function renderLogTab() {
@@ -1273,6 +1578,7 @@ function renderLogTab() {
   }
   renderActiveExperiments();
   renderTodayMoments();
+  renderPulseMedControls();
 }
 
 function renderActiveExperiments() {
@@ -1475,6 +1781,7 @@ function parseNaturalLanguagePulse(
     energy: null,
     med_event: "",
     med_id: "",
+    med_events: [],
     tags: [],
     local_date: "",
     time_label: "",
@@ -1491,13 +1798,34 @@ function parseNaturalLanguagePulse(
     }
   };
 
-  // Sort medications active-first, longest name first
+  // Sort medications active-first, longest display name first
   const sortedMeds = [...(medications || [])].sort((a, b) => {
-    const aAct = Number(a.active) === 1 ? 1 : 0;
-    const bAct = Number(b.active) === 1 ? 1 : 0;
+    const aAct = Number(a.active ?? 1) === 1 ? 1 : 0;
+    const bAct = Number(b.active ?? 1) === 1 ? 1 : 0;
     if (bAct !== aAct) return bAct - aAct;
     return medDisplayName(b).length - medDisplayName(a).length;
   });
+  const activeMeds = sortedMeds.filter((m) => Number(m.active ?? 1) === 1);
+  const activeStimulants = activeMeds.filter((m) => isStimulantMed(m));
+
+  const addMedEvent = (med, event) => {
+    if (!med || !event) return;
+    let cleanEv = event;
+    if (!isStimulantMed(med) && (cleanEv === "wearing_off" || cleanEv === "crash")) {
+      cleanEv = "took_med";
+    }
+    const existing = out.med_events.find((e) => e.med_id === med.id);
+    if (existing) {
+      existing.event = cleanEv;
+      return;
+    }
+    out.med_events.push({
+      med_id: med.id,
+      med_name: medDisplayName(med),
+      med_type: String(med.med_type || "").trim().toLowerCase(),
+      event: cleanEv,
+    });
+  };
 
   // Sort user tags longest label first
   const sortedTags = [...(userTags || [])].sort((a, b) => String(b.label || "").length - String(a.label || "").length);
@@ -1507,6 +1835,19 @@ function parseNaturalLanguagePulse(
     .map((s) => s.trim())
     .filter(Boolean);
   const leftovers = [];
+
+  const medPrefixRules = [
+    ["no_med", /\b(?:skipped|skip|missed|miss|forgot|no|off|without|didn'?t\s+take|did\s+not\s+take)\s+(?:my\s+)?$/i],
+    ["crash", /\b(?:crashed|crash)\s+(?:from|off|on)\s+(?:my\s+)?$/i],
+    ["wearing_off", /\b(?:wearing\s+off|wore\s+off)\s+(?:my\s+)?$/i],
+    ["took_med", /\b(?:took|taken|take|had)\s+(?:my\s+)?$/i],
+  ];
+  const medSuffixRules = [
+    ["no_med", /^\s*(?:is\s+|was\s+)?(?:skipped|missed|off|none|not\s+taken)\b/i],
+    ["crash", /^\s*(?:is\s+|was\s+)?(?:crashed|crash|rebound)\b/i],
+    ["wearing_off", /^\s*(?:is\s+|was\s+)?(?:wearing\s+off|wore\s+off|fading|tapering)\b/i],
+    ["took_med", /^\s*(?:is\s+|was\s+)?(?:taken|took)\b/i],
+  ];
 
   for (const clause of clauses) {
     let rem = clause;
@@ -1609,7 +1950,97 @@ function parseNaturalLanguagePulse(
       [1, /\b(?:low|tired|drained|sleepy)\s+energy\b/i],
     ]);
 
-    // 5. Medication events & saved medications
+    // 5. Multi-medication events & saved medications
+    rem = rem.replace(/\s+/g, " ").trim();
+    const medHits = [];
+    const overlapsExisting = (s, e) => medHits.some((h) => s < h.end && e > h.start);
+    for (const med of sortedMeds) {
+      const candidates = [...new Set([medDisplayName(med), med.name].filter(Boolean))].sort(
+        (a, b) => b.length - a.length,
+      );
+      for (const cand of candidates) {
+        const re = new RegExp(`\\b${escapeRegExp(cand)}\\b(?:\\s+\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|g))?`, "gi");
+        let m;
+        while ((m = re.exec(rem)) !== null) {
+          const s = m.index;
+          const e = m.index + m[0].length;
+          if (!overlapsExisting(s, e)) {
+            medHits.push({ med, start: s, end: e });
+            break;
+          }
+        }
+        if (medHits.some((h) => h.med.id === med.id)) break;
+      }
+    }
+    medHits.sort((a, b) => a.start - b.start);
+
+    if (medHits.length) {
+      const removeSpans = [];
+      let prevEnd = 0;
+      let prevEvent = "";
+      medHits.forEach((hit, idx) => {
+        const nextHit = medHits[idx + 1];
+        const beforeText = rem.slice(prevEnd, hit.start);
+        const afterLimit = nextHit ? nextHit.start : rem.length;
+        const afterText = rem.slice(hit.end, afterLimit);
+
+        let matchedEv = "";
+        let spanStart = hit.start;
+        let spanEnd = hit.end;
+
+        for (const [evVal, re] of medPrefixRules) {
+          const pm = beforeText.match(re);
+          if (pm && pm.index != null) {
+            matchedEv = evVal;
+            spanStart = prevEnd + pm.index;
+            break;
+          }
+        }
+        if (!matchedEv) {
+          for (const [evVal, re] of medSuffixRules) {
+            const sm = afterText.match(re);
+            if (sm) {
+              matchedEv = evVal;
+              spanEnd = hit.end + sm[0].length;
+              break;
+            }
+          }
+        }
+        if (!matchedEv && prevEvent && /^(?:and|&|\+)$/i.test(beforeText.trim())) {
+          matchedEv = prevEvent;
+        }
+        if (!matchedEv) {
+          matchedEv = "took_med";
+        }
+
+        addMedEvent(hit.med, matchedEv);
+        removeSpans.push([spanStart, spanEnd]);
+        prevEnd = spanEnd;
+        prevEvent = matchedEv;
+      });
+
+      // Blank out matched med spans from right to left so indices stay valid
+      for (let i = removeSpans.length - 1; i >= 0; i -= 1) {
+        const [s, e] = removeSpans[i];
+        rem = `${rem.slice(0, s)} ${rem.slice(e)}`;
+      }
+    }
+
+    // 5b. Generic / class-level med phrases not consumed by a named med
+    if (activeStimulants.length) {
+      if (/\b(?:no|skipped|skip|missed|off)\s+stimulants?\b/i.test(rem)) {
+        for (const st of activeStimulants) {
+          if (!out.med_events.some((e) => e.med_id === st.id)) addMedEvent(st, "no_med");
+        }
+        rem = rem.replace(/\b(?:no|skipped|skip|missed|off)\s+stimulants?\b/gi, " ");
+      } else if (/\b(?:took|taken)\s+stimulants?\b/i.test(rem)) {
+        for (const st of activeStimulants) {
+          if (!out.med_events.some((e) => e.med_id === st.id)) addMedEvent(st, "took_med");
+        }
+        rem = rem.replace(/\b(?:took|taken)\s+stimulants?\b/gi, " ");
+      }
+    }
+
     const medEventRules = [
       ["no_med", /\b(?:no\s+meds?|no\s+medication|off\s+meds?|skipped\s+meds?|unmedicated)\b/i],
       ["crash", /\b(?:crashed|crash|rebound)\b/i],
@@ -1618,26 +2049,27 @@ function parseNaturalLanguagePulse(
     ];
     for (const [evVal, re] of medEventRules) {
       if (re.test(rem)) {
-        out.med_event = evVal;
         rem = rem.replace(re, " ");
+        if (!activeMeds.length) {
+          out.med_event = evVal;
+        } else if (evVal === "wearing_off" || evVal === "crash") {
+          const targetStim =
+            activeStimulants.find((m) => !out.med_events.some((e) => e.med_id === m.id)) ||
+            activeStimulants[0];
+          if (targetStim) {
+            addMedEvent(targetStim, evVal);
+          } else if (activeMeds.length === 1) {
+            addMedEvent(activeMeds[0], evVal);
+          }
+        } else if (activeMeds.length === 1) {
+          addMedEvent(activeMeds[0], evVal);
+        } else {
+          for (const m of activeMeds) {
+            if (!out.med_events.some((e) => e.med_id === m.id)) addMedEvent(m, evVal);
+          }
+        }
         break;
       }
-    }
-
-    for (const med of sortedMeds) {
-      const candidates = [medDisplayName(med), med.name].filter(Boolean);
-      let matchedMed = false;
-      for (const cand of candidates) {
-        const re = new RegExp(`(?:\\btook\\s+)?\\b${escapeRegExp(cand)}\\b(?:\\s+\\d+(?:\\.\\d+)?\\s*mg)?`, "i");
-        if (re.test(rem)) {
-          out.med_id = med.id;
-          if (!out.med_event) out.med_event = "took_med";
-          rem = rem.replace(re, " ");
-          matchedMed = true;
-          break;
-        }
-      }
-      if (matchedMed) break;
     }
 
     // 6. Context & feel tags (exact user tags first, then synonyms)
@@ -1707,6 +2139,13 @@ function parseNaturalLanguagePulse(
     }
   }
 
+  // Mirror primary med_event/med_id for backwards compatibility
+  if (out.med_events.length) {
+    const primary = out.med_events.find((e) => e.med_type === "stimulant") || out.med_events[0];
+    out.med_event = primary.event;
+    out.med_id = primary.med_id;
+  }
+
   // Assign leftovers to activity (preferring recent activities or concise phrases) and note
   if (leftovers.length) {
     const recentMap = new Map(
@@ -1735,7 +2174,7 @@ function parseNaturalLanguagePulse(
     (out.focus != null ? 1 : 0) +
     (out.mood != null ? 1 : 0) +
     (out.energy != null ? 1 : 0) +
-    (out.med_event ? 1 : 0) +
+    (out.med_events.length ? out.med_events.length : out.med_event ? 1 : 0) +
     (out.tags.length ? 1 : 0) +
     (out.local_date || out.time_label ? 1 : 0) +
     (out.activity ? 1 : 0) +
@@ -1746,17 +2185,19 @@ function parseNaturalLanguagePulse(
 
 function applyNaturalLanguageQuickLog(raw) {
   const parsed = parseNaturalLanguagePulse(raw, {
-    medications: state.medications,
+    medications: activeMedications(),
     userTags: state.userTags,
     recentActivities: state.recentActivities,
   });
   if (!parsed || parsed.matchedCount === 0) {
-    showToast("Try something like: 'focus high, energy mid, library, coffee'", { tone: "warm" });
+    showToast("Try something like: 'took lexapro, skipped vyvanse, focus mid, library'", { tone: "warm" });
     return;
   }
 
   const flashed = [];
   const summaryParts = [];
+  const actives = activeMedications();
+  const matchedMedIds = [];
 
   if (parsed.focus != null) {
     state.pulseDraft.focus = parsed.focus;
@@ -1773,11 +2214,17 @@ function applyNaturalLanguageQuickLog(raw) {
     flashed.push(document.querySelector('#pulse-form [data-pfield="energy"]'));
     summaryParts.push(`Energy ${ENERGY_TEXT[parsed.energy]}`);
   }
-  if (parsed.med_event) {
+  if (actives.length && parsed.med_events.length) {
+    const activeIds = new Set(actives.map((m) => m.id));
+    for (const me of parsed.med_events) {
+      if (!activeIds.has(me.med_id)) continue;
+      state.pulseDraft.med_events[me.med_id] = me.event;
+      matchedMedIds.push(me.med_id);
+      summaryParts.push(formatMedEventPill(me));
+    }
+  } else if (!actives.length && parsed.med_event) {
     state.pulseDraft.med_event = parsed.med_event;
-    if (parsed.med_id) state.pulseDraft.med_id = parsed.med_id;
-    flashed.push(document.querySelector('#pulse-form [data-pfield="med_event"]'));
-    if (parsed.med_id) flashed.push($("pulse-med-picker"));
+    flashed.push($("pulse-med-fallback"));
     summaryParts.push(MED_EVENT_TEXT[parsed.med_event] || "Med");
   }
   if (parsed.tags.length) {
@@ -1806,6 +2253,10 @@ function applyNaturalLanguageQuickLog(raw) {
   }
 
   syncPulseFormUi();
+  for (const mid of matchedMedIds) {
+    const medRow = document.querySelector(`#pulse-med-rows [data-med-id="${CSS.escape(mid)}"]`);
+    if (medRow) flashed.push(medRow);
+  }
   if (parsed.tags.length) {
     for (const slug of parsed.tags) {
       const chip = document.querySelector(`#pulse-tags-row .chip-btn[data-value="${CSS.escape(slug)}"]`);
@@ -1838,11 +2289,15 @@ function setPulseCustomTimeOpen(open) {
 }
 
 function hasPulseInput() {
+  const actives = activeMedications();
+  const hasMedInput = actives.length
+    ? Object.values(state.pulseDraft.med_events || {}).some(Boolean)
+    : Boolean(state.pulseDraft.med_event);
   return (
     state.pulseDraft.focus != null ||
     state.pulseDraft.mood != null ||
     state.pulseDraft.energy != null ||
-    Boolean(state.pulseDraft.med_event) ||
+    hasMedInput ||
     state.pulseDraft.tags.length > 0 ||
     Boolean($("pulse-activity").value.trim()) ||
     Boolean($("pulse-note").value.trim()) ||
@@ -1853,19 +2308,16 @@ function hasPulseInput() {
 function syncPulseFormUi() {
   for (const row of document.querySelectorAll("#pulse-form [data-pfield]")) {
     const field = row.dataset.pfield;
+    if (field === "med_event") continue;
     const cur = state.pulseDraft[field];
     for (const btn of row.querySelectorAll("button")) {
-      const match =
-        field === "med_event"
-          ? btn.dataset.value === cur
-          : Number(btn.dataset.value) === cur;
-      btn.setAttribute("aria-pressed", String(match));
+      btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
     }
   }
   for (const btn of document.querySelectorAll("#pulse-tags-row .chip-btn")) {
     btn.setAttribute("aria-pressed", String(state.pulseDraft.tags.includes(btn.dataset.value)));
   }
-  renderMedPicker();
+  renderPulseMedControls();
   if (state.pulseDraft.customTimeOpen) {
     const dVal = $("pulse-custom-date").value || localDateIso();
     const tVal = $("pulse-custom-time").value || localTimeHHMM();
@@ -1875,13 +2327,12 @@ function syncPulseFormUi() {
 }
 
 function resetPulseForm() {
-  const actives = activeMedications();
   state.pulseDraft = {
     focus: null,
     mood: null,
     energy: null,
     med_event: "",
-    med_id: actives[0]?.id || "",
+    med_events: {},
     tags: [],
     customTimeOpen: false,
   };
@@ -1902,16 +2353,7 @@ async function submitPulse(e) {
   e.preventDefault();
   const activity = $("pulse-activity").value.trim();
   const note = $("pulse-note").value.trim();
-  const actives = activeMedications();
-  let medId = "";
-  let medName = "";
-  if (state.pulseDraft.med_event && state.pulseDraft.med_event !== "no_med" && actives.length) {
-    const chosen = actives.find((m) => m.id === state.pulseDraft.med_id) || actives[0];
-    if (chosen) {
-      medId = chosen.id;
-      medName = medDisplayName(chosen);
-    }
-  }
+  const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
 
   const useCustomTime = state.pulseDraft.customTimeOpen;
   const chosenDate = useCustomTime && $("pulse-custom-date").value ? $("pulse-custom-date").value : localDateIso();
@@ -1923,9 +2365,10 @@ async function submitPulse(e) {
     focus: state.pulseDraft.focus,
     mood: state.pulseDraft.mood,
     energy: state.pulseDraft.energy,
-    med_event: state.pulseDraft.med_event,
-    med_id: medId,
-    med_name: medName,
+    med_event: medPayload.med_event,
+    med_id: medPayload.med_id,
+    med_name: medPayload.med_name,
+    med_events: medPayload.med_events,
     tags: [...state.pulseDraft.tags],
     activity,
     note,
@@ -1940,11 +2383,12 @@ async function submitPulse(e) {
     payload.mood == null &&
     payload.energy == null &&
     !payload.med_event &&
+    !payload.med_events.length &&
     !payload.tags.length &&
     !payload.activity &&
     !payload.note
   ) {
-    showToast("Tap at least one facet, tag, activity, or note.", { tone: "warm" });
+    showToast("Tap at least one facet, medication, tag, activity, or note.", { tone: "warm" });
     return;
   }
 
@@ -2052,11 +2496,10 @@ function renderTodayMoments() {
       b.textContent = `Energy: ${ENERGY_TEXT[item.energy] || item.energy}`;
       top.append(b);
     }
-    if (item.med_event) {
+    for (const mev of pulseMedEventsList(item)) {
       const b = document.createElement("span");
-      b.className = "badge badge-accent";
-      const evTxt = MED_EVENT_TEXT[item.med_event] || item.med_event;
-      b.textContent = item.med_name ? `${evTxt} · ${item.med_name}` : evTxt;
+      b.className = medEventBadgeClass(mev.event);
+      b.textContent = formatMedEventPill(mev);
       top.append(b);
     }
     if (item.activity) {
@@ -2102,16 +2545,19 @@ function renderTodayMoments() {
         await removeOfflineActions([item._clientId]);
         await updateOfflineBadge();
         renderTodayMoments();
+        renderPulseMedControls();
         showToast("Removed queued entry");
         return;
       }
       state.pendingDeletes.pulses.add(item.id);
       renderTodayMoments();
+      renderPulseMedControls();
       showToast("Entry removed", {
         tone: "warm",
         onUndo: () => {
           state.pendingDeletes.pulses.delete(item.id);
           renderTodayMoments();
+          renderPulseMedControls();
         },
         onCommit: async () => {
           try {
@@ -2158,62 +2604,102 @@ function renderEditPulseTagsRow() {
   }
 }
 
-function renderEditPulseMedPicker() {
-  const picker = $("edit-pulse-med-picker");
-  picker.replaceChildren();
-  const actives = activeMedications();
-  const show = Boolean(state.editPulseDraft.med_event) && state.editPulseDraft.med_event !== "no_med" && actives.length > 0;
-  picker.hidden = !show;
-  if (!show) return;
-  if (!state.editPulseDraft.med_id && actives.length === 1) {
-    state.editPulseDraft.med_id = actives[0].id;
-  }
-  for (const med of actives) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chip-btn";
-    b.setAttribute("aria-pressed", String(state.editPulseDraft.med_id === med.id));
-    b.textContent = medDisplayName(med);
-    b.addEventListener("click", () => {
-      state.editPulseDraft.med_id = state.editPulseDraft.med_id === med.id ? "" : med.id;
-      renderEditPulseMedPicker();
-    });
-    picker.append(b);
-  }
+function editPulseMedsList() {
+  return [...activeMedications(), ...(state.editPulseDraft.extraMeds || [])];
+}
+
+function renderEditPulseMedControls() {
+  renderMedControls({
+    fallbackEl: $("edit-pulse-med-fallback"),
+    rowsEl: $("edit-pulse-med-rows"),
+    legendLabelEl: $("edit-pulse-med-legend-label"),
+    hintEl: $("edit-active-med-hint"),
+    medsList: editPulseMedsList(),
+    draft: state.editPulseDraft,
+    onChange: syncEditPulseUi,
+    loggedStatusMap: null,
+    isToday: false,
+    idPrefix: "edit-pulse",
+  });
 }
 
 function syncEditPulseUi() {
   for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
     const field = row.dataset.epfield;
+    if (field === "med_event") continue;
     const cur = state.editPulseDraft[field];
     for (const btn of row.querySelectorAll("button")) {
-      const match =
-        field === "med_event"
-          ? btn.dataset.value === cur
-          : Number(btn.dataset.value) === cur;
-      btn.setAttribute("aria-pressed", String(match));
+      btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
     }
   }
   for (const btn of document.querySelectorAll("#edit-pulse-tags-row .chip-btn")) {
     btn.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(btn.dataset.value)));
   }
-  renderEditPulseMedPicker();
+  renderEditPulseMedControls();
 }
 
 function openEditPulseDialog(item) {
   state.editPulseId = item.id;
+  const actives = activeMedications();
+  const allMeds = state.medications || [];
+  const medEventsMap = {};
+  const extraMeds = [];
+  let fallbackMedEvent = "";
+
+  const existingEvents = pulseMedEventsList(item);
+  if (!actives.length && existingEvents.length === 1 && !existingEvents[0].med_id && !existingEvents[0].med_name) {
+    fallbackMedEvent = existingEvents[0].event;
+  } else {
+    existingEvents.forEach((ev, idx) => {
+      let targetMed =
+        (ev.med_id && actives.find((m) => m.id === ev.med_id)) ||
+        (ev.med_name && actives.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
+      if (!targetMed && !ev.med_id && !ev.med_name && actives.length === 1) {
+        targetMed = actives[0];
+      }
+      if (targetMed) {
+        medEventsMap[targetMed.id] = ev.event;
+        return;
+      }
+      const pausedMed =
+        (ev.med_id && allMeds.find((m) => m.id === ev.med_id)) ||
+        (ev.med_name && allMeds.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
+      if (pausedMed) {
+        if (!extraMeds.some((m) => m.id === pausedMed.id)) {
+          extraMeds.push({ ...pausedMed, _paused: true });
+        }
+        medEventsMap[pausedMed.id] = ev.event;
+        return;
+      }
+      const syntheticId = `__legacy__:${idx}`;
+      const inferredType =
+        ev.med_type || (ev.event === "wearing_off" || ev.event === "crash" ? "stimulant" : "other");
+      extraMeds.push({
+        id: syntheticId,
+        name: ev.med_name || "Medication",
+        dose: "",
+        med_type: inferredType,
+        _historical: true,
+        _unspecified: !ev.med_name,
+      });
+      medEventsMap[syntheticId] = ev.event;
+    });
+  }
+
   state.editPulseDraft = {
     focus: item.focus ?? null,
     mood: item.mood ?? null,
     energy: item.energy ?? null,
-    med_event: item.med_event || "",
-    med_id: item.med_id || "",
+    med_event: fallbackMedEvent,
+    med_events: medEventsMap,
+    extraMeds,
     tags: [...(item.tags || [])],
   };
   $("edit-pulse-date").value = item.local_date || state.selectedDate || localDateIso();
   $("edit-pulse-time").value = item.time_label || "";
   $("edit-pulse-activity").value = item.activity || "";
   $("edit-pulse-note").value = item.note || "";
+  $("edit-pulse-med-rows").dataset.renderSig = "";
   renderEditPulseTagsRow();
   syncEditPulseUi();
   $("edit-pulse-dialog").showModal();
@@ -2224,16 +2710,7 @@ async function submitEditPulse(e) {
   if (!state.editPulseId) return;
   const localDate = $("edit-pulse-date").value || state.selectedDate;
   const timeLabel = $("edit-pulse-time").value || "";
-  const actives = activeMedications();
-  let medId = "";
-  let medName = "";
-  if (state.editPulseDraft.med_event && state.editPulseDraft.med_event !== "no_med") {
-    const chosen = actives.find((m) => m.id === state.editPulseDraft.med_id);
-    if (chosen) {
-      medId = chosen.id;
-      medName = medDisplayName(chosen);
-    }
-  }
+  const medPayload = buildMedPayloadFromDraft(state.editPulseDraft, editPulseMedsList());
   const body = {
     local_date: localDate,
     time_label: timeLabel,
@@ -2241,9 +2718,10 @@ async function submitEditPulse(e) {
     focus: state.editPulseDraft.focus,
     mood: state.editPulseDraft.mood,
     energy: state.editPulseDraft.energy,
-    med_event: state.editPulseDraft.med_event,
-    med_id: medId,
-    med_name: medName,
+    med_event: medPayload.med_event,
+    med_id: medPayload.med_id,
+    med_name: medPayload.med_name,
+    med_events: medPayload.med_events,
     tags: [...state.editPulseDraft.tags],
     activity: $("edit-pulse-activity").value.trim(),
     note: $("edit-pulse-note").value.trim(),
@@ -2898,61 +3376,171 @@ function renderPatternsTab() {
 function renderMedComparison(mc) {
   const box = $("med-compare-body");
   box.replaceChildren();
-  if (!mc || (mc.med.days === 0 && mc.no_med.days === 0)) {
+  const headingEl = $("med-compare-heading");
+  const isMulti = Boolean(mc?.multi_med || (mc?.by_medication?.length || 0) >= 2);
+  if (headingEl) {
+    headingEl.textContent = isMulti ? "Medications & Combinations" : "Meds vs. No-Med Days";
+  }
+
+  if (!mc || (mc.med.days === 0 && mc.no_med.days === 0 && !(mc.by_medication?.length))) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "Log 'No med' or 'Took med' entries to compare medication days against unmedicated days.";
+    p.textContent = "Log medication taps (Took / Skipped) to compare focus and mood with vs. without each medication.";
     box.append(p);
     return;
   }
 
-  const grid = document.createElement("div");
-  grid.className = "med-grid";
+  if (isMulti && mc.by_medication?.length) {
+    const grid = document.createElement("div");
+    grid.className = "med-grid";
 
-  for (const [label, bucket] of [
-    [`Med days (${mc.med.days})`, mc.med],
-    [`No-med days (${mc.no_med.days})`, mc.no_med],
-  ]) {
-    const card = document.createElement("div");
-    card.className = "stat-box";
-    const h = document.createElement("h3");
-    h.textContent = label;
-    card.append(h);
-    for (const [mLabel, val] of [
-      ["Focus", bucket.focus],
-      ["Mood", bucket.mood],
-      ["Energy", bucket.energy],
-    ]) {
-      const r = document.createElement("div");
-      r.className = "metric-row";
-      const k = document.createElement("span");
-      k.className = "muted";
-      k.textContent = mLabel;
-      const v = document.createElement("strong");
-      v.textContent = val != null ? `${val} / 3` : "—";
-      r.append(k, v);
-      card.append(r);
-    }
-    grid.append(card);
-  }
-  box.append(grid);
-
-  if (mc.by_medication?.length) {
-    const perMed = document.createElement("div");
-    perMed.className = "stack-xs";
-    perMed.style.marginTop = "0.7rem";
     for (const bm of mc.by_medication) {
-      const row = document.createElement("div");
-      row.className = "signal-row";
-      const left = document.createElement("span");
-      left.textContent = `${bm.med_name} (${bm.days}d)`;
-      const right = document.createElement("span");
-      right.className = "muted";
-      right.textContent = `F ${bm.focus ?? "—"} · M ${bm.mood ?? "—"} · E ${bm.energy ?? "—"}`;
-      row.append(left, right);
-      perMed.append(row);
+      const card = document.createElement("div");
+      card.className = "stat-box";
+
+      const head = document.createElement("div");
+      head.className = "med-stat-head";
+      const h = document.createElement("h3");
+      h.textContent = bm.med_name;
+      head.append(h);
+      if (bm.med_type_label || bm.med_type) {
+        const pill = document.createElement("span");
+        pill.className = "badge med-type-pill";
+        pill.textContent = bm.med_type_label || MED_TYPE_TEXT[bm.med_type] || bm.med_type;
+        head.append(pill);
+      }
+      card.append(head);
+
+      const subParts = [`Taken ${bm.days_taken ?? bm.days}d`];
+      if (bm.days_skipped) subParts.push(`Skipped ${bm.days_skipped}d`);
+      else if (bm.without?.days) subParts.push(`Without ${bm.without.days}d`);
+      if (bm.wearing_off_count) subParts.push(`${bm.wearing_off_count} wear-off`);
+      if (bm.crash_count) subParts.push(`${bm.crash_count} crash`);
+      if (bm.avg_hours_to_drop != null) subParts.push(`~${bm.avg_hours_to_drop}h duration`);
+      const sub = document.createElement("p");
+      sub.className = "med-stat-sub";
+      sub.textContent = subParts.join(" · ");
+      card.append(sub);
+
+      const withB = bm.with || bm;
+      const withoutB = bm.without || { days: 0 };
+      const hasCompare = (withoutB.days || 0) > 0;
+
+      for (const [mLabel, key] of [
+        ["Focus", "focus"],
+        ["Mood", "mood"],
+        ["Energy", "energy"],
+      ]) {
+        const wVal = withB[key];
+        const oVal = withoutB[key];
+        const r = document.createElement("div");
+        r.className = "metric-row";
+        const k = document.createElement("span");
+        k.className = "muted";
+        k.textContent = mLabel;
+
+        const v = document.createElement("span");
+        v.className = "metric-compare";
+        if (hasCompare) {
+          const strong = document.createElement("strong");
+          strong.textContent = wVal != null ? String(wVal) : "—";
+          const vs = document.createElement("span");
+          vs.className = "muted tiny";
+          vs.textContent = `vs ${oVal != null ? oVal : "—"}`;
+          v.append(strong, vs);
+          if (wVal != null && oVal != null) {
+            const delta = Math.round((wVal - oVal) * 100) / 100;
+            if (Math.abs(delta) >= 0.1) {
+              const dEl = document.createElement("span");
+              dEl.className = `tiny ${delta > 0 ? "delta-pos" : "delta-neg"}`;
+              dEl.textContent = `${delta > 0 ? "+" : ""}${delta}`;
+              v.append(dEl);
+            }
+          }
+        } else {
+          const strong = document.createElement("strong");
+          strong.textContent = wVal != null ? `${wVal} / 3` : "—";
+          v.append(strong);
+        }
+        r.append(k, v);
+        card.append(r);
+      }
+      grid.append(card);
     }
-    box.append(perMed);
+    box.append(grid);
+
+    if (mc.combinations?.length >= 2) {
+      const subH = document.createElement("div");
+      subH.className = "med-subhead";
+      subH.textContent = "Daily combinations";
+      box.append(subH);
+
+      const comboWrap = document.createElement("div");
+      comboWrap.className = "stack-xs";
+      for (const combo of mc.combinations) {
+        const row = document.createElement("div");
+        row.className = "signal-row";
+        const left = document.createElement("span");
+        left.textContent = `${combo.label} (${combo.days}d)`;
+        const right = document.createElement("span");
+        right.className = "muted num";
+        right.textContent = `F ${combo.focus ?? "—"} · M ${combo.mood ?? "—"} · E ${combo.energy ?? "—"}`;
+        row.append(left, right);
+        comboWrap.append(row);
+      }
+      box.append(comboWrap);
+    }
+  } else {
+    const grid = document.createElement("div");
+    grid.className = "med-grid";
+
+    for (const [label, bucket] of [
+      [`Med days (${mc.med.days})`, mc.med],
+      [`No-med days (${mc.no_med.days})`, mc.no_med],
+    ]) {
+      const card = document.createElement("div");
+      card.className = "stat-box";
+      const h = document.createElement("h3");
+      h.textContent = label;
+      card.append(h);
+      for (const [mLabel, val] of [
+        ["Focus", bucket.focus],
+        ["Mood", bucket.mood],
+        ["Energy", bucket.energy],
+      ]) {
+        const r = document.createElement("div");
+        r.className = "metric-row";
+        const k = document.createElement("span");
+        k.className = "muted";
+        k.textContent = mLabel;
+        const v = document.createElement("strong");
+        v.textContent = val != null ? `${val} / 3` : "—";
+        r.append(k, v);
+        card.append(r);
+      }
+      grid.append(card);
+    }
+    box.append(grid);
+
+    if (mc.by_medication?.length) {
+      const perMed = document.createElement("div");
+      perMed.className = "stack-xs";
+      perMed.style.marginTop = "0.7rem";
+      for (const bm of mc.by_medication) {
+        const row = document.createElement("div");
+        row.className = "signal-row";
+        const left = document.createElement("span");
+        const countBits = [`${bm.days_taken ?? bm.days}d`];
+        if (bm.days_skipped) countBits.push(`${bm.days_skipped} skipped`);
+        left.textContent = `${bm.med_name} (${countBits.join(", ")})`;
+        const right = document.createElement("span");
+        right.className = "muted num";
+        right.textContent = `F ${bm.focus ?? "—"} · M ${bm.mood ?? "—"} · E ${bm.energy ?? "—"}`;
+        row.append(left, right);
+        perMed.append(row);
+      }
+      box.append(perMed);
+    }
   }
 
   if (mc.avg_hours_to_drop != null) {
@@ -3164,13 +3752,13 @@ function renderSetupTab() {
     delBtn.addEventListener("click", () => {
       state.pendingDeletes.meds.add(med.id);
       renderSetupTab();
-      renderMedPicker();
+      renderPulseMedControls();
       showToast(`Removed "${medDisplayName(med)}"`, {
         tone: "warm",
         onUndo: () => {
           state.pendingDeletes.meds.delete(med.id);
           renderSetupTab();
-          renderMedPicker();
+          renderPulseMedControls();
         },
         onCommit: async () => {
           try {
@@ -3184,7 +3772,7 @@ function renderSetupTab() {
           } catch (err) {
             state.pendingDeletes.meds.delete(med.id);
             renderSetupTab();
-            renderMedPicker();
+            renderPulseMedControls();
             showToast(err.message || "Failed to delete medication", { tone: "danger" });
           }
         },
@@ -3201,7 +3789,7 @@ function openEditMedDialog(med) {
   state.editMedId = med.id;
   $("edit-med-name").value = med.name || "";
   $("edit-med-dose").value = med.dose || "";
-  $("edit-med-type").value = med.med_type || "stimulant";
+  $("edit-med-type").value = normalizeMedTypeForSelect(med.med_type);
   $("edit-med-notes").value = med.notes || "";
   $("edit-med-dialog").showModal();
 }
@@ -4218,13 +4806,17 @@ function buildMedComparePrompt() {
     : activeMedications().map(medDisplayName)
   ).filter(Boolean);
   const medPart = medNames.length ? ` (${medNames.join(", ")})` : "";
+  const comboPart =
+    mc?.combinations?.length >= 2
+      ? ` Compare my daily medication combinations (${mc.combinations.map((c) => c.label).join(" vs. ")}).`
+      : "";
   const dropPart =
     mc?.avg_hours_to_drop != null
       ? ` Average time from dose to wear-off/crash is currently ${mc.avg_hours_to_drop} hrs.`
       : "";
   return (
-    `Compare my medication days vs. no-med days over the last ${state.windowDays} days${medPart}.${dropPart} ` +
-    `Break down focus, mood, energy, wear-off/crash timing, and whether protein or caffeine shifts how my medication feels.`
+    `Compare my medication patterns over the last ${state.windowDays} days${medPart}.${comboPart}${dropPart} ` +
+    `Break down focus, mood, energy, wear-off/crash timing, and whether protein or caffeine shifts how my medications feel.`
   );
 }
 

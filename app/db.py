@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS moment_pulses (
     med_event TEXT NOT NULL DEFAULT '',
     med_id TEXT NOT NULL DEFAULT '',
     med_name TEXT NOT NULL DEFAULT '',
+    med_events_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     activity TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
@@ -231,7 +232,28 @@ DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
     ("stuck", "Stuck", "context"),
 ]
 
-VALID_MED_TYPES = {"stimulant", "non_stimulant", "mood", "supplement", "other"}
+VALID_MED_TYPES = {
+    "stimulant",
+    "non_stimulant",
+    "antidepressant",
+    "mood",
+    "mood_anxiety",
+    "anxiety_sleep",
+    "sleep",
+    "supplement",
+    "other",
+}
+MED_TYPE_LABELS: dict[str, str] = {
+    "stimulant": "Stimulant",
+    "non_stimulant": "Non-stimulant",
+    "antidepressant": "Antidepressant",
+    "mood": "Antidepressant",
+    "mood_anxiety": "Anxiety / Sleep",
+    "anxiety_sleep": "Anxiety / Sleep",
+    "sleep": "Sleep",
+    "supplement": "Supplement",
+    "other": "Other",
+}
 VALID_TAG_CATEGORIES = {"feel", "context"}
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -298,6 +320,9 @@ class FocusDB:
         self.db_path = db_path
         self._lock = threading.RLock()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _init_db(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
             # Idempotent migrations for existing DBs
@@ -308,6 +333,8 @@ class FocusDB:
                 conn.execute("ALTER TABLE moment_pulses ADD COLUMN med_id TEXT NOT NULL DEFAULT ''")
             if "med_name" not in cols:
                 conn.execute("ALTER TABLE moment_pulses ADD COLUMN med_name TEXT NOT NULL DEFAULT ''")
+            if "med_events_json" not in cols:
+                conn.execute("ALTER TABLE moment_pulses ADD COLUMN med_events_json TEXT NOT NULL DEFAULT '[]'")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
@@ -503,7 +530,98 @@ class FocusDB:
     def _row_to_pulse(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["tags"] = _loads_json(d.pop("tags_json", "[]"), [])
+        raw_me = _loads_json(d.pop("med_events_json", "[]"), [])
+        med_events: list[dict[str, str]] = []
+        if isinstance(raw_me, list):
+            for item in raw_me:
+                if not isinstance(item, dict):
+                    continue
+                ev = str(item.get("event") or item.get("med_event") or "").strip().lower()
+                if not ev or ev not in VALID_MED_EVENTS:
+                    continue
+                med_events.append(
+                    {
+                        "med_id": str(item.get("med_id") or "").strip()[:60],
+                        "med_name": str(item.get("med_name") or "").strip()[:120],
+                        "med_type": str(item.get("med_type") or "").strip().lower()[:40],
+                        "event": ev,
+                    }
+                )
+        if not med_events and str(d.get("med_event") or "").strip():
+            legacy_ev = str(d.get("med_event") or "").strip().lower()
+            if legacy_ev in VALID_MED_EVENTS and legacy_ev:
+                med_events = [
+                    {
+                        "med_id": str(d.get("med_id") or "").strip()[:60],
+                        "med_name": str(d.get("med_name") or "").strip()[:120],
+                        "med_type": "",
+                        "event": legacy_ev,
+                    }
+                ]
+        d["med_events"] = med_events
         return d
+
+    @staticmethod
+    def _pick_primary_med_event(med_events: list[dict[str, str]]) -> dict[str, str] | None:
+        if not med_events:
+            return None
+        for item in med_events:
+            if item.get("med_type") == "stimulant":
+                return item
+        return med_events[0]
+
+    @staticmethod
+    def _normalize_med_events(
+        conn: sqlite3.Connection,
+        user_id: str,
+        raw_med_events: Any,
+    ) -> list[dict[str, str]]:
+        if not isinstance(raw_med_events, list):
+            return []
+        med_rows = conn.execute(
+            "SELECT id, name, dose, med_type FROM medications WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+        meds_by_id = {str(r["id"]): r for r in med_rows}
+
+        out: list[dict[str, str]] = []
+        idx_by_key: dict[str, int] = {}
+        for item in raw_med_events:
+            if not isinstance(item, dict):
+                continue
+            ev = str(item.get("event") or item.get("med_event") or "").strip().lower()
+            if not ev or ev not in VALID_MED_EVENTS:
+                continue
+            mid = str(item.get("med_id") or "").strip()[:60]
+            mname = str(item.get("med_name") or "").strip()[:120]
+            mtype = str(item.get("med_type") or "").strip().lower()[:40]
+            if mid:
+                mrow = meds_by_id.get(mid)
+                if mrow is not None:
+                    if not mname:
+                        mname = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                    if not mtype or mtype not in VALID_MED_TYPES:
+                        mtype = str(mrow["med_type"] or "").strip().lower()
+                else:
+                    mid = ""
+            if mtype and mtype not in VALID_MED_TYPES:
+                mtype = ""
+
+            entry = {
+                "med_id": mid,
+                "med_name": mname,
+                "med_type": mtype,
+                "event": ev,
+            }
+            dedupe_key = f"id:{mid}" if mid else (f"name:{mname.lower()}" if mname else "generic")
+            if dedupe_key in idx_by_key:
+                out[idx_by_key[dedupe_key]] = entry
+            else:
+                if len(out) >= 24:
+                    continue
+                idx_by_key[dedupe_key] = len(out)
+                out.append(entry)
+        return out
 
     def create_pulse(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
         now = utc_now_iso()
@@ -523,23 +641,49 @@ class FocusDB:
             focus = _clean_scale(data.get("focus"))
             mood = _clean_scale(data.get("mood"))
             energy = _clean_scale(data.get("energy"))
-            med_event = str(data.get("med_event") or "").strip().lower()
-            if med_event not in VALID_MED_EVENTS:
-                med_event = ""
-            med_id = str(data.get("med_id") or "").strip()[:60]
-            med_name = str(data.get("med_name") or "").strip()[:120]
-            if med_id and not med_name:
-                mrow = conn.execute(
-                    "SELECT name, dose FROM medications WHERE id = ? AND user_id = ?",
-                    (med_id, user_id),
-                ).fetchone()
-                if mrow:
-                    med_name = f"{mrow['name']} {mrow['dose']}".strip()
-                else:
+
+            med_events = self._normalize_med_events(conn, user_id, data.get("med_events"))
+            if med_events:
+                primary = self._pick_primary_med_event(med_events)
+                assert primary is not None
+                med_event = primary["event"]
+                med_id = primary["med_id"]
+                med_name = primary["med_name"]
+            else:
+                med_event = str(data.get("med_event") or "").strip().lower()
+                if med_event not in VALID_MED_EVENTS:
+                    med_event = ""
+                med_id = str(data.get("med_id") or "").strip()[:60]
+                med_name = str(data.get("med_name") or "").strip()[:120]
+                med_type = ""
+                if med_id:
+                    mrow = conn.execute(
+                        "SELECT name, dose, med_type FROM medications WHERE id = ? AND user_id = ?",
+                        (med_id, user_id),
+                    ).fetchone()
+                    if mrow:
+                        if not med_name:
+                            med_name = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                        med_type = str(mrow["med_type"] or "").strip().lower()
+                    else:
+                        med_id = ""
+                if not med_event:
                     med_id = ""
-            if med_event == "no_med":
-                med_id = ""
-                med_name = ""
+                    med_name = ""
+                    med_events = []
+                else:
+                    if med_event == "no_med" and not med_id and not med_name:
+                        med_id = ""
+                        med_name = ""
+                    med_events = [
+                        {
+                            "med_id": med_id,
+                            "med_name": med_name,
+                            "med_type": med_type if med_type in VALID_MED_TYPES else "",
+                            "event": med_event,
+                        }
+                    ]
+
             tags = _clean_tags(data.get("tags"))
             activity = str(data.get("activity") or "").strip()[:120]
             note = str(data.get("note") or "").strip()[:300]
@@ -550,9 +694,9 @@ class FocusDB:
                 INSERT INTO moment_pulses (
                     id, user_id, local_date, occurred_at, time_label,
                     focus, mood, energy, med_event, med_id, med_name,
-                    tags_json, activity, note, client_id, created_at
+                    med_events_json, tags_json, activity, note, client_id, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pid,
@@ -566,6 +710,7 @@ class FocusDB:
                     med_event,
                     med_id,
                     med_name,
+                    json.dumps(med_events),
                     json.dumps(tags),
                     activity,
                     note,
@@ -640,19 +785,6 @@ class FocusDB:
         mood = _clean_scale(updates["mood"]) if "mood" in updates else cur["mood"]
         energy = _clean_scale(updates["energy"]) if "energy" in updates else cur["energy"]
 
-        if "med_event" in updates:
-            med_event = str(updates["med_event"] or "").strip().lower()
-            if med_event not in VALID_MED_EVENTS:
-                med_event = ""
-        else:
-            med_event = cur["med_event"]
-
-        med_id = str(updates["med_id"] or "").strip()[:60] if "med_id" in updates else cur["med_id"]
-        med_name = (
-            str(updates["med_name"] or "").strip()[:120]
-            if "med_name" in updates
-            else cur["med_name"]
-        )
         tags = _clean_tags(updates["tags"]) if "tags" in updates else list(cur["tags"])
         activity = (
             str(updates["activity"] or "").strip()[:120]
@@ -662,25 +794,113 @@ class FocusDB:
         note = str(updates["note"] or "").strip()[:300] if "note" in updates else cur["note"]
 
         with self._lock, self._connect() as conn:
-            if med_event in {"", "no_med"}:
-                med_id = ""
-                med_name = ""
-            elif "med_id" in updates and med_id and not ("med_name" in updates and med_name):
-                mrow = conn.execute(
-                    "SELECT name, dose FROM medications WHERE id = ? AND user_id = ?",
-                    (med_id, user_id),
-                ).fetchone()
-                if mrow:
-                    med_name = f"{mrow['name']} {mrow['dose']}".strip()
+            has_med_events_update = "med_events" in updates and updates["med_events"] is not None
+            has_legacy_med_update = any(k in updates for k in ("med_event", "med_id", "med_name"))
+
+            if has_med_events_update:
+                med_events = self._normalize_med_events(conn, user_id, updates["med_events"])
+                if med_events:
+                    primary = self._pick_primary_med_event(med_events)
+                    assert primary is not None
+                    med_event = primary["event"]
+                    med_id = primary["med_id"]
+                    med_name = primary["med_name"]
                 else:
+                    # Explicit empty med_events clears meds unless legacy med_event was also supplied
+                    legacy_ev = (
+                        str(updates.get("med_event") or "").strip().lower()
+                        if "med_event" in updates
+                        else ""
+                    )
+                    if legacy_ev in VALID_MED_EVENTS and legacy_ev:
+                        med_event = legacy_ev
+                        med_id = str(updates.get("med_id") or "").strip()[:60]
+                        med_name = str(updates.get("med_name") or "").strip()[:120]
+                        med_type = ""
+                        if med_id:
+                            mrow = conn.execute(
+                                "SELECT name, dose, med_type FROM medications WHERE id = ? AND user_id = ?",
+                                (med_id, user_id),
+                            ).fetchone()
+                            if mrow:
+                                if not med_name:
+                                    med_name = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                                med_type = str(mrow["med_type"] or "").strip().lower()
+                            else:
+                                med_id = ""
+                        med_events = [
+                            {
+                                "med_id": med_id,
+                                "med_name": med_name,
+                                "med_type": med_type if med_type in VALID_MED_TYPES else "",
+                                "event": med_event,
+                            }
+                        ]
+                    else:
+                        med_event = ""
+                        med_id = ""
+                        med_name = ""
+                        med_events = []
+            elif has_legacy_med_update:
+                if "med_event" in updates:
+                    med_event = str(updates["med_event"] or "").strip().lower()
+                    if med_event not in VALID_MED_EVENTS:
+                        med_event = ""
+                else:
+                    med_event = cur["med_event"]
+
+                med_id = str(updates["med_id"] or "").strip()[:60] if "med_id" in updates else cur["med_id"]
+                med_name = (
+                    str(updates["med_name"] or "").strip()[:120]
+                    if "med_name" in updates
+                    else cur["med_name"]
+                )
+                med_type = ""
+                if not med_event:
                     med_id = ""
                     med_name = ""
+                    med_events = []
+                else:
+                    if med_id:
+                        mrow = conn.execute(
+                            "SELECT name, dose, med_type FROM medications WHERE id = ? AND user_id = ?",
+                            (med_id, user_id),
+                        ).fetchone()
+                        if mrow:
+                            if "med_id" in updates and not ("med_name" in updates and med_name):
+                                med_name = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                            elif not med_name:
+                                med_name = f"{mrow['name']} {mrow['dose']}".strip()[:120]
+                            med_type = str(mrow["med_type"] or "").strip().lower()
+                        else:
+                            med_id = ""
+                            if not ("med_name" in updates and med_name):
+                                med_name = ""
+                    if med_event == "no_med" and "med_id" not in updates and "med_name" not in updates:
+                        # Preserve legacy clear behavior when caller switches to bare no_med
+                        if not cur.get("med_id") and not cur.get("med_name"):
+                            med_id = ""
+                            med_name = ""
+                    med_events = [
+                        {
+                            "med_id": med_id,
+                            "med_name": med_name,
+                            "med_type": med_type if med_type in VALID_MED_TYPES else "",
+                            "event": med_event,
+                        }
+                    ]
+            else:
+                med_event = cur["med_event"]
+                med_id = cur["med_id"]
+                med_name = cur["med_name"]
+                med_events = list(cur.get("med_events") or [])
 
             if (
                 focus is None
                 and mood is None
                 and energy is None
                 and not med_event
+                and not med_events
                 and not tags
                 and not activity
                 and not note
@@ -692,7 +912,7 @@ class FocusDB:
                 UPDATE moment_pulses
                 SET local_date = ?, occurred_at = ?, time_label = ?,
                     focus = ?, mood = ?, energy = ?,
-                    med_event = ?, med_id = ?, med_name = ?,
+                    med_event = ?, med_id = ?, med_name = ?, med_events_json = ?,
                     tags_json = ?, activity = ?, note = ?
                 WHERE id = ? AND user_id = ?
                 """,
@@ -706,6 +926,7 @@ class FocusDB:
                     med_event,
                     med_id,
                     med_name,
+                    json.dumps(med_events),
                     json.dumps(tags),
                     activity,
                     note,

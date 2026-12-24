@@ -220,7 +220,14 @@ export function renderTrendChart(
     if (pt.med_status === "taken" || pt.med_status === "half") {
       const mb = document.createElement("span");
       mb.className = "badge badge-accent";
-      mb.textContent = pt.med_status === "half" ? "Half med" : "Med day";
+      const names = Array.isArray(pt.med_names_taken) ? pt.med_names_taken.filter(Boolean) : [];
+      if (names.length) {
+        const joined = names.join(" + ");
+        mb.textContent = joined.length > 28 ? `${names.length} meds` : joined;
+        mb.title = joined;
+      } else {
+        mb.textContent = pt.med_status === "half" ? "Half med" : "Med day";
+      }
       head.append(mb);
     } else if (pt.med_status === "none") {
       const mb = document.createElement("span");
@@ -295,12 +302,17 @@ export function renderTrendChart(
       "aria-label": `${labelParts.join(", ")}. Activate to open day's entries.`,
     });
 
+    let lastPointerType = "";
+    hit.addEventListener("pointerdown", (ev) => {
+      lastPointerType = ev.pointerType || "";
+    });
     hit.addEventListener("pointerenter", (ev) => {
       if (ev.pointerType === "mouse") {
         showTooltipFor(idx, { pin: false });
       }
     });
     hit.addEventListener("focus", () => {
+      if (lastPointerType === "touch") return;
       showTooltipFor(idx, { pin: false });
     });
     hit.addEventListener("click", (ev) => {

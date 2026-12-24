@@ -29,7 +29,7 @@ from app.analytics import (
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import FocusDB, new_id, utc_now_iso
+from app.db import VALID_MED_EVENTS, FocusDB, new_id, utc_now_iso
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 
 logger = logging.getLogger("focus.main")
@@ -59,6 +59,13 @@ class DailyLogRequest(BaseModel):
     note: str = ""
 
 
+class PulseMedEvent(BaseModel):
+    med_id: str = ""
+    med_name: str = ""
+    med_type: str = ""
+    event: str = ""
+
+
 class PulseCreateRequest(BaseModel):
     local_date: str = ""
     occurred_at: str = ""
@@ -69,6 +76,7 @@ class PulseCreateRequest(BaseModel):
     med_event: str = ""
     med_id: str = ""
     med_name: str = ""
+    med_events: list[PulseMedEvent] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     activity: str = ""
     note: str = ""
@@ -85,6 +93,7 @@ class PulsePatchRequest(BaseModel):
     med_event: str | None = None
     med_id: str | None = None
     med_name: str | None = None
+    med_events: list[PulseMedEvent] | None = None
     tags: list[str] | None = None
     activity: str | None = None
     note: str | None = None
@@ -247,6 +256,7 @@ def _export_user_workspace(
         today_str=today_str,
         window_days=window_days,
         user_tags=user_tags,
+        medications=medications,
     )
     dismissed_slugs = db.list_dismissed_tag_suggestions(user_id)
     tag_suggestions = suggest_tags_from_history(
@@ -520,6 +530,7 @@ def create_focus_app(
             today_str=today_str,
             window_days=window_days,
             user_tags=active_tags,
+            medications=medications,
         )
 
         return {
@@ -581,11 +592,18 @@ def create_focus_app(
         # Server assigns authoritative timestamp unless supplied by an offline queued capture
         if not str(data.get("occurred_at") or "").strip():
             data.pop("occurred_at", None)
+        has_valid_med_events = any(
+            str(ev.get("event") or "").strip().lower() in (VALID_MED_EVENTS - {""})
+            for ev in (data.get("med_events") or [])
+            if isinstance(ev, dict)
+        )
+        has_valid_med_event = str(data.get("med_event") or "").strip().lower() in (VALID_MED_EVENTS - {""})
         if (
             data["focus"] is None
             and data["mood"] is None
             and data["energy"] is None
-            and not data["med_event"]
+            and not has_valid_med_event
+            and not has_valid_med_events
             and not data["tags"]
             and not str(data["activity"]).strip()
             and not str(data["note"]).strip()
@@ -937,6 +955,7 @@ def create_focus_app(
             today_str=today_str,
             window_days=window_days,
             user_tags=user_tags,
+            medications=medications,
         )
         markdown = build_prescriber_summary_markdown(
             profile=profile,
@@ -981,12 +1000,18 @@ def create_focus_app(
                     "energy",
                     "med_event",
                     "med_name",
+                    "med_events",
                     "tags",
                     "activity",
                     "note",
                 ]
             )
             for p in pulses:
+                med_events_csv = "; ".join(
+                    f"{e['med_name']}:{e['event']}" if e.get("med_name") else str(e.get("event") or "")
+                    for e in (p.get("med_events") or [])
+                    if isinstance(e, dict) and e.get("event")
+                )
                 writer.writerow(
                     [
                         p.get("id", ""),
@@ -998,6 +1023,7 @@ def create_focus_app(
                         "" if p.get("energy") is None else p["energy"],
                         p.get("med_event", ""),
                         p.get("med_name", ""),
+                        med_events_csv,
                         ",".join(p.get("tags") or []),
                         p.get("activity", ""),
                         p.get("note", ""),

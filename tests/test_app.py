@@ -998,3 +998,358 @@ def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Pat
     assert len(analytics["context_signals"]) == 10
 
 
+def test_multi_med_types_pulses_patch_and_legacy_compat(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.auth import SESSION_COOKIE, TokenSigner
+    from app.db import FocusDB
+
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    # 1. Expanded med types + legacy aliases accepted cleanly
+    lex = client.post(
+        "/api/medications",
+        json={"name": "Lexapro", "dose": "10mg", "med_type": "antidepressant", "notes": "daily AM"},
+    ).json()["medication"]
+    vyv = client.post(
+        "/api/medications",
+        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant", "notes": "school days"},
+    ).json()["medication"]
+    hyd = client.post(
+        "/api/medications",
+        json={"name": "Hydroxyzine", "dose": "25mg", "med_type": "anxiety_sleep"},
+    ).json()["medication"]
+    legacy_other = client.post(
+        "/api/medications",
+        json={"name": "Magnesium", "dose": "200mg", "med_type": "other"},
+    ).json()["medication"]
+    assert lex["med_type"] == "antidepressant"
+    assert vyv["med_type"] == "stimulant"
+    assert hyd["med_type"] == "anxiety_sleep"
+    assert legacy_other["med_type"] == "other"
+
+    # 2. Multi-med POST valid even when focus/mood/energy/note are blank;
+    #    deduplicates by med_id, auto-hydrates med_name & med_type, mirrors stimulant to legacy columns
+    p_multi = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "08:15",
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "no_med"},  # overwrites duplicate med_id
+            ],
+        },
+    )
+    assert p_multi.status_code == 200
+    pm = p_multi.json()["pulse"]
+    assert len(pm["med_events"]) == 2
+    assert pm["med_events"][0] == {
+        "med_id": lex["id"],
+        "med_name": "Lexapro 10mg",
+        "med_type": "antidepressant",
+        "event": "took_med",
+    }
+    assert pm["med_events"][1] == {
+        "med_id": vyv["id"],
+        "med_name": "Vyvanse 30mg",
+        "med_type": "stimulant",
+        "event": "no_med",
+    }
+    # Legacy mirror prefers stimulant event
+    assert pm["med_event"] == "no_med"
+    assert pm["med_id"] == vyv["id"]
+    assert pm["med_name"] == "Vyvanse 30mg"
+
+    # 3. Non-stimulant-only multi-med pulse mirrors first event
+    p_daily = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "21:00",
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": hyd["id"], "event": "no_med"},
+            ],
+        },
+    ).json()["pulse"]
+    assert p_daily["med_event"] == "took_med"
+    assert p_daily["med_id"] == lex["id"]
+    assert p_daily["med_name"] == "Lexapro 10mg"
+
+    # 4. Legacy-only POST populates med_events_json cleanly
+    p_legacy_post = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-23",
+            "time_label": "09:00",
+            "med_event": "took_med",
+            "med_id": vyv["id"],
+        },
+    ).json()["pulse"]
+    assert p_legacy_post["med_events"] == [
+        {
+            "med_id": vyv["id"],
+            "med_name": "Vyvanse 30mg",
+            "med_type": "stimulant",
+            "event": "took_med",
+        }
+    ]
+
+    # 5. Pre-migration legacy DB row (empty med_events_json, legacy med_event set) synthesizes med_events on read
+    uid = client.get("/api/auth/me").json()["user"]["id"]
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO moment_pulses (
+                id, user_id, local_date, occurred_at, time_label,
+                med_event, med_id, med_name, med_events_json, tags_json, created_at
+            ) VALUES (?, ?, '2026-12-22', '2026-12-22T15:00:00+00:00', '15:00',
+                      'wearing_off', ?, 'Vyvanse 30mg', '[]', '[]', '2026-12-22T15:00:00+00:00')
+            """,
+            ("pls_legacy_row", uid, vyv["id"]),
+        )
+    pulses_dec22 = client.get("/api/pulses?local_date=2026-12-22").json()["pulses"]
+    assert len(pulses_dec22) == 1
+    assert pulses_dec22[0]["med_events"] == [
+        {
+            "med_id": vyv["id"],
+            "med_name": "Vyvanse 30mg",
+            "med_type": "",
+            "event": "wearing_off",
+        }
+    ]
+
+    # 6. PATCH pulse updates med_events and allows clearing med_events when other facets remain
+    patched = client.patch(
+        f"/api/pulses/{pm['id']}",
+        json={
+            "focus": 3,
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "took_med"},
+            ],
+        },
+    )
+    assert patched.status_code == 200
+    pp = patched.json()["pulse"]
+    assert pp["focus"] == 3
+    assert pp["med_event"] == "took_med"
+    assert pp["med_name"] == "Vyvanse 30mg"
+    assert len(pp["med_events"]) == 2
+
+    cleared_meds = client.patch(f"/api/pulses/{pm['id']}", json={"med_events": []})
+    assert cleared_meds.status_code == 200
+    cm = cleared_meds.json()["pulse"]
+    assert cm["med_events"] == []
+    assert cm["med_event"] == ""
+    assert cm["med_id"] == ""
+    assert cm["med_name"] == ""
+
+    # Clearing final remaining facet rejected cleanly
+    assert client.patch(f"/api/pulses/{pm['id']}", json={"focus": None, "med_events": []}).status_code == 400
+
+    # 7. Offline sync persists multi-med med_events
+    sync_res = client.post(
+        "/api/offline/sync",
+        json={
+            "items": [
+                {
+                    "kind": "pulse",
+                    "client_id": "off_multimed_1",
+                    "payload": {
+                        "local_date": "2026-12-21",
+                        "time_label": "08:00",
+                        "med_events": [
+                            {"med_id": lex["id"], "event": "took_med"},
+                            {"med_id": vyv["id"], "event": "no_med"},
+                        ],
+                    },
+                }
+            ]
+        },
+    )
+    assert sync_res.status_code == 200
+    assert sync_res.json()["synced"] == ["off_multimed_1"]
+    synced_pulses = client.get("/api/pulses?local_date=2026-12-21").json()["pulses"]
+    assert len(synced_pulses) == 1
+    assert len(synced_pulses[0]["med_events"]) == 2
+
+    # 8. Strict user isolation: User B cannot hydrate User A's med_id
+    db = FocusDB(cfg.db_path)
+    user_b = db.upsert_user(email="son@example.com", name="Son", picture="", role="member")
+    signer = TokenSigner(cfg.app_secret_key)
+    client_b = TestClient(app)
+    client_b.cookies.set(SESSION_COOKIE, signer.sign_session(user_b["id"], user_b["email"], "member"))
+    p_b = client_b.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "focus": 2,
+            "med_events": [{"med_id": vyv["id"], "event": "took_med"}],
+        },
+    ).json()["pulse"]
+    assert p_b["med_events"][0]["med_id"] == ""
+    assert p_b["med_events"][0]["med_name"] == ""
+
+
+def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path: Path) -> None:
+    import csv
+    import io
+
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    lex = client.post(
+        "/api/medications",
+        json={"name": "Lexapro", "dose": "10mg", "med_type": "antidepressant", "notes": "daily morning"},
+    ).json()["medication"]
+    vyv = client.post(
+        "/api/medications",
+        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant", "notes": "as needed"},
+    ).json()["medication"]
+
+    # Days 1-2: Lexapro + Vyvanse (with wearing_off 6.5h later and 1 crash)
+    for idx, d in enumerate(("2026-12-19", "2026-12-20")):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:30:00+00:00",
+                "time_label": "08:30",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [
+                    {"med_id": lex["id"], "event": "took_med"},
+                    {"med_id": vyv["id"], "event": "took_med"},
+                ],
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T15:00:00+00:00",
+                "time_label": "15:00",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [
+                    {"med_id": vyv["id"], "event": "wearing_off"},
+                ],
+            },
+        ).status_code == 200
+        if idx == 0:
+            assert client.post(
+                "/api/pulses",
+                json={
+                    "local_date": d,
+                    "occurred_at": f"{d}T17:00:00+00:00",
+                    "time_label": "17:00",
+                    "med_events": [{"med_id": vyv["id"], "event": "crash"}],
+                },
+            ).status_code == 200
+
+    # Days 3-4: Lexapro only (skipped Vyvanse)
+    for d in ("2026-12-21", "2026-12-22"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T09:00:00+00:00",
+                "time_label": "09:00",
+                "focus": 2,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [
+                    {"med_id": lex["id"], "event": "took_med"},
+                    {"med_id": vyv["id"], "event": "no_med"},
+                ],
+            },
+        ).status_code == 200
+
+    # Days 5-6: Neither med
+    for d in ("2026-12-23", "2026-12-24"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T10:00:00+00:00",
+                "time_label": "10:00",
+                "focus": 1,
+                "mood": 1,
+                "energy": 1,
+                "med_events": [
+                    {"med_id": lex["id"], "event": "no_med"},
+                    {"med_id": vyv["id"], "event": "no_med"},
+                ],
+            },
+        ).status_code == 200
+
+    dash = client.get("/api/dashboard?today=2026-12-24&window_days=30").json()
+    mc = dash["analytics"]["med_comparison"]
+    assert mc["multi_med"] is True
+    assert mc["sufficient"] is True
+    assert mc["med"]["days"] == 4
+    assert mc["no_med"]["days"] == 2
+    assert mc["avg_hours_to_drop"] == 6.5
+
+    by_med = {m["med_name"]: m for m in mc["by_medication"]}
+    assert set(by_med.keys()) == {"Lexapro 10mg", "Vyvanse 30mg"}
+
+    lex_stat = by_med["Lexapro 10mg"]
+    assert lex_stat["days_taken"] == 4
+    assert lex_stat["days_skipped"] == 2
+    assert lex_stat["sufficient"] is True
+    assert lex_stat["with"]["mood"] == 3.0
+    assert lex_stat["without"]["mood"] == 1.0
+
+    vyv_stat = by_med["Vyvanse 30mg"]
+    assert vyv_stat["days_taken"] == 2
+    assert vyv_stat["days_skipped"] == 4
+    assert vyv_stat["wearing_off_count"] == 2
+    assert vyv_stat["crash_count"] == 1
+    assert vyv_stat["avg_hours_to_drop"] == 6.5
+    assert vyv_stat["with"]["focus"] == 3.0
+    assert vyv_stat["without"]["focus"] == 1.5
+
+    combos = {c["label"]: c for c in mc["combinations"]}
+    assert set(combos.keys()) == {"Lexapro 10mg + Vyvanse 30mg", "Lexapro 10mg only", "No meds"}
+    assert combos["Lexapro 10mg + Vyvanse 30mg"]["days"] == 2
+    assert combos["Lexapro 10mg + Vyvanse 30mg"]["focus"] == 3.0
+    assert combos["Lexapro 10mg only"]["days"] == 2
+    assert combos["Lexapro 10mg only"]["focus"] == 2.0
+    assert combos["Lexapro 10mg only"]["mood"] == 3.0
+    assert combos["No meds"]["days"] == 2
+    assert combos["No meds"]["focus"] == 1.0
+
+    # Doctor Summary includes per-med counts, wear-off/crash, and Daily Medication Combinations
+    summary = client.get("/api/summary/prescriber?today=2026-12-24&window_days=30").json()
+    md = summary["markdown"]
+    assert "Lexapro 10mg (daily morning) [Antidepressant]" in md
+    assert "Vyvanse 30mg (as needed) [Stimulant]" in md
+    assert "taken 2d, skipped 4d, 2 wearing-off, 1 crash" in md
+    assert "taken 4d, skipped 2d" in md
+    assert "### Daily Medication Combinations" in md
+    assert "Lexapro 10mg + Vyvanse 30mg (2d)" in md
+    assert "Lexapro 10mg only (2d)" in md
+
+    # Export JSON & CSV include med_events cleanly
+    exp_json = client.get("/api/export?format=json").json()
+    assert any(len(p.get("med_events") or []) == 2 for p in exp_json["data"]["pulses"])
+
+    exp_csv = client.get("/api/export?format=csv")
+    assert exp_csv.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(exp_csv.text)))
+    assert "med_events" in rows[0]
+    assert any("Lexapro 10mg:took_med" in r["med_events"] and "Vyvanse 30mg:no_med" in r["med_events"] for r in rows)
+
+
+

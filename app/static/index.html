@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -208,7 +208,7 @@
                   id="nl-quicklog-input"
                   name="nl_quicklog"
                   maxlength="240"
-                  placeholder="Quick fill: e.g. vyvanse 9am, focus high, energy mid, library, coffee..."
+                  placeholder="Quick fill: e.g. took lexapro, skipped vyvanse, focus mid, library, coffee..."
                   enterkeyhint="go"
                   autocomplete="off"
                   data-1p-ignore="true"
@@ -247,18 +247,18 @@
                   </div>
                 </fieldset>
 
-                <fieldset class="tap-group">
+                <fieldset class="tap-group" id="pulse-med-fieldset">
                   <legend class="legend-row">
-                    <span>Medication <span id="active-med-hint" class="muted normal-weight tiny"></span></span>
+                    <span><span id="pulse-med-legend-label">Medication</span> <span id="active-med-hint" class="muted normal-weight tiny"></span></span>
                     <button type="button" id="jump-meds-btn" class="inline-link-btn">Manage meds</button>
                   </legend>
-                  <div class="seg-row seg-row-4" data-pfield="med_event">
+                  <div id="pulse-med-fallback" class="seg-row seg-row-4" data-pfield="med_event">
                     <button type="button" class="seg-btn" data-value="no_med" aria-pressed="false">No med</button>
                     <button type="button" class="seg-btn" data-value="took_med" aria-pressed="false">Took med</button>
                     <button type="button" class="seg-btn" data-value="wearing_off" aria-pressed="false">Wearing off</button>
                     <button type="button" class="seg-btn" data-value="crash" aria-pressed="false">Crash</button>
                   </div>
-                  <div id="pulse-med-picker" class="chip-row med-picker-row" hidden></div>
+                  <div id="pulse-med-rows" class="med-rows-list" hidden></div>
                 </fieldset>
 
                 <fieldset class="tap-group">
@@ -540,7 +540,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="setup-meds-heading">Medications &amp; Supplements</h2>
-                  <p class="muted tiny">Optional — tag entries by medication name to compare effects in Patterns &amp; Doctor Summary.</p>
+                  <p class="muted tiny">Track stimulants, daily medications, or supplements — with 2+ active meds, Quick Log shows one compact row per medication.</p>
                 </div>
               </div>
 
@@ -558,7 +558,7 @@
                         name="name"
                         required
                         maxlength="80"
-                        placeholder="e.g. Adderall XR, Vyvanse, Wellbutrin"
+                        placeholder="e.g. Vyvanse, Lexapro, Wellbutrin"
                         autocomplete="off"
                         data-1p-ignore="true"
                         data-lpignore="true"
@@ -586,11 +586,11 @@
                     <div class="field-row">
                       <label for="new-med-type" class="field-label">Type</label>
                       <select id="new-med-type" name="med_type">
-                        <option value="stimulant" selected>Stimulant</option>
-                        <option value="non_stimulant">Non-stimulant ADHD</option>
-                        <option value="mood">Mood / antidepressant</option>
-                        <option value="supplement">Supplement</option>
-                        <option value="other">Other</option>
+                        <option value="stimulant" selected>Stimulant (ADHD)</option>
+                        <option value="non_stimulant">Non-stimulant (ADHD)</option>
+                        <option value="antidepressant">Antidepressant / Mood</option>
+                        <option value="anxiety_sleep">Anxiety / Sleep</option>
+                        <option value="supplement">Supplement / Other</option>
                       </select>
                     </div>
                     <div class="field-row">
@@ -600,7 +600,7 @@
                         id="new-med-notes"
                         name="notes"
                         maxlength="300"
-                        placeholder="e.g. morning only, as needed"
+                        placeholder="e.g. daily AM, as needed, with food"
                         autocomplete="off"
                         data-1p-ignore="true"
                         data-lpignore="true"
@@ -894,15 +894,18 @@
         </div>
       </fieldset>
 
-      <fieldset class="tap-group compact-group">
-        <legend>Medication</legend>
-        <div class="seg-row seg-row-4" data-epfield="med_event">
+      <fieldset class="tap-group compact-group" id="edit-pulse-med-fieldset">
+        <legend>
+          <span id="edit-pulse-med-legend-label">Medication</span>
+          <span id="edit-active-med-hint" class="muted normal-weight tiny"></span>
+        </legend>
+        <div id="edit-pulse-med-fallback" class="seg-row seg-row-4" data-epfield="med_event">
           <button type="button" class="seg-btn" data-value="no_med" aria-pressed="false">No med</button>
           <button type="button" class="seg-btn" data-value="took_med" aria-pressed="false">Took med</button>
           <button type="button" class="seg-btn" data-value="wearing_off" aria-pressed="false">Wearing off</button>
           <button type="button" class="seg-btn" data-value="crash" aria-pressed="false">Crash</button>
         </div>
-        <div id="edit-pulse-med-picker" class="chip-row med-picker-row" hidden></div>
+        <div id="edit-pulse-med-rows" class="med-rows-list" hidden></div>
       </fieldset>
 
       <fieldset class="tap-group compact-group">
@@ -993,11 +996,11 @@
         <div class="field-row">
           <label for="edit-med-type" class="field-label">Type</label>
           <select id="edit-med-type" name="med_type">
-            <option value="stimulant">Stimulant</option>
-            <option value="non_stimulant">Non-stimulant ADHD</option>
-            <option value="mood">Mood / antidepressant</option>
-            <option value="supplement">Supplement</option>
-            <option value="other">Other</option>
+            <option value="stimulant">Stimulant (ADHD)</option>
+            <option value="non_stimulant">Non-stimulant (ADHD)</option>
+            <option value="antidepressant">Antidepressant / Mood</option>
+            <option value="anxiety_sleep">Anxiety / Sleep</option>
+            <option value="supplement">Supplement / Other</option>
           </select>
         </div>
         <div class="field-row">
@@ -1037,6 +1040,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/app.js?v=8"></script>
 </body>
 </html>
