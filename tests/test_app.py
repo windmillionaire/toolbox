@@ -1352,4 +1352,417 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
     assert any("Lexapro 10mg:took_med" in r["med_events"] and "Vyvanse 30mg:no_med" in r["med_events"] for r in rows)
 
 
+def test_post_dose_curve_crash_fingerprint_and_prescriber_summary(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    vyv = client.post(
+        "/api/medications",
+        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant"},
+    ).json()["medication"]
+    lex = client.post(
+        "/api/medications",
+        json={"name": "Lexapro", "dose": "10mg", "med_type": "antidepressant"},
+    ).json()["medication"]
+
+    # 2 crash days: took at 08:00, peaked at 10:30 (+2.5h), crashed at 14:30 (+6.5h) with skipped_meal & caffeine
+    for d in ("2026-12-20", "2026-12-21"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:00:00+00:00",
+                "time_label": "08:00",
+                "focus": 2,
+                "mood": 2,
+                "energy": 2,
+                "med_events": [
+                    {"med_id": lex["id"], "event": "took_med"},
+                    {"med_id": vyv["id"], "event": "took_med"},
+                ],
+                "tags": ["caffeine"],
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T10:30:00+00:00",
+                "time_label": "10:30",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T14:30:00+00:00",
+                "time_label": "14:30",
+                "focus": 1,
+                "mood": 1,
+                "energy": 1,
+                "med_events": [{"med_id": vyv["id"], "event": "crash"}],
+                "tags": ["skipped_meal"],
+            },
+        ).status_code == 200
+
+    # 2 smooth med days (baseline without crash, without skipped_meal or caffeine)
+    for d in ("2026-12-22", "2026-12-23"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:00:00+00:00",
+                "time_label": "08:00",
+                "focus": 2,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [
+                    {"med_id": lex["id"], "event": "took_med"},
+                    {"med_id": vyv["id"], "event": "took_med"},
+                ],
+                "tags": ["ate_protein"],
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T11:00:00+00:00",
+                "time_label": "11:00",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T15:00:00+00:00",
+                "time_label": "15:00",
+                "focus": 2,
+                "mood": 2,
+                "energy": 2,
+            },
+        ).status_code == 200
+
+    dash = client.get("/api/dashboard?today=2026-12-24&window_days=30").json()
+    pdc = dash["analytics"]["post_dose_curve"]
+    assert pdc["sufficient"] is True
+    assert pdc["total_entries"] == 12
+    assert pdc["peak_focus_window"] == "2–4h"
+    buckets_by_key = {b["key"]: b for b in pdc["buckets"]}
+    assert buckets_by_key["0_2"]["count"] == 4
+    assert buckets_by_key["2_4"]["focus"] == 3.0
+    assert buckets_by_key["6_8"]["count"] == 4
+    assert buckets_by_key["6_8"]["crash_count"] == 2
+    assert buckets_by_key["6_8"]["drop_count"] == 2
+    assert buckets_by_key["6_8"]["focus"] == 1.5
+
+    cfp = dash["analytics"]["crash_fingerprint"]
+    assert cfp["has_signal"] is True
+    assert cfp["crash_pulses"] == 2
+    assert cfp["drop_pulses"] == 2
+    assert cfp["crash_days"] == 2
+    assert cfp["typical_post_dose_window"] == "6–8h"
+    assert cfp["typical_clock_window"] == "2–4 PM"
+    assert cfp["avg_hours_to_drop"] == 6.5
+    top_tag_slugs = {t["tag"]: t for t in cfp["top_tags"]}
+    assert "skipped_meal" in top_tag_slugs
+    assert top_tag_slugs["skipped_meal"]["crash_pct"] == 100
+    assert top_tag_slugs["skipped_meal"]["baseline_pct"] == 0
+    assert "caffeine" in top_tag_slugs
+    assert "6–8h post-dose" in cfp["summary"]
+
+    summary = client.get("/api/summary/prescriber?today=2026-12-24&window_days=30").json()
+    md = summary["markdown"]
+    assert "**Post-dose response curve:**" in md
+    assert "**Crash / wear-off fingerprint:**" in md
+    assert "6–8h post-dose" in md
+
+
+def test_active_experiment_partial_backfill_streak_days_remaining_and_impact(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    exp = client.post(
+        "/api/experiments",
+        json={"catalog_key": "protein_first", "start_date": "2026-12-20", "target_days": 7},
+    ).json()["experiment"]
+    eid = exp["id"]
+
+    # Seed focus/mood pulses on both on-days and off-days for live impact preview
+    for d, focus, mood in (
+        ("2026-12-18", 1, 1),
+        ("2026-12-19", 1, 2),
+        ("2026-12-20", 3, 3),
+        ("2026-12-21", 2, 2),
+        ("2026-12-22", 3, 3),
+        ("2026-12-23", 3, 3),
+    ):
+        assert client.post(
+            "/api/pulses",
+            json={"local_date": d, "time_label": "10:00", "focus": focus, "mood": mood},
+        ).status_code == 200
+
+    # Backfill 4 consecutive days including an honest 'partial' day
+    for d, status in (
+        ("2026-12-20", "done"),
+        ("2026-12-21", "partial"),
+        ("2026-12-22", "done"),
+        ("2026-12-23", "done"),
+    ):
+        assert client.put(
+            f"/api/experiments/{eid}/checkin",
+            json={"local_date": d, "status": status},
+        ).status_code == 200
+
+    # Today (2026-12-24) is still unlogged -> streak continues from yesterday (4d), 2d left
+    dash1 = client.get("/api/dashboard?today=2026-12-24").json()
+    e1 = next(e for e in dash1["analytics"]["experiments"] if e["id"] == eid)
+    assert e1["elapsed_days"] == 5
+    assert e1["days_remaining"] == 2
+    assert e1["cycle_done"] == 4
+    assert e1["cycle_partial"] == 1
+    assert e1["current_streak"] == 4
+    assert e1["done_dates"] == ["2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"]
+    assert e1["partial_dates"] == ["2026-12-21"]
+    assert e1["impact"]["sufficient"] is True
+    assert e1["impact"]["focus_on"] == 2.75
+    assert e1["impact"]["focus_off"] == 1.0
+
+    # Mark today partial -> streak increments to 5
+    assert client.put(
+        f"/api/experiments/{eid}/checkin",
+        json={"local_date": "2026-12-24", "status": "partial"},
+    ).status_code == 200
+    dash2 = client.get("/api/dashboard?today=2026-12-24").json()
+    e2 = next(e for e in dash2["analytics"]["experiments"] if e["id"] == eid)
+    assert e2["today_status"] == "partial"
+    assert e2["current_streak"] == 5
+    assert e2["cycle_partial"] == 2
+
+    # Mark today skipped -> streak resets to 0
+    assert client.put(
+        f"/api/experiments/{eid}/checkin",
+        json={"local_date": "2026-12-24", "status": "skipped"},
+    ).status_code == 200
+    dash3 = client.get("/api/dashboard?today=2026-12-24").json()
+    e3 = next(e for e in dash3["analytics"]["experiments"] if e["id"] == eid)
+    assert e3["today_status"] == "skipped"
+    assert e3["current_streak"] == 0
+
+    # Clear today's check-in -> streak restores to 4
+    assert client.delete(f"/api/experiments/{eid}/checkin/2026-12-24").status_code == 200
+    dash4 = client.get("/api/dashboard?today=2026-12-24").json()
+    e4 = next(e for e in dash4["analytics"]["experiments"] if e["id"] == eid)
+    assert e4["today_status"] == ""
+    assert e4["current_streak"] == 4
+
+
+def test_series_adherence_crash_flags_and_pulses_range_query(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    lex = client.post(
+        "/api/medications",
+        json={"name": "Lexapro", "dose": "10mg", "med_type": "antidepressant"},
+    ).json()["medication"]
+    vyv = client.post(
+        "/api/medications",
+        json={"name": "Vyvanse", "dose": "20mg", "med_type": "stimulant"},
+    ).json()["medication"]
+
+    # Day 1: both taken + crash on Vyvanse
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-22",
+            "occurred_at": "2026-12-22T08:00:00+00:00",
+            "time_label": "08:00",
+            "focus": 3,
+            "mood": 2,
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "took_med"},
+            ],
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-22",
+            "occurred_at": "2026-12-22T15:00:00+00:00",
+            "time_label": "15:00",
+            "mood": 1,
+            "med_events": [{"med_id": vyv["id"], "event": "crash"}],
+        },
+    ).status_code == 200
+
+    # Day 2: Lexapro taken, Vyvanse skipped
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-23",
+            "occurred_at": "2026-12-23T09:00:00+00:00",
+            "time_label": "09:00",
+            "focus": 2,
+            "mood": 3,
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "no_med"},
+            ],
+        },
+    ).status_code == 200
+
+    # Day 3: Lexapro taken, Vyvanse taken + wearing_off
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "occurred_at": "2026-12-24T08:30:00+00:00",
+            "time_label": "08:30",
+            "focus": 3,
+            "mood": 3,
+            "med_events": [
+                {"med_id": lex["id"], "event": "took_med"},
+                {"med_id": vyv["id"], "event": "took_med"},
+            ],
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "occurred_at": "2026-12-24T15:00:00+00:00",
+            "time_label": "15:00",
+            "med_events": [{"med_id": vyv["id"], "event": "wearing_off"}],
+        },
+    ).status_code == 200
+
+    dash = client.get("/api/dashboard?today=2026-12-24&window_days=14").json()
+    series_by_date = {pt["date"]: pt for pt in dash["analytics"]["series"]}
+
+    d22 = series_by_date["2026-12-22"]
+    assert "Lexapro 10mg" in d22["med_names_taken"]
+    assert "Vyvanse 20mg" in d22["med_names_taken"]
+    assert d22["has_crash"] is True
+    assert d22["crash_count"] == 1
+
+    d23 = series_by_date["2026-12-23"]
+    assert d23["med_names_taken"] == ["Lexapro 10mg"]
+    assert d23["skipped_med_names"] == ["Vyvanse 20mg"]
+    assert d23["has_crash"] is False
+    assert d23["has_wear_off"] is False
+
+    d24 = series_by_date["2026-12-24"]
+    assert d24["has_crash"] is False
+    assert d24["has_wear_off"] is True
+
+    by_med = {m["med_name"]: m for m in dash["analytics"]["med_comparison"]["by_medication"]}
+    assert by_med["Lexapro 10mg"]["adherence_pct"] == round(100 * 3 / 14)
+    assert by_med["Vyvanse 20mg"]["adherence_pct"] == round(100 * 2 / 14)
+
+    # F3: GET /api/pulses?days=...&today=... returns multi-day entries
+    pulses_res = client.get("/api/pulses?days=14&today=2026-12-24").json()
+    assert len(pulses_res["pulses"]) == 5
+
+
+def test_pattern_matched_lab_deck_recommendations(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    vyv = client.post(
+        "/api/medications",
+        json={"name": "Vyvanse", "dose": "30mg", "med_type": "stimulant"},
+    ).json()["medication"]
+
+    # Seed signals:
+    # - 2 med + caffeine days with low mood, phone_spiral, and afternoon crashes
+    # - 2 med + no-caffeine days with high mood/focus (clean baseline)
+    for d in ("2026-12-20", "2026-12-21"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:30:00+00:00",
+                "time_label": "08:30",
+                "focus": 1,
+                "mood": 1,
+                "energy": 3,
+                "med_events": [{"med_id": vyv["id"], "event": "took_med"}],
+                "tags": ["caffeine", "phone_spiral"],
+            },
+        ).status_code == 200
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T15:00:00+00:00",
+                "time_label": "15:00",
+                "focus": 1,
+                "mood": 1,
+                "energy": 1,
+                "med_events": [{"med_id": vyv["id"], "event": "crash"}],
+            },
+        ).status_code == 200
+
+    for d in ("2026-12-22", "2026-12-23"):
+        assert client.post(
+            "/api/pulses",
+            json={
+                "local_date": d,
+                "occurred_at": f"{d}T08:30:00+00:00",
+                "time_label": "08:30",
+                "focus": 3,
+                "mood": 3,
+                "energy": 2,
+                "med_events": [{"med_id": vyv["id"], "event": "took_med"}],
+                "tags": ["ate_protein"],
+            },
+        ).status_code == 200
+
+    deal = client.get(
+        "/api/catalog/deal?goal=all&effort=low_medium&count=3&today=2026-12-24&window_days=30"
+    ).json()
+    items = deal["items"]
+    assert len(items) == 3
+    keys = [i["key"] for i in items]
+    # Top matched recommendations should surface ahead of alphabetical defaults
+    assert "no_caffeine_with_meds" in keys
+    assert "phone_other_room_20m" in keys
+    assert all(i.get("match_reason", "").startswith("Matched:") for i in items)
+
+    # Goal-scoped meds deal surfaces crash & caffeine matched experiments
+    meds_deal = client.get(
+        "/api/catalog/deal?goal=meds&effort=low_medium&count=3&today=2026-12-24&window_days=30"
+    ).json()["items"]
+    meds_keys = [i["key"] for i in meds_deal]
+    assert meds_keys[0] == "no_caffeine_with_meds"
+    assert "afternoon_water_snack" in meds_keys
+    assert all(i.get("match_reason", "").startswith("Matched:") for i in meds_deal)
+
+    # Starting a matched experiment excludes it from future deals
+    assert client.post(
+        "/api/experiments",
+        json={"catalog_key": "no_caffeine_with_meds", "start_date": "2026-12-24"},
+    ).status_code == 200
+    after = client.get(
+        "/api/catalog/deal?goal=meds&effort=low_medium&count=3&today=2026-12-24&window_days=30"
+    ).json()["items"]
+    assert all(i["key"] != "no_caffeine_with_meds" for i in after)
+
+
+
 

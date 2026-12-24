@@ -339,6 +339,174 @@ EXPERIMENT_CATALOG: list[dict[str, Any]] = [
 CATALOG_BY_KEY: dict[str, dict[str, Any]] = {item["key"]: item for item in EXPERIMENT_CATALOG}
 
 
+def match_catalog_signals(analytics: dict[str, Any] | None) -> dict[str, tuple[int, str]]:
+    """
+    Deterministically scores built-in experiment keys against live analytics signals
+    and attaches a concise 1-line empirical match_reason string.
+    """
+    if not isinstance(analytics, dict):
+        return {}
+
+    matches: dict[str, tuple[int, str]] = {}
+
+    def _record(key: str, score: int, reason: str) -> None:
+        if key not in CATALOG_BY_KEY or not reason:
+            return
+        prev = matches.get(key)
+        if prev is None or score > prev[0]:
+            matches[key] = (score, reason)
+
+    win = int(analytics.get("window_days") or 30)
+    cov = analytics.get("coverage") or {}
+    mc = analytics.get("med_comparison") or {}
+    cfp = analytics.get("crash_fingerprint") or {}
+    tod = analytics.get("time_of_day") or {}
+    mw = analytics.get("mood_watch") or {}
+    sigs = analytics.get("context_signals") or []
+    sig_by_tag = {str(s.get("tag") or ""): s for s in sigs if isinstance(s, dict)}
+
+    # 1. Crash / wear-off frequency & crash-window fingerprint
+    crash_pulses = int(cov.get("crash_pulses_window") or 0)
+    drop_pulses = max(crash_pulses, int(cfp.get("drop_pulses") or 0))
+    if drop_pulses >= 2:
+        clock_w = str(cfp.get("typical_clock_window") or "")
+        win_hint = f" ({clock_w})" if clock_w else ""
+        label_word = "crashes" if crash_pulses >= 2 else "wear-off/crash entries"
+        cnt_show = crash_pulses if crash_pulses >= 2 else drop_pulses
+        _record("afternoon_water_snack", 95, f"Matched: {cnt_show} {label_word} in {win}d{win_hint}")
+        _record("protein_first", 90, f"Matched: {cnt_show} {label_word} in {win}d")
+        _record("med_with_food", 82, f"Matched: {cnt_show} {label_word} in {win}d")
+
+    # 2. Med + Caffeine split (worse mood/focus or wired energy with caffeine)
+    caff_split = mc.get("med_caffeine_split") or {}
+    if caff_split.get("sufficient"):
+        wc = caff_split.get("with_caffeine") or {}
+        nc = caff_split.get("without_caffeine") or {}
+        mood_worse = (
+            wc.get("mood") is not None
+            and nc.get("mood") is not None
+            and (wc["mood"] - nc["mood"]) <= -0.15
+        )
+        focus_worse = (
+            wc.get("focus") is not None
+            and nc.get("focus") is not None
+            and (wc["focus"] - nc["focus"]) <= -0.15
+        )
+        wired_spike = (
+            wc.get("energy") is not None
+            and nc.get("energy") is not None
+            and wc["energy"] >= 2.5
+            and (wc["energy"] - nc["energy"]) >= 0.3
+        )
+        if mood_worse or focus_worse or wired_spike:
+            _record(
+                "no_caffeine_with_meds",
+                98,
+                f"Matched: med + caffeine days ({wc.get('days', 0)}d) dip vs no-caffeine",
+            )
+            _record(
+                "caffeine_after_90m",
+                80,
+                f"Matched: caffeine shifts your med days ({wc.get('days', 0)}d)",
+            )
+
+    # 3. Med + Protein split (positive signal -> lock in morning protein)
+    prot_split = mc.get("med_protein_split") or {}
+    if prot_split.get("sufficient"):
+        wp = prot_split.get("with_protein") or {}
+        np_ = prot_split.get("without_protein") or {}
+        mood_better = (
+            wp.get("mood") is not None
+            and np_.get("mood") is not None
+            and (wp["mood"] - np_["mood"]) >= 0.15
+        )
+        focus_better = (
+            wp.get("focus") is not None
+            and np_.get("focus") is not None
+            and (wp["focus"] - np_["focus"]) >= 0.15
+        )
+        if mood_better or focus_better:
+            _record(
+                "protein_first",
+                94,
+                f"Matched: med + protein days ({wp.get('days', 0)}d) score higher",
+            )
+
+    # 4. Context tag signals
+    def _is_negative_sig(s: dict[str, Any]) -> bool:
+        return (s.get("focus_delta") or 0) <= -0.15 or (s.get("mood_delta") or 0) <= -0.15
+
+    if "phone_spiral" in sig_by_tag:
+        s = sig_by_tag["phone_spiral"]
+        if _is_negative_sig(s) or int(s.get("days_with") or 0) >= 3:
+            dw = int(s.get("days_with") or 0)
+            _record("phone_other_room_20m", 93, f"Matched: Screen spiral dips focus/mood ({dw}d)")
+            _record("non_phone_break", 84, f"Matched: Screen spiral logged on {dw}d")
+            _record("no_screens_first_20m", 76, f"Matched: Screen spiral logged on {dw}d")
+
+    if "bad_sleep" in sig_by_tag:
+        s = sig_by_tag["bad_sleep"]
+        if _is_negative_sig(s) or int(s.get("days_with") or 0) >= 3:
+            dw = int(s.get("days_with") or 0)
+            _record("grayscale_evening", 88, f"Matched: Rough sleep logged on {dw}d")
+            _record("bedtime_alarm", 85, f"Matched: Rough sleep logged on {dw}d")
+            _record("consistent_wake_window", 78, f"Matched: Rough sleep logged on {dw}d")
+            _record("med_cutoff_time", 74, f"Matched: Rough sleep logged on {dw}d")
+
+    skipped_meal_sig = sig_by_tag.get("skipped_meal")
+    skipped_in_crash = any(t.get("tag") == "skipped_meal" for t in (cfp.get("top_tags") or []))
+    if skipped_in_crash or (skipped_meal_sig and (_is_negative_sig(skipped_meal_sig) or int(skipped_meal_sig.get("days_with") or 0) >= 2)):
+        dw = int((skipped_meal_sig or {}).get("days_with") or cfp.get("crash_days") or 2)
+        _record("afternoon_water_snack", 93, f"Matched: Skipped meal paired with dips ({dw}d)")
+        _record("protein_first", 88, f"Matched: Skipped meal logged on {dw}d")
+
+    if "stuck" in sig_by_tag:
+        s = sig_by_tag["stuck"]
+        if _is_negative_sig(s) or int(s.get("days_with") or 0) >= 2:
+            dw = int(s.get("days_with") or 0)
+            _record("two_minute_start", 91, f"Matched: 'Stuck' logged on {dw}d")
+            _record("reverse_pomodoro", 83, f"Matched: 'Stuck' logged on {dw}d")
+            _record("body_double_block", 79, f"Matched: 'Stuck' logged on {dw}d")
+
+    # 5. Reported med feel tags (anxious / wired / flat)
+    feel_counts = {str(t.get("tag") or ""): int(t.get("count") or 0) for t in (mc.get("top_feel_tags") or [])}
+    if feel_counts.get("anxious", 0) >= 2 or feel_counts.get("wired", 0) >= 2:
+        tag_lbl = "Anxious" if feel_counts.get("anxious", 0) >= feel_counts.get("wired", 0) else "Wired"
+        cnt = max(feel_counts.get("anxious", 0), feel_counts.get("wired", 0))
+        _record("no_caffeine_with_meds", 89, f"Matched: {tag_lbl} reported {cnt}× on med days")
+        _record("walk_outside_5m", 81, f"Matched: {tag_lbl} reported {cnt}× on med days")
+    if feel_counts.get("flat", 0) >= 2:
+        cnt = feel_counts["flat"]
+        _record("walk_outside_5m", 84, f"Matched: Flat feel reported {cnt}× on med days")
+        _record("cold_water_reset", 78, f"Matched: Flat feel reported {cnt}× on med days")
+
+    # 6. Mood watch & afternoon slump
+    if mw.get("active"):
+        heavy = int(mw.get("heavy_days_14") or 0)
+        logged14 = int(mw.get("logged_mood_days_14") or 0)
+        _record("morning_daylight_2m", 87, f"Matched: Low mood on {heavy} of {logged14} recent days")
+        _record("walk_outside_5m", 85, f"Matched: Low mood stretch ({heavy}d in 14d)")
+
+    morn = tod.get("morning") or {}
+    aft = tod.get("afternoon") or {}
+    if int(morn.get("count") or 0) >= 2 and int(aft.get("count") or 0) >= 2:
+        f_dip = (
+            morn.get("focus") is not None
+            and aft.get("focus") is not None
+            and (morn["focus"] - aft["focus"]) >= 0.4
+        )
+        e_dip = (
+            morn.get("energy") is not None
+            and aft.get("energy") is not None
+            and (morn["energy"] - aft["energy"]) >= 0.4
+        )
+        if f_dip or e_dip:
+            _record("afternoon_water_snack", 86, "Matched: Afternoon focus/energy dips vs morning")
+            _record("transition_buffer_5m", 77, "Matched: Afternoon slump vs morning")
+
+    return matches
+
+
 def deal_experiments(
     *,
     existing_catalog_keys: set[str],
@@ -347,10 +515,12 @@ def deal_experiments(
     exclude_keys: set[str] | None = None,
     count: int = 3,
     custom_ideas: list[dict[str, Any]] | None = None,
+    analytics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Returns up to `count` (default 3) untried experiments filtered by goal and effort tier,
-    merging user-added and Research-added ideas ahead of built-ins.
+    merging user-added and Advisor-added ideas ahead of built-ins and prioritizing
+    pattern-matched catalog ideas from live analytics signals.
     """
     excluded = set(exclude_keys or set())
     allowed_efforts = {
@@ -363,6 +533,8 @@ def deal_experiments(
         "high": {"high"},
         "all": {"low", "medium", "high"},
     }.get(effort, {"low", "medium"})
+
+    signal_matches = match_catalog_signals(analytics)
 
     combined: list[dict[str, Any]] = []
     for idea in custom_ideas or []:
@@ -379,10 +551,21 @@ def deal_experiments(
                 "target_days": int(idea.get("target_days") or 7),
                 "source": idea.get("source", "user"),
                 "is_custom": True,
+                "match_reason": "",
+                "_match_score": 0,
             }
         )
     for item in EXPERIMENT_CATALOG:
-        combined.append({**item, "source": "builtin", "is_custom": False})
+        m_score, m_reason = signal_matches.get(item["key"], (0, ""))
+        combined.append(
+            {
+                **item,
+                "source": "builtin",
+                "is_custom": False,
+                "match_reason": m_reason,
+                "_match_score": m_score,
+            }
+        )
 
     eligible: list[dict[str, Any]] = []
     for item in combined:
@@ -404,27 +587,43 @@ def deal_experiments(
     effort_rank = {"low": 0, "medium": 1, "high": 2}
     ordered = sorted(
         pool,
-        key=lambda x: (0 if x.get("is_custom") else 1, effort_rank.get(x["effort"], 9), x["key"]),
+        key=lambda x: (
+            0 if x.get("is_custom") else 1,
+            -int(x.get("_match_score") or 0),
+            effort_rank.get(x["effort"], 9),
+            x["key"],
+        ),
     )
 
     dealt: list[dict[str, Any]] = []
     seen_goals: set[str] = set()
+    prioritized = [item for item in ordered if item.get("is_custom") or int(item.get("_match_score") or 0) > 0]
+    remainder = [item for item in ordered if item not in prioritized]
+
     if goal == "all":
+        for group in (prioritized, remainder):
+            for item in group:
+                if len(dealt) >= count:
+                    break
+                if item["goal"] not in seen_goals:
+                    dealt.append(item)
+                    seen_goals.add(item["goal"])
+            for item in group:
+                if len(dealt) >= count:
+                    break
+                if item not in dealt:
+                    dealt.append(item)
+    else:
         for item in ordered:
             if len(dealt) >= count:
                 break
-            if item["goal"] not in seen_goals:
-                dealt.append(item)
-                seen_goals.add(item["goal"])
-    for item in ordered:
-        if len(dealt) >= count:
-            break
-        if item not in dealt:
             dealt.append(item)
 
+    clean_dealt = [{k: v for k, v in item.items() if k != "_match_score"} for item in dealt]
+
     return {
-        "items": dealt,
+        "items": clean_dealt,
         "total_eligible": len(eligible),
-        "remaining_fresh": max(0, len(fresh) - len(dealt)),
+        "remaining_fresh": max(0, len(fresh) - len(clean_dealt)),
         "wrapped": wrapped,
     }

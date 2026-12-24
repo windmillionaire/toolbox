@@ -292,15 +292,21 @@ def _effective_day_map(
         any_positive_event = False
         any_no_med_event = False
         any_crash_event = False
+        any_wear_off_event = False
+        crash_count = 0
 
         for p in ps:
+            p_is_crash = "crash" in (p.get("tags") or [])
+            p_is_wear = False
             for ev in _pulse_med_events(p):
                 e_val = ev["event"]
                 mkey, _mid, mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
                 if e_val in _POSITIVE_MED_EVENTS:
                     any_positive_event = True
                     if e_val == "crash":
-                        any_crash_event = True
+                        p_is_crash = True
+                    elif e_val == "wearing_off":
+                        p_is_wear = True
                     if mkey:
                         taken_med_keys.add(mkey)
                     if mname and mname not in taken_med_names:
@@ -311,6 +317,11 @@ def _effective_day_map(
                         skipped_med_keys.add(mkey)
                     if mname and mname not in skipped_med_names:
                         skipped_med_names.append(mname)
+            if p_is_crash:
+                any_crash_event = True
+                crash_count += 1
+            if p_is_wear:
+                any_wear_off_event = True
 
         # If a med was marked taken later on the same day, taken supersedes skipped
         skipped_med_keys -= taken_med_keys
@@ -353,6 +364,9 @@ def _effective_day_map(
             "context_tags": context_tags,
             "activities": activities,
             "pulse_count": len(ps),
+            "any_crash_event": any_crash_event,
+            "any_wear_off_event": any_wear_off_event,
+            "crash_count": crash_count,
             "note": str(dl.get("note") or ""),
             "has_signal": has_signal,
         }
@@ -394,6 +408,10 @@ def build_analytics_bundle(
                 "energy": rec["energy"] if rec else None,
                 "med_status": rec["med_status"] if rec else "",
                 "med_names_taken": list(rec["med_names"]) if rec else [],
+                "skipped_med_names": list(rec["skipped_med_names"]) if rec else [],
+                "has_crash": bool(rec["any_crash_event"]) if rec else False,
+                "has_wear_off": bool(rec["any_wear_off_event"]) if rec else False,
+                "crash_count": int(rec["crash_count"]) if rec else 0,
                 "pulse_count": rec["pulse_count"] if rec else 0,
             }
         )
@@ -418,24 +436,94 @@ def build_analytics_bundle(
     med_no_caffeine = [r for r in med_days if "caffeine" not in r["context_tags"]]
 
     # Same-day hours from took_med -> wearing_off/crash (overall + per-med)
+    # plus 2-hour post-dose response curve & crash-window fingerprint (F2)
     med_lag_hours: list[float] = []
     med_lag_by_key: dict[str, list[float]] = defaultdict(list)
     pulses_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in pulses_win:
         pulses_by_day[str(p["local_date"])[:10]].append(p)
-    for day_ps in pulses_by_day.values():
+
+    post_dose_bucket_defs: list[tuple[str, str, float, float]] = [
+        ("0_2", "0–2h", 0.0, 2.0),
+        ("2_4", "2–4h", 2.0, 4.0),
+        ("4_6", "4–6h", 4.0, 6.0),
+        ("6_8", "6–8h", 6.0, 8.0),
+        ("8_10", "8–10h", 8.0, 10.0),
+        ("10_plus", "10h+", 10.0, 18.01),
+    ]
+    post_dose_buckets_raw: dict[str, dict[str, Any]] = {
+        bkey: {
+            "key": bkey,
+            "label": blabel,
+            "focus_vals": [],
+            "mood_vals": [],
+            "energy_vals": [],
+            "count": 0,
+            "crash_count": 0,
+            "wear_off_count": 0,
+            "drop_count": 0,
+        }
+        for bkey, blabel, _lo, _hi in post_dose_bucket_defs
+    }
+
+    drop_hours_local: list[int] = []
+    crash_day_set: set[str] = set()
+    exact_crash_pulses_fp = 0
+    drop_pulses_fp = 0
+
+    def _local_hour_from_pulse(p: dict[str, Any]) -> int | None:
+        tl = str(p.get("time_label") or "").strip()
+        if tl and ":" in tl:
+            try:
+                hh = int(tl.split(":", 1)[0])
+                if 0 <= hh <= 23:
+                    return hh
+            except ValueError:
+                pass
+        occ = str(p.get("occurred_at") or "").strip()
+        if "T" in occ:
+            try:
+                hh = int(occ.split("T", 1)[1][:2])
+                if 0 <= hh <= 23:
+                    return hh
+            except ValueError:
+                pass
+        return None
+
+    def _format_hour_12(h24: int) -> str:
+        h = h24 % 24
+        suffix = "PM" if h >= 12 else "AM"
+        h12 = h % 12 or 12
+        return f"{h12} {suffix}"
+
+    for day_str, day_ps in pulses_by_day.items():
         took_by_key: dict[str, list[datetime]] = defaultdict(list)
         drop_by_key: dict[str, list[datetime]] = defaultdict(list)
+        stim_took: list[datetime] = []
         all_took: list[datetime] = []
         all_drop: list[datetime] = []
         for p in day_ps:
+            p_evs = _pulse_med_events(p)
+            p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
+            p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+            if p_is_crash or p_is_wear:
+                drop_pulses_fp += 1
+                if p_is_crash:
+                    exact_crash_pulses_fp += 1
+                crash_day_set.add(day_str)
+                lh = _local_hour_from_pulse(p)
+                if lh is not None:
+                    drop_hours_local.append(lh)
+
             dt = _parse_iso(str(p.get("occurred_at") or ""))
             if not dt:
                 continue
-            for ev in _pulse_med_events(p):
-                mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+            for ev in p_evs:
+                mkey, _mid, _mname, mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
                 if ev["event"] == "took_med":
                     all_took.append(dt)
+                    if mtype == "stimulant":
+                        stim_took.append(dt)
                     if mkey:
                         took_by_key[mkey].append(dt)
                 elif ev["event"] in {"wearing_off", "crash"}:
@@ -455,6 +543,48 @@ def build_analytics_bundle(
             diff_h = (min(all_drop) - min(all_took)).total_seconds() / 3600.0
             if 0.5 <= diff_h <= 18.0:
                 med_lag_hours.append(round(diff_h, 1))
+
+        # Populate post-dose 2h response curve buckets for this day
+        base_took = min(stim_took) if stim_took else (min(all_took) if all_took else None)
+        if base_took is not None:
+            for p in day_ps:
+                dt = _parse_iso(str(p.get("occurred_at") or ""))
+                if not dt:
+                    continue
+                p_evs = _pulse_med_events(p)
+                ref_took = base_took
+                for ev in p_evs:
+                    if ev["event"] in {"wearing_off", "crash"}:
+                        mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+                        if mkey and took_by_key.get(mkey):
+                            ref_took = min(took_by_key[mkey])
+                            break
+                diff_h = (dt - ref_took).total_seconds() / 3600.0
+                if diff_h < 0.0 or diff_h > 18.0:
+                    continue
+                target_bkey = ""
+                for bkey, _blabel, lo, hi in post_dose_bucket_defs:
+                    if lo <= diff_h < hi:
+                        target_bkey = bkey
+                        break
+                if not target_bkey:
+                    continue
+                b = post_dose_buckets_raw[target_bkey]
+                b["count"] += 1
+                if p.get("focus") in {1, 2, 3}:
+                    b["focus_vals"].append(p["focus"])
+                if p.get("mood") in {1, 2, 3}:
+                    b["mood_vals"].append(p["mood"])
+                if p.get("energy") in {1, 2, 3}:
+                    b["energy_vals"].append(p["energy"])
+                p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
+                p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+                if p_is_crash:
+                    b["crash_count"] += 1
+                if p_is_wear:
+                    b["wear_off_count"] += 1
+                if p_is_crash or p_is_wear:
+                    b["drop_count"] += 1
 
     def _summary_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -520,6 +650,7 @@ def build_analytics_bundle(
                 "days_taken": len(taken_rows),
                 "days_skipped": len(skipped_rows),
                 "days_without": len(without_rows),
+                "adherence_pct": round(100 * len(taken_rows) / max(1, window_days)),
                 "pulse_count": int(counts["pulses"]),
                 "wearing_off_count": int(counts["wearing_off"]),
                 "crash_count": int(counts["crash"]),
@@ -683,6 +814,135 @@ def build_analytics_bundle(
             )
     context_signals.sort(key=lambda x: x["magnitude"], reverse=True)
 
+    # Finalize Post-Dose Response Curve & Crash-Window Fingerprint (F2)
+    post_dose_buckets: list[dict[str, Any]] = []
+    for bkey, _blabel, _lo, _hi in post_dose_bucket_defs:
+        raw_b = post_dose_buckets_raw[bkey]
+        post_dose_buckets.append(
+            {
+                "key": raw_b["key"],
+                "label": raw_b["label"],
+                "count": raw_b["count"],
+                "focus": _avg(raw_b["focus_vals"]),
+                "mood": _avg(raw_b["mood_vals"]),
+                "energy": _avg(raw_b["energy_vals"]),
+                "crash_count": raw_b["crash_count"],
+                "wear_off_count": raw_b["wear_off_count"],
+                "drop_count": raw_b["drop_count"],
+            }
+        )
+
+    post_dose_total_entries = sum(b["count"] for b in post_dose_buckets)
+    populated_curve_buckets = [b for b in post_dose_buckets if b["focus"] is not None or b["mood"] is not None]
+    peak_focus_bucket = ""
+    focus_buckets = [b for b in post_dose_buckets if b["focus"] is not None]
+    if len(focus_buckets) >= 2:
+        peak_focus_bucket = max(focus_buckets, key=lambda b: (b["focus"], b["count"]))["label"]
+    post_dose_curve = {
+        "sufficient": len(populated_curve_buckets) >= 2,
+        "total_entries": post_dose_total_entries,
+        "peak_focus_window": peak_focus_bucket,
+        "buckets": post_dose_buckets,
+    }
+
+    # Crash-Window Fingerprint (typical clock window, post-dose window, co-occurring tags vs baseline)
+    typical_clock_window = ""
+    if drop_hours_local:
+        best_start_h = max(
+            range(24),
+            key=lambda h: (
+                sum(1 for x in drop_hours_local if x == h or x == (h + 1) % 24),
+                -abs(h - (sum(drop_hours_local) / len(drop_hours_local))),
+            ),
+        )
+        end_h = (best_start_h + 2) % 24
+        s_str = _format_hour_12(best_start_h)
+        e_str = _format_hour_12(end_h)
+        if s_str[-2:] == e_str[-2:]:
+            typical_clock_window = f"{s_str[:-3]}–{e_str}"
+        else:
+            typical_clock_window = f"{s_str}–{e_str}"
+
+    drop_buckets = [b for b in post_dose_buckets if b["drop_count"] > 0]
+    typical_post_dose_window = (
+        max(drop_buckets, key=lambda b: (b["drop_count"], b["crash_count"]))["label"]
+        if drop_buckets
+        else ""
+    )
+
+    crash_day_rows = [r for r in logged_win if r["local_date"] in crash_day_set]
+    baseline_med_rows = [r for r in med_days if r["local_date"] not in crash_day_set]
+    baseline_rows = baseline_med_rows if baseline_med_rows else [
+        r for r in logged_win if r["local_date"] not in crash_day_set
+    ]
+    crash_tag_counts: Counter[str] = Counter()
+    for r in crash_day_rows:
+        for t in r["context_tags"]:
+            if t and t != "crash":
+                crash_tag_counts[t] += 1
+    baseline_tag_counts: Counter[str] = Counter()
+    for r in baseline_rows:
+        for t in r["context_tags"]:
+            if t and t != "crash":
+                baseline_tag_counts[t] += 1
+
+    co_occurring_tags: list[dict[str, Any]] = []
+    if crash_day_rows:
+        min_hits = 2 if len(crash_day_rows) >= 2 else 1
+        for tag, cnt in crash_tag_counts.items():
+            if cnt < min_hits:
+                continue
+            c_pct = round(100 * cnt / len(crash_day_rows))
+            b_pct = round(100 * baseline_tag_counts[tag] / len(baseline_rows)) if baseline_rows else 0
+            lift = c_pct - b_pct
+            if lift > 0 or not baseline_rows:
+                co_occurring_tags.append(
+                    {
+                        "tag": tag,
+                        "label": tag_label_map.get(tag, tag.replace("_", " ").capitalize()),
+                        "crash_days": cnt,
+                        "crash_pct": c_pct,
+                        "baseline_pct": b_pct,
+                        "lift_pct": lift,
+                    }
+                )
+        co_occurring_tags.sort(key=lambda x: (-x["lift_pct"], -x["crash_days"], x["label"]))
+
+    fp_parts: list[str] = []
+    if drop_pulses_fp > 0:
+        where_bits: list[str] = []
+        if typical_clock_window:
+            where_bits.append(f"around {typical_clock_window}")
+        if typical_post_dose_window:
+            where_bits.append(f"{typical_post_dose_window} post-dose")
+        elif med_lag_hours:
+            where_bits.append(f"~{_avg(med_lag_hours)}h post-dose")
+        if where_bits:
+            fp_parts.append(f"Drops cluster {' ('.join(where_bits)}{')' if len(where_bits) > 1 else ''}")
+        else:
+            fp_parts.append(f"{drop_pulses_fp} wear-off/crash {'entry' if drop_pulses_fp == 1 else 'entries'} logged")
+        if co_occurring_tags:
+            top_t = co_occurring_tags[:2]
+            tag_desc = ", ".join(
+                f"{t['label']} ({t['crash_pct']}% vs {t['baseline_pct']}% baseline)"
+                if baseline_rows
+                else f"{t['label']} ({t['crash_pct']}%)"
+                for t in top_t
+            )
+            fp_parts.append(f"most paired with {tag_desc}")
+
+    crash_fingerprint = {
+        "has_signal": drop_pulses_fp > 0,
+        "crash_pulses": exact_crash_pulses_fp,
+        "drop_pulses": drop_pulses_fp,
+        "crash_days": len(crash_day_rows),
+        "typical_clock_window": typical_clock_window,
+        "typical_post_dose_window": typical_post_dose_window,
+        "avg_hours_to_drop": _avg(med_lag_hours),
+        "top_tags": co_occurring_tags[:4],
+        "summary": "; ".join(fp_parts) + "." if fp_parts else "",
+    }
+
     # Experiment summaries
     checkins_by_exp: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for c in checkins:
@@ -696,13 +956,30 @@ def build_analytics_bundle(
         effort_key = normalize_effort(exp.get("lift"))
         c_list = checkins_by_exp.get(eid) or []
         done_dates = {c["local_date"] for c in c_list if c["status"] in {"done", "partial"}}
+        partial_dates = {c["local_date"] for c in c_list if c["status"] == "partial"}
         skipped_dates = {c["local_date"] for c in c_list if c["status"] == "skipped"}
 
         start_d = date.fromisoformat(exp["start_date"][:10])
         elapsed_days = max(1, (today - start_d).days + 1)
         target_days = int(exp.get("target_days") or 7)
+        days_remaining = max(0, target_days - elapsed_days)
         cycle_done = sum(1 for d in done_dates if d >= exp["start_date"][:10])
+        cycle_partial = sum(1 for d in partial_dates if d >= exp["start_date"][:10])
         cycle_logged = sum(1 for d in (done_dates | skipped_dates) if d >= exp["start_date"][:10])
+
+        # Consecutive done/partial days ending today (or yesterday if today is still unlogged)
+        current_streak = 0
+        today_iso = today.isoformat()
+        if today_iso in done_dates:
+            cursor = today
+            while cursor.isoformat() in done_dates:
+                current_streak += 1
+                cursor -= timedelta(days=1)
+        elif today_iso not in skipped_dates:
+            cursor = today - timedelta(days=1)
+            while cursor.isoformat() in done_dates:
+                current_streak += 1
+                cursor -= timedelta(days=1)
 
         on_days = [day_map[d] for d in done_dates if d in day_map]
         off_days = [r for d, r in day_map.items() if d not in done_dates and r["has_signal"]]
@@ -736,9 +1013,14 @@ def build_analytics_bundle(
             "goal_label": (GOALS.get(exp["goal"]) or {}).get("short", "General"),
             "effort_label": (EFFORTS.get(effort_key) or {}).get("short", "Low"),
             "elapsed_days": elapsed_days,
+            "days_remaining": days_remaining,
+            "current_streak": current_streak,
             "cycle_done": cycle_done,
+            "cycle_partial": cycle_partial,
             "cycle_logged": cycle_logged,
             "total_done": len(done_dates),
+            "done_dates": sorted(done_dates),
+            "partial_dates": sorted(partial_dates),
             "today_status": today_checkin["status"] if today_checkin else "",
             "ready_for_verdict": ready_for_verdict,
             "rotate_ready": is_rotate_ready,
@@ -796,6 +1078,8 @@ def build_analytics_bundle(
         "averages_window": _summary_metrics(logged_win),
         "series": series,
         "med_comparison": med_comparison,
+        "post_dose_curve": post_dose_curve,
+        "crash_fingerprint": crash_fingerprint,
         "time_of_day": time_of_day,
         "activity_signals": activity_signals,
         "context_signals": context_signals,
@@ -950,6 +1234,19 @@ def build_prescriber_summary_markdown(
                 )
         if cov["crash_pulses_window"] > 0:
             lines.append(f"- **Crash / rebound entries:** {cov['crash_pulses_window']}")
+        pdc = analytics.get("post_dose_curve") or {}
+        if pdc.get("sufficient"):
+            b_strs = [
+                f"{b['label']} F `{b['focus'] if b['focus'] is not None else '—'}`/M `{b['mood'] if b['mood'] is not None else '—'}`"
+                + (f" ({b['drop_count']} drop{'s' if b['drop_count'] != 1 else ''})" if b.get("drop_count") else "")
+                for b in pdc.get("buckets") or []
+                if b.get("count", 0) > 0
+            ]
+            if b_strs:
+                lines.append(f"- **Post-dose response curve:** {' · '.join(b_strs)}")
+        cfp = analytics.get("crash_fingerprint") or {}
+        if cfp.get("has_signal") and cfp.get("summary"):
+            lines.append(f"- **Crash / wear-off fingerprint:** {cfp['summary']}")
         lines.append("")
 
     kept = [e for e in exps if e["status"] in {"playbook", "shelved"}]

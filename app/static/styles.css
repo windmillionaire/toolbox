@@ -576,10 +576,15 @@ kbd {
 }
 
 .select-sm {
-  min-height: 36px !important;
-  padding: 0.25rem 0.6rem !important;
-  font-size: 0.85rem !important;
-  width: auto !important;
+  padding: 0.25rem 0.6rem;
+  width: auto;
+}
+
+@media (pointer: fine) {
+  .select-sm {
+    min-height: 36px;
+    font-size: 0.85rem;
+  }
 }
 
 .user-pill {
@@ -686,10 +691,15 @@ kbd {
 }
 
 .advisor-thread-bar select {
-  min-height: 36px;
   padding: 0.3rem 0.55rem;
-  font-size: 0.85rem;
   background: var(--surface);
+}
+
+@media (pointer: fine) {
+  .advisor-thread-bar select {
+    min-height: 36px;
+    font-size: 0.85rem;
+  }
 }
 
 .advisor-messages {
@@ -1044,6 +1054,10 @@ kbd {
   container: main-pane / inline-size;
 }
 
+.workspace-main > * {
+  flex-shrink: 0;
+}
+
 .tabs-bar {
   position: sticky;
   top: 0;
@@ -1111,7 +1125,7 @@ kbd {
 }
 
 .panel-body {
-  flex: 1;
+  flex: 1 0 auto;
 }
 
 .panel-inner {
@@ -1812,6 +1826,192 @@ select:focus {
   color: var(--muted);
 }
 
+.badge-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+.post-dose-badge {
+  font-size: 0.72rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.legend-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.chip-btn-xs {
+  min-height: 28px;
+  padding: 0.16rem 0.55rem;
+  font-size: 0.77rem;
+}
+
+@media (pointer: coarse) {
+  .chip-btn-xs {
+    min-height: 36px;
+    padding: 0.28rem 0.65rem;
+  }
+}
+
+.quick-presets-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.presets-label {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.preset-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.preset-pill:hover {
+  border-color: var(--accent);
+}
+
+.preset-run-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.81rem;
+  font-weight: 600;
+  padding: 0.28rem 0.5rem 0.28rem 0.68rem;
+  cursor: pointer;
+}
+
+.preset-run-btn:hover {
+  color: var(--accent);
+}
+
+.preset-del-btn {
+  appearance: none;
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.88rem;
+  padding: 0.24rem 0.48rem;
+  cursor: pointer;
+}
+
+.preset-del-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+/* ── Timeline Date Jump & Multi-Day Search / Filter Bar (F3) ───────────── */
+.timeline-date-jump {
+  width: auto !important;
+  min-height: 32px !important;
+  padding: 0.18rem 0.45rem !important;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+
+@media (pointer: fine) {
+  .timeline-date-jump {
+    font-size: 0.8rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .timeline-date-jump {
+    min-height: 44px !important;
+  }
+}
+
+.timeline-filter-bar {
+  margin-bottom: 0.8rem;
+  padding: 0.7rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.timeline-filter-top {
+  display: flex;
+  align-items: stretch;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.timeline-filter-top input[type="search"] {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.38rem 0.68rem;
+  font-family: inherit;
+  line-height: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.timeline-filter-bar select {
+  min-height: 44px;
+  padding: 0.3rem 0.55rem;
+  background: var(--surface);
+}
+
+@media (pointer: fine) {
+  .timeline-filter-top input[type="search"],
+  .timeline-filter-bar select {
+    min-height: 38px;
+    font-size: 0.85rem;
+  }
+}
+
+.timeline-filter-selects {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.moment-date-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  color: var(--accent);
+  cursor: pointer;
+  min-block-size: auto;
+}
+
+.moment-date-btn:hover {
+  text-decoration: underline;
+}
+
 .exp-title {
   margin: 0;
   font-size: 1.02rem;
@@ -1841,15 +2041,54 @@ select:focus {
 .dot-strip {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+}
+
+.day-dot-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 2px;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border-radius: 6px;
+  min-width: 22px;
+  min-block-size: 28px;
+}
+
+@media (pointer: coarse) {
+  .day-dot-btn {
+    min-width: 30px;
+    min-block-size: 40px;
+    padding: 5px 3px;
+  }
+}
+
+.day-dot-btn:hover {
+  background: var(--surface-alt);
+}
+
+.day-dot-btn.is-selected {
+  background: var(--accent-soft);
+}
+
+.day-dot-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted);
 }
 
 .day-dot {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   border-radius: 999px;
   border: 1.5px solid var(--border);
   background: transparent;
+  display: block;
 }
 
 .day-dot.done {
@@ -1857,9 +2096,88 @@ select:focus {
   border-color: var(--accent);
 }
 
+.day-dot.partial {
+  background: linear-gradient(135deg, var(--accent) 50%, var(--warm-soft) 50%);
+  border-color: var(--accent);
+}
+
 .day-dot.skipped {
   background: var(--surface-alt);
   border-style: dashed;
+  border-color: var(--muted);
+}
+
+.btn-warn-active {
+  background: var(--warm-soft);
+  border-color: var(--warm);
+  color: var(--warm);
+}
+
+/* Native <progress> styling per Modern Web Guidance (separate webkit/moz pseudo-elements) */
+.exp-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.exp-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.exp-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  inline-size: 100%;
+  block-size: 7px;
+  --progress-bar-radius: 1e5px;
+  border-radius: var(--progress-bar-radius);
+  background: var(--surface-2);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);
+}
+
+.exp-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.exp-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+}
+
+.exp-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s;
+}
+
+.exp-impact-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  padding: 0.42rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.81rem;
+  color: var(--text);
+}
+
+/* ── Pattern-Matched Lab Badge (F7) ─────────────────────────────────────── */
+.deal-match-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
 }
 
 /* ── Entries Timeline ───────────────────────────────────────────────────── */
@@ -2114,6 +2432,140 @@ select:focus {
   font-size: 0.86rem;
 }
 
+.signal-row-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.signal-row-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.signal-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.signal-row-arrow {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+/* ── Crash-Window Fingerprint & Adherence Strips (F2, F6) ──────────────── */
+.crash-fingerprint {
+  margin-bottom: 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--warm-soft);
+  border: 1px solid var(--warn-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.crash-fp-summary {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--text);
+}
+
+.crash-fp-tags {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.adherence-section {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.adherence-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.52rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.adherence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+}
+
+.adherence-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.adherence-cell {
+  appearance: none;
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  flex: 1 1 0;
+  min-width: 3px;
+  min-block-size: 22px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+
+.adherence-cell::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.adherence-cell.is-taken::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.adherence-cell.is-skipped::before {
+  background: var(--warm-soft);
+  border-color: var(--warn-border);
+}
+
+.adherence-cell:hover::before {
+  transform: scaleY(1.25);
+}
+
+@media (pointer: coarse) {
+  .adherence-cell {
+    min-block-size: 36px;
+  }
+}
+
+.chart-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
 .delta-pos {
   color: var(--ok);
   font-weight: 700;
@@ -2216,6 +2668,20 @@ select:focus {
   font-variant-numeric: tabular-nums;
 }
 
+.chart-axis-sub {
+  fill: var(--muted);
+  font-size: 9.5px;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-drop-count {
+  fill: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .chart-line {
   fill: none;
   stroke-width: 2.5;
@@ -2230,6 +2696,17 @@ select:focus {
 .dot-mood { fill: var(--mood-line); }
 .dot-energy { fill: var(--ok); }
 .chart-med-dot { fill: var(--accent); }
+.chart-crash-marker { fill: var(--danger); }
+.chart-wearoff-marker { fill: var(--warm); }
+.chart-exp-band { fill: color-mix(in srgb, var(--ok) 11%, transparent); pointer-events: none; }
+.chart-exp-band-partial { fill: color-mix(in srgb, var(--warm) 10%, transparent); pointer-events: none; }
+.chart-exp-tick { fill: var(--ok); }
+.chart-exp-tick-partial { fill: var(--warm); opacity: 0.85; }
+
+.chart-tooltip-exp {
+  color: var(--ok);
+  font-weight: 600;
+}
 
 .chart-tooltip {
   position: absolute;
@@ -2297,6 +2774,8 @@ select:focus {
 .swatch-mood { background: var(--mood-line); }
 .swatch-energy { background: var(--ok); }
 .swatch-med { background: var(--accent); }
+.swatch-crash { background: var(--danger); transform: rotate(45deg); border-radius: 2px; }
+.swatch-exp { background: var(--ok); border-radius: 3px; height: 6px; }
 
 /* ── Native Dialogs (with modern overscroll containment) ────────────────── */
 dialog.modal-dialog {

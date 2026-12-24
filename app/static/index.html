@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=9">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -219,6 +219,11 @@
                 <button type="submit" id="nl-quicklog-btn" class="btn btn-secondary btn-compact">Fill</button>
               </form>
 
+              <div id="quick-presets-bar" class="quick-presets-bar" aria-label="Quick log routine presets" hidden>
+                <span class="presets-label tiny muted">Routines</span>
+                <div id="quick-presets-row" class="chip-row compact-chips"></div>
+              </div>
+
               <form id="pulse-form" class="checkin-form" autocomplete="off">
                 <fieldset class="tap-group">
                   <legend>Focus</legend>
@@ -250,7 +255,10 @@
                 <fieldset class="tap-group" id="pulse-med-fieldset">
                   <legend class="legend-row">
                     <span><span id="pulse-med-legend-label">Medication</span> <span id="active-med-hint" class="muted normal-weight tiny"></span></span>
-                    <button type="button" id="jump-meds-btn" class="inline-link-btn">Manage meds</button>
+                    <span class="legend-actions">
+                      <button type="button" id="took-all-meds-btn" class="chip-btn chip-btn-xs" hidden>Took all</button>
+                      <button type="button" id="jump-meds-btn" class="inline-link-btn">Manage meds</button>
+                    </span>
                   </legend>
                   <div id="pulse-med-fallback" class="seg-row seg-row-4" data-pfield="med_event">
                     <button type="button" class="seg-btn" data-value="no_med" aria-pressed="false">No med</button>
@@ -341,6 +349,7 @@
                 <div class="capture-actions space-between">
                   <button type="button" id="pulse-time-toggle-btn" class="inline-link-btn" aria-expanded="false">Time: Now ▾</button>
                   <div class="foot-right">
+                    <button type="button" id="pulse-save-preset-btn" class="btn btn-ghost btn-compact" hidden>+ Save preset</button>
                     <button type="button" id="pulse-clear-btn" class="btn btn-ghost btn-compact" hidden>Clear</button>
                     <button type="submit" id="pulse-submit-btn" class="btn btn-primary">Log entry</button>
                   </div>
@@ -349,18 +358,76 @@
             </section>
 
             <!-- c) Timestamped Entries Timeline -->
-            <section class="card" aria-labelledby="timeline-heading">
+            <section class="card" id="timeline-card" aria-labelledby="timeline-heading">
               <div class="date-bar timeline-head">
                 <button type="button" id="prev-day-btn" class="btn btn-icon" aria-label="Previous day">‹</button>
                 <div class="date-bar-center">
                   <div class="timeline-title-row">
                     <h2 id="timeline-heading">Today's entries</h2>
+                    <input
+                      type="date"
+                      id="timeline-date-jump"
+                      name="timeline_date_jump"
+                      class="timeline-date-jump"
+                      aria-label="Jump to date"
+                      title="Jump to date"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
                     <button type="button" id="today-jump-btn" class="inline-link-btn" hidden>Back to today</button>
+                    <button type="button" id="timeline-filter-toggle-btn" class="chip-btn chip-btn-xs" aria-expanded="false">Search &amp; filter</button>
                   </div>
                   <span id="coverage-sub" class="muted tiny"></span>
                 </div>
                 <button type="button" id="next-day-btn" class="btn btn-icon" aria-label="Next day">›</button>
               </div>
+
+              <div id="timeline-filter-bar" class="timeline-filter-bar" hidden>
+                <div class="timeline-filter-top">
+                  <label for="timeline-search-input" class="visually-hidden">Search entries</label>
+                  <input
+                    type="search"
+                    id="timeline-search-input"
+                    name="timeline_search"
+                    maxlength="120"
+                    placeholder="Search notes, activities, meds, tags..."
+                    enterkeyhint="search"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <select id="timeline-range-select" class="compact-select" aria-label="Search timeframe">
+                    <option value="7">Last 7d</option>
+                    <option value="30" selected>Last 30d</option>
+                    <option value="60">Last 60d</option>
+                    <option value="90">Last 90d</option>
+                  </select>
+                </div>
+                <div id="timeline-quick-filters" class="chip-row compact-chips">
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="crash" aria-pressed="false">Crash / Wear-off</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="low_focus" aria-pressed="false">Low Focus</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="low_mood" aria-pressed="false">Low Mood</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="morning" aria-pressed="false">Morning</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="afternoon" aria-pressed="false">Afternoon</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="evening" aria-pressed="false">Evening</button>
+                </div>
+                <div class="timeline-filter-selects">
+                  <select id="timeline-med-filter" class="compact-select" aria-label="Filter by medication">
+                    <option value="">All medications</option>
+                  </select>
+                  <select id="timeline-tag-filter" class="compact-select" aria-label="Filter by tag">
+                    <option value="">All tags</option>
+                  </select>
+                  <button type="button" id="timeline-filter-clear-btn" class="inline-link-btn" hidden>Clear filters</button>
+                </div>
+                <div id="timeline-filter-summary" class="tiny muted" role="status" aria-live="polite" hidden></div>
+              </div>
+
               <div id="today-moments-list" class="moments-list"></div>
             </section>
           </div>
@@ -452,13 +519,30 @@
               <div id="med-compare-body"></div>
             </section>
 
+            <section class="card" id="post-dose-card" aria-labelledby="post-dose-heading">
+              <div class="card-head">
+                <div>
+                  <h2 id="post-dose-heading">Post-Dose Curve &amp; Crash Window</h2>
+                  <p class="muted tiny">Focus, mood, and wear-off timing across 2-hour post-dose buckets.</p>
+                </div>
+                <button type="button" id="post-dose-ask-btn" class="btn btn-ghost btn-compact advisor-only">Ask Advisor →</button>
+              </div>
+              <div id="crash-fingerprint-box" class="crash-fingerprint" hidden></div>
+              <div id="post-dose-chart-wrap" class="chart-wrap"></div>
+            </section>
+
             <section class="card" aria-labelledby="trend-heading">
               <div class="card-head">
                 <div>
                   <h2 id="trend-heading">Last 30 Days</h2>
                   <p class="muted tiny">Daily averages from timestamped entries.</p>
                 </div>
-                <button type="button" id="chart-energy-toggle" class="chip-btn" aria-pressed="false">+ Energy line</button>
+                <div class="chart-head-controls">
+                  <select id="chart-exp-overlay-select" class="select-sm" aria-label="Overlay experiment on trend chart">
+                    <option value="">Overlay experiment…</option>
+                  </select>
+                  <button type="button" id="chart-energy-toggle" class="chip-btn" aria-pressed="false">+ Energy line</button>
+                </div>
               </div>
               <div id="trend-chart-wrap" class="chart-wrap"></div>
             </section>
@@ -1025,6 +1109,34 @@
     </form>
   </dialog>
 
+  <!-- MODAL: Save Quick-Log Routine Preset -->
+  <dialog id="save-preset-dialog" class="suite-dialog" closedby="any" aria-labelledby="save-preset-title">
+    <form id="save-preset-form" autocomplete="off" class="suite-dialog-form">
+      <h1 id="save-preset-title" class="suite-dialog-title">Save routine preset</h1>
+      <p id="save-preset-preview" class="suite-dialog-body tiny"></p>
+      <div class="field-row" style="margin-bottom:1rem;">
+        <label for="save-preset-name" class="field-label">Preset label</label>
+        <input
+          type="text"
+          id="save-preset-name"
+          name="preset_name"
+          required
+          maxlength="40"
+          placeholder="e.g. Morning meds + protein"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+      </div>
+      <div class="suite-dialog-actions">
+        <button type="button" class="btn btn-ghost btn-compact dialog-close-btn" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-primary btn-compact">Save preset</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- MODAL: Shared Native Confirmation Dialog (§5.3) -->
   <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
     <form method="dialog" autocomplete="off" class="suite-dialog-form">
@@ -1040,6 +1152,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=8"></script>
+  <script type="module" src="/static/app.js?v=9"></script>
 </body>
 </html>

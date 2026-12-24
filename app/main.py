@@ -572,14 +572,16 @@ def create_focus_app(
     def list_pulses(
         local_date: str = Query(default=""),
         days: int = Query(default=14, ge=1, le=90),
+        today: str = Query(default=""),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
         if local_date:
             items = db.list_pulses(uid, local_date=_validate_date(local_date))
         else:
-            since = (date.today() - timedelta(days=days - 1)).isoformat()
-            items = db.list_pulses(uid, since_date=since)
+            ref_today = date.fromisoformat(_validate_date(today))
+            since = (ref_today - timedelta(days=days - 1)).isoformat()
+            items = db.list_pulses(uid, since_date=since, limit=1000)
         return {"pulses": items}
 
     @app.post("/api/pulses")
@@ -789,15 +791,30 @@ def create_focus_app(
         lift: str = Query(default=""),
         exclude: str = Query(default=""),
         count: int = Query(default=3, ge=1, le=6),
+        today: str = Query(default=""),
+        window_days: int = Query(default=30, ge=7, le=90),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        experiments = db.list_experiments(uid)
         existing = {
             str(e["catalog_key"])
-            for e in db.list_experiments(uid)
+            for e in experiments
             if e.get("catalog_key")
         }
         custom_ideas = db.list_custom_ideas(uid)
+        today_str = _validate_date(today)
+        since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
+        analytics = build_analytics_bundle(
+            daily_logs=db.list_daily_logs(uid, since_date=since, limit=120),
+            pulses=db.list_pulses(uid, since_date=since, limit=1000),
+            experiments=experiments,
+            checkins=db.list_experiment_checkins(uid, since_date=since),
+            today_str=today_str,
+            window_days=window_days,
+            user_tags=db.list_user_tags(uid),
+            medications=db.list_medications(uid),
+        )
         excluded = {k.strip() for k in exclude.split(",") if k.strip()}
         chosen_effort = (effort or lift or "low_medium").strip().lower()
         result = deal_experiments(
@@ -807,6 +824,7 @@ def create_focus_app(
             exclude_keys=excluded,
             count=count,
             custom_ideas=custom_ideas,
+            analytics=analytics,
         )
         return {**result, "goals": GOALS, "efforts": EFFORTS}
 

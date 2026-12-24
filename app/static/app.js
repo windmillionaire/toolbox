@@ -1,12 +1,12 @@
-import { renderTrendChart } from "/static/charts.js?v=8";
-import { renderMarkdown } from "/static/markdown.js?v=8";
+import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=9";
+import { renderMarkdown } from "/static/markdown.js?v=9";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=8";
+} from "/static/offline_queue.js?v=9";
 
 const $ = (id) => document.getElementById(id);
 
@@ -232,6 +232,93 @@ function medDisplayName(med) {
   return `${med.name || ""} ${med.dose || ""}`.trim();
 }
 
+const QUICK_PRESETS_STORAGE_KEY = "focus.quickPresets";
+
+function loadQuickPresetsFromStorage() {
+  try {
+    const raw = localStorage.getItem(QUICK_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((p) => p && typeof p === "object" && p.id && p.name).slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+function saveQuickPresetsToStorage(presets) {
+  try {
+    localStorage.setItem(QUICK_PRESETS_STORAGE_KEY, JSON.stringify((presets || []).slice(0, 8)));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+function pulseTimestampMs(pulse) {
+  if (!pulse) return null;
+  if (pulse.occurred_at) {
+    const parsed = Date.parse(pulse.occurred_at);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (pulse.local_date && pulse.time_label && pulse.time_label.includes(":")) {
+    const [y, m, d] = String(pulse.local_date).slice(0, 10).split("-").map(Number);
+    const [hh, mm] = String(pulse.time_label).split(":").map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1, Number.isFinite(hh) ? hh : 12, Number.isFinite(mm) ? mm : 0);
+    if (!Number.isNaN(dt.getTime())) return dt.getTime();
+  }
+  return null;
+}
+
+function formatElapsedDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const totalMins = Math.floor(ms / 60_000);
+  if (totalMins < 1) return "just now";
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs === 0) return `${mins}m ago`;
+  return mins > 0 ? `${hrs}h ${mins}m ago` : `${hrs}h ago`;
+}
+
+function formatPostDoseDelta(diffHours) {
+  if (!Number.isFinite(diffHours) || diffHours < 0.1 || diffHours > 18) return "";
+  const rounded = Math.round(diffHours * 10) / 10;
+  const txt = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return `+${txt}h`;
+}
+
+function weekdayLetter(iso) {
+  if (!iso || iso.length < 10) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return "";
+  return ["S", "M", "T", "W", "T", "F", "S"][dt.getDay()] || "";
+}
+
+function prettyShortDate(iso) {
+  if (!iso || iso.length < 10) return iso || "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function pulseTimeOfDayBucket(pulse) {
+  let hh = -1;
+  const tl = String(pulse?.time_label || "");
+  if (tl.includes(":")) {
+    const parsed = Number(tl.split(":")[0]);
+    if (Number.isFinite(parsed)) hh = parsed;
+  }
+  if (hh < 0 && pulse?.occurred_at) {
+    const dt = new Date(pulse.occurred_at);
+    if (!Number.isNaN(dt.getTime())) hh = dt.getHours();
+  }
+  if (hh < 0) return "afternoon";
+  if (hh < 12) return "morning";
+  if (hh < 17) return "afternoon";
+  return "evening";
+}
+
 const TAB_ORDER = ["log", "lab", "patterns", "setup", "doctor"];
 const VALID_WINDOWS = new Set([14, 30, 60, 90]);
 
@@ -289,8 +376,26 @@ const state = {
   pendingCount: 0,
   pendingOfflineActions: [],
   showEnergySeries: false,
+  overlayExperimentId: "",
   showAllActivities: false,
   showAllSignals: false,
+  quickPresets: loadQuickPresetsFromStorage(),
+  timelineFilterOpen: false,
+  timelineFilter: {
+    query: "",
+    days: 30,
+    crash: false,
+    lowFocus: false,
+    lowMood: false,
+    timeOfDay: "",
+    medKey: "",
+    tag: "",
+    activity: "",
+  },
+  timelineRangePulses: null,
+  timelineRangeLoadedDays: 0,
+  timelineRangeLoading: false,
+  timelineRangeLoadingDays: 0,
   pendingDeletes: {
     pulses: new Set(),
     tags: new Set(),
@@ -305,6 +410,29 @@ let composerCtl = null;
 let activeStreamAbort = null;
 let _activeToastDismiss = null;
 let _pendingPagehideCommit = null;
+let _timelineFetchSeq = 0;
+let _doseTimerInterval = null;
+
+function stopDoseRefreshTimer() {
+  if (_doseTimerInterval !== null) {
+    window.clearInterval(_doseTimerInterval);
+    _doseTimerInterval = null;
+  }
+}
+
+function startDoseRefreshTimer() {
+  stopDoseRefreshTimer();
+  _doseTimerInterval = window.setInterval(() => {
+    if (
+      (state.user || state.offlineMode) &&
+      !$("app-shell")?.hidden &&
+      state.activeTab === "log" &&
+      state.selectedDate === localDateIso()
+    ) {
+      renderPulseMedControls();
+    }
+  }, 60_000);
+}
 
 function announceToast(message, hasAction) {
   const text = hasAction ? `${message}. Actions available.` : message;
@@ -434,6 +562,7 @@ function showToast(
 }
 
 window.addEventListener("pagehide", () => {
+  stopDoseRefreshTimer();
   if (typeof _pendingPagehideCommit === "function") {
     _pendingPagehideCommit();
   }
@@ -1024,6 +1153,7 @@ const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 let googleButtonInitialized = false;
 
 function showAuthGate(errMsg = "") {
+  stopDoseRefreshTimer();
   state.user = null;
   state.suite = null;
   $("auth-view").hidden = false;
@@ -1126,6 +1256,7 @@ async function checkAuthAndBoot() {
     state.offlineMode = true;
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
+    startDoseRefreshTimer();
     renderPulseTagsRow();
     await updateOfflineBadge();
     await loadDashboard();
@@ -1135,6 +1266,7 @@ async function checkAuthAndBoot() {
 async function bootstrapAuthenticated() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
+  startDoseRefreshTimer();
   const advisorEnabled = state.config.advisor_enabled !== false;
   $("toggle-advisor-btn").hidden = !advisorEnabled;
   for (const el of document.querySelectorAll(".advisor-only")) {
@@ -1216,8 +1348,13 @@ async function loadDashboard() {
     await updateOfflineBadge();
     updateTabBadges();
     renderRecentActivitiesAutocomplete();
+    renderQuickPresetsBar();
     renderPulseTagsRow();
     renderPulseMedControls();
+    populateTimelineFilterOptions();
+    if (hasActiveTimelineFilters()) {
+      state.timelineRangePulses = null;
+    }
     renderLogTab();
     renderSetupTab();
     if (state.activeTab === "lab") {
@@ -1324,6 +1461,25 @@ function renderPulseTagsRow() {
     : "Edit";
 }
 
+function avgHoursToDropForMed(med, isSingle = false) {
+  const mc = state.dashboard?.analytics?.med_comparison;
+  if (!mc) return null;
+  const byMed = Array.isArray(mc.by_medication) ? mc.by_medication : [];
+  if (med) {
+    const dispLower = medDisplayName(med).toLowerCase();
+    const hit = byMed.find(
+      (bm) =>
+        (bm.med_id && bm.med_id === med.id) ||
+        (bm.med_name && bm.med_name.toLowerCase() === dispLower),
+    );
+    if (hit && hit.avg_hours_to_drop != null) return Number(hit.avg_hours_to_drop);
+  }
+  if ((isSingle || isStimulantMed(med)) && mc.avg_hours_to_drop != null) {
+    return Number(mc.avg_hours_to_drop);
+  }
+  return null;
+}
+
 function loggedMedStatusForDate(targetDate) {
   const statusByKey = new Map();
   const pulses = [];
@@ -1337,30 +1493,83 @@ function loggedMedStatusForDate(targetDate) {
       pulses.push(act.payload);
     }
   }
-  const record = (key, ev) => {
+  const record = (key, ev, occurredAtMs, timeLabel) => {
     if (!key) return;
     const prev = statusByKey.get(key);
-    if (ev === "took_med" || !prev) {
-      statusByKey.set(key, ev);
+    if (ev === "took_med") {
+      if (!prev || prev.event !== "took_med") {
+        statusByKey.set(key, { event: ev, occurredAtMs, timeLabel });
+      } else if (
+        occurredAtMs != null &&
+        (prev.occurredAtMs == null || occurredAtMs >= prev.occurredAtMs)
+      ) {
+        statusByKey.set(key, { event: ev, occurredAtMs, timeLabel });
+      }
+    } else if (!prev) {
+      statusByKey.set(key, { event: ev, occurredAtMs, timeLabel });
     }
   };
   for (const p of pulses) {
+    const ms = pulseTimestampMs(p);
+    const tl = String(p.time_label || "");
     for (const ev of pulseMedEventsList(p)) {
       if (ev.event !== "took_med" && ev.event !== "no_med") continue;
-      if (ev.med_id) record(`id:${ev.med_id}`, ev.event);
-      if (ev.med_name) record(`name:${ev.med_name.toLowerCase()}`, ev.event);
+      if (ev.med_id) record(`id:${ev.med_id}`, ev.event, ms, tl);
+      if (ev.med_name) record(`name:${ev.med_name.toLowerCase()}`, ev.event, ms, tl);
     }
   }
   return statusByKey;
 }
 
 function lookupLoggedMedStatus(statusMap, med) {
-  if (!statusMap || !med) return "";
+  if (!statusMap || !med) return null;
   return (
     statusMap.get(`id:${med.id}`) ||
     statusMap.get(`name:${medDisplayName(med).toLowerCase()}`) ||
-    ""
+    null
   );
+}
+
+function buildMedLoggedBadge(loggedInfo, med, { isToday = true, isSingle = false } = {}) {
+  if (!loggedInfo || !loggedInfo.event) return null;
+  const badge = document.createElement("span");
+
+  if (loggedInfo.event === "took_med") {
+    const clockText =
+      formatClock(loggedInfo.timeLabel) ||
+      (loggedInfo.occurredAtMs != null ? formatClock(localTimeHHMM(new Date(loggedInfo.occurredAtMs))) : "");
+    if (isToday && loggedInfo.occurredAtMs != null) {
+      const elapsedMs = Date.now() - loggedInfo.occurredAtMs;
+      if (elapsedMs >= 0 && elapsedMs <= 24 * 3600_000) {
+        const elapsedText = formatElapsedDuration(elapsedMs);
+        const elapsedHrs = elapsedMs / 3600_000;
+        const avgDrop = avgHoursToDropForMed(med, isSingle);
+        const nearDrop =
+          avgDrop != null &&
+          avgDrop >= 1 &&
+          (isStimulantMed(med) || isSingle) &&
+          elapsedHrs >= Math.max(0.5, avgDrop - 1.0) &&
+          elapsedHrs <= avgDrop + 3.0;
+        badge.className = nearDrop
+          ? "badge badge-warn med-logged-pill num"
+          : "badge badge-ok med-logged-pill num";
+        badge.textContent = clockText ? `Took ${clockText} · ${elapsedText}` : `Took · ${elapsedText}`;
+        badge.title = nearDrop
+          ? `Approaching your typical ~${avgDrop}h wear-off window`
+          : "Marked Took earlier today";
+        return badge;
+      }
+    }
+    badge.className = "badge badge-ok med-logged-pill num";
+    badge.textContent = clockText ? `Took ${clockText} ✓` : isToday ? "Logged today ✓" : "Logged ✓";
+    badge.title = "Marked Took earlier";
+    return badge;
+  }
+
+  badge.className = "badge badge-med-skip med-logged-pill";
+  badge.textContent = isToday ? "Skipped today" : "Skipped";
+  badge.title = "Marked Skipped earlier";
+  return badge;
 }
 
 function renderMedControls({
@@ -1397,17 +1606,13 @@ function renderMedControls({
 
   if (medsList.length === 1) {
     const med = medsList[0];
-    const loggedStatus = lookupLoggedMedStatus(loggedStatusMap, med);
+    const loggedInfo = lookupLoggedMedStatus(loggedStatusMap, med);
     if (legendLabelEl) legendLabelEl.textContent = "Medication";
     if (hintEl) {
       hintEl.replaceChildren(document.createTextNode(`· ${medDisplayName(med)}`));
-      if (loggedStatus) {
-        hintEl.append(document.createTextNode(" "));
-        const badge = document.createElement("span");
-        badge.className = "badge badge-ok med-logged-pill";
-        badge.textContent = isToday ? "Logged today ✓" : "Logged ✓";
-        badge.title = loggedStatus === "took_med" ? "Marked Took earlier" : "Marked Skipped earlier";
-        hintEl.append(badge);
+      const badge = buildMedLoggedBadge(loggedInfo, med, { isToday, isSingle: true });
+      if (badge) {
+        hintEl.append(document.createTextNode(" "), badge);
       }
     }
 
@@ -1457,12 +1662,8 @@ function renderMedControls({
   const sig =
     "multi:" +
     medsList
-      .map((m) => {
-        const st = lookupLoggedMedStatus(loggedStatusMap, m);
-        return `${m.id}:${medDisplayName(m)}:${m.med_type}:${m._paused ? 1 : 0}:${m._historical ? 1 : 0}:${st}`;
-      })
-      .join("|") +
-    `::${isToday ? 1 : 0}`;
+      .map((m) => `${m.id}:${medDisplayName(m)}:${m.med_type}:${m._paused ? 1 : 0}:${m._historical ? 1 : 0}`)
+      .join("|");
 
   if (rowsEl.dataset.renderSig !== sig) {
     rowsEl.replaceChildren();
@@ -1502,14 +1703,10 @@ function renderMedControls({
       }
       head.append(titleWrap);
 
-      const loggedStatus = lookupLoggedMedStatus(loggedStatusMap, med);
-      if (loggedStatus) {
-        const loggedBadge = document.createElement("span");
-        loggedBadge.className = "badge badge-ok med-logged-pill";
-        loggedBadge.textContent = isToday ? "Logged today ✓" : "Logged ✓";
-        loggedBadge.title = loggedStatus === "took_med" ? "Marked Took earlier" : "Marked Skipped earlier";
-        head.append(loggedBadge);
-      }
+      const loggedSlot = document.createElement("span");
+      loggedSlot.className = "med-logged-slot";
+      loggedSlot.dataset.medSlot = med.id;
+      head.append(loggedSlot);
 
       const buttons = medButtonsFor(med);
       const seg = document.createElement("div");
@@ -1539,10 +1736,26 @@ function renderMedControls({
     rowsEl.dataset.renderSig = sig;
   }
 
+  // Update live dose timer badges in-place (preserves focus during 60s refresh)
+  const medsById = new Map(medsList.map((m) => [m.id, m]));
+  for (const slot of rowsEl.querySelectorAll("[data-med-slot]")) {
+    const med = medsById.get(slot.dataset.medSlot);
+    const loggedInfo = lookupLoggedMedStatus(loggedStatusMap, med);
+    const badge = buildMedLoggedBadge(loggedInfo, med, { isToday, isSingle: false });
+    slot.replaceChildren();
+    if (badge) slot.append(badge);
+  }
+
   for (const btn of rowsEl.querySelectorAll("button[data-med-id]")) {
     const pressed = draft.med_events[btn.dataset.medId] === btn.dataset.value;
     btn.setAttribute("aria-pressed", String(pressed));
   }
+}
+
+function pulseSubmitTargetDate() {
+  return state.pulseDraft.customTimeOpen && $("pulse-custom-date")?.value
+    ? $("pulse-custom-date").value
+    : localDateIso();
 }
 
 function renderPulseMedControls() {
@@ -1551,25 +1764,51 @@ function renderPulseMedControls() {
       ? $("pulse-custom-date").value
       : state.selectedDate || localDateIso();
   const loggedMap = loggedMedStatusForDate(targetDate);
+  const actives = activeMedications();
   renderMedControls({
     fallbackEl: $("pulse-med-fallback"),
     rowsEl: $("pulse-med-rows"),
     legendLabelEl: $("pulse-med-legend-label"),
     hintEl: $("active-med-hint"),
-    medsList: activeMedications(),
+    medsList: actives,
     draft: state.pulseDraft,
     onChange: syncPulseFormUi,
     loggedStatusMap: loggedMap,
     isToday: targetDate === localDateIso(),
     idPrefix: "pulse",
   });
+
+  // F4: 1-tap "Took all" chip when 2+ active meds are unlogged on the submit target date
+  const tookAllBtn = $("took-all-meds-btn");
+  if (tookAllBtn) {
+    const submitDate = pulseSubmitTargetDate();
+    const sameLoadedDay = submitDate === state.selectedDate;
+    const submitLoggedMap = sameLoadedDay ? loggedMedStatusForDate(submitDate) : null;
+    const unlogged = submitLoggedMap
+      ? actives.filter((m) => lookupLoggedMedStatus(submitLoggedMap, m)?.event !== "took_med")
+      : [];
+    const showTookAll = sameLoadedDay && actives.length >= 2 && unlogged.length >= 2;
+    tookAllBtn.hidden = !showTookAll;
+    if (showTookAll) {
+      tookAllBtn.textContent =
+        unlogged.length === actives.length ? "Took all" : `Took all (${unlogged.length})`;
+    }
+  }
 }
 
 function renderLogTab() {
-  const isToday = state.selectedDate === localDateIso();
+  const today = localDateIso();
+  const isToday = state.selectedDate === today;
   $("timeline-heading").textContent = humanDateLabel(state.selectedDate);
-  $("next-day-btn").disabled = state.selectedDate >= localDateIso();
+  $("next-day-btn").disabled = state.selectedDate >= today;
   $("today-jump-btn").hidden = isToday;
+  const dateJump = $("timeline-date-jump");
+  if (dateJump) {
+    dateJump.max = today;
+    if (document.activeElement !== dateJump) {
+      dateJump.value = state.selectedDate;
+    }
+  }
   const cov = state.dashboard?.analytics?.coverage;
   if (cov) {
     $("coverage-sub").textContent = `${cov.logged_7} of last 7 days · ${cov.pulses_7} ${cov.pulses_7 === 1 ? "entry" : "entries"}`;
@@ -1581,17 +1820,27 @@ function renderLogTab() {
   renderPulseMedControls();
 }
 
+function nextDotCheckinStatus(curStatus) {
+  if (!curStatus) return "done";
+  if (curStatus === "done") return "partial";
+  if (curStatus === "partial") return "skipped";
+  return "clear";
+}
+
 function renderActiveExperiments() {
   const box = $("active-exp-container");
   box.replaceChildren();
   const exps = (state.dashboard?.analytics?.experiments || []).filter((e) => e.status === "active");
   const isToday = state.selectedDate === localDateIso();
 
-  // Merge pending offline check-ins optimistically
-  const pendingCheckinMap = new Map();
+  // Merge pending offline check-ins optimistically across all dates
+  const pendingCheckinByKey = new Map();
   for (const act of state.pendingOfflineActions || []) {
-    if (act.kind === "experiment_checkin" && act.payload?.local_date === state.selectedDate) {
-      pendingCheckinMap.set(act.payload.experiment_id, act.payload.status);
+    if (act.kind === "experiment_checkin" && act.payload?.experiment_id && act.payload?.local_date) {
+      pendingCheckinByKey.set(
+        `${act.payload.experiment_id}:${act.payload.local_date}`,
+        act.payload.status,
+      );
     }
   }
 
@@ -1612,10 +1861,17 @@ function renderActiveExperiments() {
   }
 
   for (const exp of exps) {
-    const queuedStatus = pendingCheckinMap.get(exp.id);
-    const effectiveStatus = queuedStatus !== undefined
-      ? (queuedStatus === "clear" ? "" : queuedStatus)
-      : exp.today_status;
+    const queuedToday = pendingCheckinByKey.get(`${exp.id}:${state.selectedDate}`);
+    const effectiveStatus =
+      queuedToday !== undefined
+        ? queuedToday === "clear"
+          ? ""
+          : queuedToday
+        : exp.today_status;
+
+    const hasAnyQueued = (exp.recent_dates || []).some((d) =>
+      pendingCheckinByKey.has(`${exp.id}:${d.date}`),
+    );
 
     const card = document.createElement("article");
     card.className = "exp-active-card";
@@ -1623,22 +1879,19 @@ function renderActiveExperiments() {
     const meta = document.createElement("div");
     meta.className = "exp-meta-row";
     const b1 = document.createElement("span");
-    b1.className = "badge badge-accent";
+    b1.className = "badge badge-accent num";
     b1.textContent = `Day ${exp.elapsed_days} of ${exp.target_days}`;
     const b2 = document.createElement("span");
     b2.className = "badge";
     b2.textContent = effortDisplay(exp.effort || exp.lift);
-    const b3 = document.createElement("span");
-    b3.className = "badge";
-    b3.textContent = `${exp.cycle_done} done`;
-    meta.append(b1, b2, b3);
+    meta.append(b1, b2);
     if (exp.ready_for_verdict) {
       const b4 = document.createElement("span");
       b4.className = "badge badge-warn";
       b4.textContent = "Ready to review";
       meta.append(b4);
     }
-    if (queuedStatus !== undefined) {
+    if (hasAnyQueued) {
       const bq = document.createElement("span");
       bq.className = "badge badge-warn";
       bq.textContent = "Queued offline";
@@ -1653,6 +1906,35 @@ function renderActiveExperiments() {
     rule.className = "exp-rule";
     rule.textContent = exp.rule_text;
 
+    // F5: Progress bar + streak & days remaining
+    const progWrap = document.createElement("div");
+    progWrap.className = "exp-progress-wrap";
+    const progHead = document.createElement("div");
+    progHead.className = "exp-progress-head num";
+    const progLeft = document.createElement("span");
+    const targetDays = Math.max(1, Number(exp.target_days) || 7);
+    const cycleDone = Number(exp.cycle_done) || 0;
+    const cyclePartial = Number(exp.cycle_partial) || 0;
+    progLeft.textContent =
+      cyclePartial > 0
+        ? `${cycleDone}/${targetDays} done (${cyclePartial} partial)`
+        : `${cycleDone}/${targetDays} done`;
+
+    const progRight = document.createElement("span");
+    const rightBits = [];
+    if ((exp.current_streak || 0) > 0) rightBits.push(`${exp.current_streak}d streak`);
+    if ((exp.days_remaining ?? 0) > 0) rightBits.push(`${exp.days_remaining}d left`);
+    else rightBits.push("Trial window complete");
+    progRight.textContent = rightBits.join(" · ");
+    progHead.append(progLeft, progRight);
+
+    const progBar = document.createElement("progress");
+    progBar.className = "exp-progress";
+    progBar.value = Math.min(cycleDone, targetDays);
+    progBar.max = targetDays;
+    progBar.setAttribute("aria-label", `${exp.title}: ${cycleDone} of ${targetDays} days done`);
+    progWrap.append(progHead, progBar);
+
     const checkRow = document.createElement("div");
     checkRow.className = "exp-check-row";
 
@@ -1662,23 +1944,43 @@ function renderActiveExperiments() {
     const daySuffix = isToday ? "today" : state.selectedDate.slice(5);
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
-    doneBtn.className = effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+    doneBtn.className =
+      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
     doneBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
     doneBtn.textContent = effectiveStatus === "done" ? `✓ Done ${daySuffix}` : `Done ${daySuffix}`;
     doneBtn.addEventListener("click", () =>
-      toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done"),
+      toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", state.selectedDate),
+    );
+
+    const partialBtn = document.createElement("button");
+    partialBtn.type = "button";
+    partialBtn.className =
+      effectiveStatus === "partial" ? "btn btn-warn-active btn-compact" : "btn btn-ghost btn-compact";
+    partialBtn.setAttribute("aria-pressed", String(effectiveStatus === "partial"));
+    partialBtn.textContent = effectiveStatus === "partial" ? "◐ Partial" : "Partial";
+    partialBtn.addEventListener("click", () =>
+      toggleExperimentCheckin(
+        exp.id,
+        effectiveStatus === "partial" ? "clear" : "partial",
+        state.selectedDate,
+      ),
     );
 
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.className = effectiveStatus === "skipped" ? "btn btn-secondary btn-compact" : "btn btn-ghost btn-compact";
+    skipBtn.className =
+      effectiveStatus === "skipped" ? "btn btn-secondary btn-compact" : "btn btn-ghost btn-compact";
     skipBtn.setAttribute("aria-pressed", String(effectiveStatus === "skipped"));
     skipBtn.textContent = effectiveStatus === "skipped" ? "Skipped" : "Skip";
     skipBtn.addEventListener("click", () =>
-      toggleExperimentCheckin(exp.id, effectiveStatus === "skipped" ? "clear" : "skipped"),
+      toggleExperimentCheckin(
+        exp.id,
+        effectiveStatus === "skipped" ? "clear" : "skipped",
+        state.selectedDate,
+      ),
     );
 
-    pair.append(doneBtn, skipBtn);
+    pair.append(doneBtn, partialBtn, skipBtn);
 
     if (exp.ready_for_verdict) {
       const verdictBtn = document.createElement("button");
@@ -1689,42 +1991,103 @@ function renderActiveExperiments() {
       pair.append(verdictBtn);
     }
 
+    // F5: Interactive 7-day backfill dots
     const dots = document.createElement("div");
     dots.className = "dot-strip";
-    dots.title = "Last 7 days";
+    dots.setAttribute("role", "group");
+    dots.setAttribute("aria-label", `${exp.title} last 7 days check-ins`);
     for (const d of exp.recent_dates || []) {
+      const qDot = pendingCheckinByKey.get(`${exp.id}:${d.date}`);
+      const st = qDot !== undefined ? (qDot === "clear" ? "" : qDot) : d.status || "";
+      const nextSt = nextDotCheckinStatus(st);
+
+      const dotBtn = document.createElement("button");
+      dotBtn.type = "button";
+      dotBtn.className = `day-dot-btn${d.date === state.selectedDate ? " is-selected" : ""}`;
+      const statusText = st || "unlogged";
+      const nextText = nextSt === "clear" ? "clear" : nextSt;
+      dotBtn.title = `${prettyShortDate(d.date)}: ${statusText} (click to set ${nextText})`;
+      dotBtn.setAttribute(
+        "aria-label",
+        `${prettyShortDate(d.date)}: ${statusText}. Activate to mark ${nextText}.`,
+      );
+      dotBtn.addEventListener("click", () => toggleExperimentCheckin(exp.id, nextSt, d.date));
+
       const dot = document.createElement("span");
-      dot.className = `day-dot ${d.status || ""}`.trim();
-      dot.title = `${d.date}: ${d.status || "unlogged"}`;
-      dots.append(dot);
+      dot.className = `day-dot ${st}`.trim();
+      dot.setAttribute("aria-hidden", "true");
+      const dayLbl = document.createElement("span");
+      dayLbl.className = "day-dot-label";
+      dayLbl.setAttribute("aria-hidden", "true");
+      dayLbl.textContent = weekdayLetter(d.date);
+      dotBtn.append(dot, dayLbl);
+      dots.append(dotBtn);
     }
 
     checkRow.append(pair, dots);
-    card.append(meta, title, rule, checkRow);
+    card.append(meta, title, rule, progWrap, checkRow);
+
+    // F5: Live Focus on vs off impact preview right on the active card
+    if (exp.impact?.sufficient) {
+      const impRow = document.createElement("div");
+      impRow.className = "exp-impact-preview num";
+      const fOn = exp.impact.focus_on;
+      const fOff = exp.impact.focus_off;
+      const mOn = exp.impact.mood_on;
+      const mOff = exp.impact.mood_off;
+
+      const fSpan = document.createElement("span");
+      fSpan.textContent = `Focus ${fOn ?? "—"} on vs ${fOff ?? "—"} off`;
+      impRow.append(fSpan);
+
+      if (fOn != null && fOff != null) {
+        const fDelta = Math.round((fOn - fOff) * 100) / 100;
+        if (Math.abs(fDelta) >= 0.1) {
+          const dBadge = document.createElement("span");
+          dBadge.className = fDelta > 0 ? "delta-pos" : "delta-neg";
+          dBadge.textContent = `(${fDelta > 0 ? "+" : ""}${fDelta})`;
+          impRow.append(dBadge);
+        }
+      }
+      if (mOn != null || mOff != null) {
+        const mSpan = document.createElement("span");
+        mSpan.className = "muted";
+        mSpan.textContent = `· Mood ${mOn ?? "—"} vs ${mOff ?? "—"}`;
+        impRow.append(mSpan);
+      }
+      card.append(impRow);
+    } else if ((exp.impact?.on_days || 0) > 0) {
+      const hint = document.createElement("div");
+      hint.className = "tiny muted num";
+      hint.textContent = `Live impact preview unlocks after 2 on & 2 off logged days (${exp.impact.on_days} on / ${exp.impact.off_days} off so far).`;
+      card.append(hint);
+    }
+
     box.append(card);
   }
 }
 
-async function toggleExperimentCheckin(expId, nextStatus) {
+async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.selectedDate) {
+  const day = targetDate || state.selectedDate || localDateIso();
   const payload = {
     experiment_id: expId,
-    local_date: state.selectedDate,
+    local_date: day,
     status: nextStatus,
   };
   try {
     if (nextStatus === "clear") {
-      await apiJson(`/api/experiments/${expId}/checkin/${encodeURIComponent(state.selectedDate)}`, {
+      await apiJson(`/api/experiments/${expId}/checkin/${encodeURIComponent(day)}`, {
         method: "DELETE",
       });
     } else {
       await apiJson(`/api/experiments/${expId}/checkin`, {
         method: "PUT",
-        body: JSON.stringify({ local_date: state.selectedDate, status: nextStatus }),
+        body: JSON.stringify({ local_date: day, status: nextStatus }),
       });
     }
     await loadDashboard();
   } catch {
-    await enqueueOfflineAction("experiment_checkin", payload, `chk_${expId}_${state.selectedDate}`);
+    await enqueueOfflineAction("experiment_checkin", payload, `chk_${expId}_${day}`);
     state.offlineMode = true;
     await updateOfflineBadge();
     renderActiveExperiments();
@@ -2288,7 +2651,7 @@ function setPulseCustomTimeOpen(open) {
   }
 }
 
-function hasPulseInput() {
+function hasPulseContentInput() {
   const actives = activeMedications();
   const hasMedInput = actives.length
     ? Object.values(state.pulseDraft.med_events || {}).some(Boolean)
@@ -2300,9 +2663,12 @@ function hasPulseInput() {
     hasMedInput ||
     state.pulseDraft.tags.length > 0 ||
     Boolean($("pulse-activity").value.trim()) ||
-    Boolean($("pulse-note").value.trim()) ||
-    state.pulseDraft.customTimeOpen
+    Boolean($("pulse-note").value.trim())
   );
+}
+
+function hasPulseInput() {
+  return hasPulseContentInput() || state.pulseDraft.customTimeOpen;
 }
 
 function syncPulseFormUi() {
@@ -2324,6 +2690,266 @@ function syncPulseFormUi() {
     $("pulse-time-toggle-btn").textContent = `Time: ${dVal} ${formatClock(tVal)} ▴`;
   }
   $("pulse-clear-btn").hidden = !hasPulseInput();
+  const savePresetBtn = $("pulse-save-preset-btn");
+  if (savePresetBtn) savePresetBtn.hidden = !hasPulseContentInput();
+}
+
+// ── F4: 1-Tap "Took All" & Pinned Quick-Log Routine Presets ──────────────────
+function summarizePulsePreset(p) {
+  const parts = [];
+  if (p.focus) parts.push(`Focus ${FOCUS_TEXT[p.focus] || p.focus}`);
+  if (p.mood) parts.push(`Mood ${MOOD_TEXT[p.mood] || p.mood}`);
+  if (p.energy) parts.push(`Energy ${ENERGY_TEXT[p.energy] || p.energy}`);
+  for (const mev of pulseMedEventsList(p)) {
+    parts.push(formatMedEventPill(mev));
+  }
+  if (p.activity) parts.push(p.activity);
+  for (const slug of p.tags || []) {
+    parts.push(tagLabelFor(slug));
+  }
+  if (p.note) parts.push(`"${p.note.slice(0, 28)}"`);
+  return parts.join(" · ") || "Quick log preset";
+}
+
+function suggestPresetName(p) {
+  const mevs = pulseMedEventsList(p);
+  if (mevs.some((e) => e.event === "crash")) return "Afternoon crash";
+  if (mevs.some((e) => e.event === "wearing_off")) return "Wearing off";
+  if (mevs.length >= 2 && mevs.every((e) => e.event === "took_med")) {
+    return (p.tags || []).includes("ate_protein") ? "Morning meds + protein" : "Morning meds";
+  }
+  if (mevs.length === 1 && mevs[0].event === "took_med") {
+    return `Took ${mevs[0].med_name || "med"}`.slice(0, 36);
+  }
+  if (p.activity) return p.activity.slice(0, 32);
+  if (p.focus === 3) return "High focus check-in";
+  if (p.mood === 1) return "Low mood check-in";
+  return "My routine";
+}
+
+async function quickSubmitPulseWithUndo(payload, toastLabel) {
+  try {
+    const res = await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const createdId = res.pulse?.id || "";
+    state.selectedDate = payload.local_date;
+    state.timelineRangePulses = null;
+    state.labDealt = [];
+    $("capture-status").textContent = `Logged at ${formatClock(payload.time_label)}`;
+    setTimeout(() => {
+      if ($("capture-status").textContent.startsWith("Logged")) $("capture-status").textContent = "";
+    }, 2500);
+    await loadDashboard();
+    showToast(toastLabel, {
+      tone: "ok",
+      durationMs: 5000,
+      onUndo: createdId
+        ? async () => {
+            try {
+              await apiJson(`/api/pulses/${createdId}`, {
+                method: "DELETE",
+                keepalive: true,
+              });
+              state.timelineRangePulses = null;
+              state.labDealt = [];
+              await loadDashboard();
+              showToast("Undid quick log");
+            } catch (err) {
+              showToast(err.message || "Failed to undo quick log", { tone: "danger" });
+            }
+          }
+        : null,
+    });
+  } catch (err) {
+    if (err.status === 400) {
+      showToast(err.message, { tone: "danger" });
+      return;
+    }
+    const offlinePayload = {
+      ...payload,
+      occurred_at: payload.occurred_at || new Date().toISOString(),
+    };
+    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id);
+    state.offlineMode = true;
+    state.selectedDate = payload.local_date;
+    $("capture-status").textContent = "Queued offline";
+    await updateOfflineBadge();
+    renderLogTab();
+    showToast(`${toastLabel} (queued offline)`, {
+      tone: "warm",
+      durationMs: 5000,
+      onUndo: async () => {
+        await removeOfflineActions([payload.client_id]);
+        await updateOfflineBadge();
+        renderLogTab();
+        showToast("Removed queued entry");
+      },
+    });
+  }
+}
+
+async function handleTookAllMeds() {
+  const useCustomTime = state.pulseDraft.customTimeOpen;
+  const chosenDate = pulseSubmitTargetDate();
+  if (chosenDate !== state.selectedDate) return;
+  const loggedMap = loggedMedStatusForDate(chosenDate);
+  const actives = activeMedications();
+  const unlogged = actives.filter((m) => lookupLoggedMedStatus(loggedMap, m)?.event !== "took_med");
+  if (unlogged.length < 2) return;
+
+  if (hasPulseContentInput()) {
+    const flashed = [];
+    for (const m of unlogged) {
+      state.pulseDraft.med_events[m.id] = "took_med";
+    }
+    syncPulseFormUi();
+    for (const m of unlogged) {
+      const row = document.querySelector(`#pulse-med-rows [data-med-id="${CSS.escape(m.id)}"]`);
+      if (row) flashed.push(row);
+    }
+    flashAutofilled(flashed);
+    showToast(`Marked ${unlogged.length} meds as Took — tap Log entry to save`, { tone: "ok", durationMs: 3200 });
+    return;
+  }
+
+  const chosenTime = useCustomTime && $("pulse-custom-time").value ? $("pulse-custom-time").value : localTimeHHMM();
+  const medEvents = unlogged.map((m) => ({
+    med_id: m.id,
+    med_name: medDisplayName(m),
+    med_type: m.med_type || "",
+    event: "took_med",
+  }));
+  const primary = medEvents.find((e) => e.med_type === "stimulant") || medEvents[0];
+  const payload = {
+    local_date: chosenDate,
+    time_label: chosenTime,
+    focus: null,
+    mood: null,
+    energy: null,
+    med_event: primary.event,
+    med_id: primary.med_id,
+    med_name: primary.med_name,
+    med_events: medEvents,
+    tags: [],
+    activity: "",
+    note: "",
+    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  };
+  if (useCustomTime) {
+    payload.occurred_at = buildOccurredAtIso(chosenDate, chosenTime);
+  }
+  const namesText = unlogged.map(medDisplayName).join(" + ");
+  await quickSubmitPulseWithUndo(payload, `Logged ${namesText}`);
+}
+
+function renderQuickPresetsBar() {
+  const bar = $("quick-presets-bar");
+  const row = $("quick-presets-row");
+  if (!bar || !row) return;
+  row.replaceChildren();
+  const presets = state.quickPresets || [];
+  bar.hidden = presets.length === 0;
+  for (const preset of presets) {
+    const pill = document.createElement("span");
+    pill.className = "preset-pill";
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "preset-run-btn";
+    runBtn.textContent = preset.name;
+    runBtn.title = `1-tap log: ${summarizePulsePreset(preset)}`;
+    runBtn.addEventListener("click", () => runQuickPreset(preset));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "preset-del-btn";
+    delBtn.ariaLabel = `Remove preset ${preset.name}`;
+    delBtn.title = "Remove preset";
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", () => {
+      const removed = preset;
+      const idx = state.quickPresets.findIndex((p) => p.id === preset.id);
+      if (idx < 0) return;
+      state.quickPresets.splice(idx, 1);
+      saveQuickPresetsToStorage(state.quickPresets);
+      renderQuickPresetsBar();
+      showToast(`Removed preset "${removed.name}"`, {
+        tone: "warm",
+        onUndo: () => {
+          state.quickPresets.splice(Math.min(idx, state.quickPresets.length), 0, removed);
+          saveQuickPresetsToStorage(state.quickPresets);
+          renderQuickPresetsBar();
+        },
+      });
+    });
+
+    pill.append(runBtn, delBtn);
+    row.append(pill);
+  }
+}
+
+async function runQuickPreset(preset) {
+  const nowDate = localDateIso();
+  const nowTime = localTimeHHMM();
+  const payload = {
+    local_date: nowDate,
+    time_label: nowTime,
+    focus: preset.focus ?? null,
+    mood: preset.mood ?? null,
+    energy: preset.energy ?? null,
+    med_event: preset.med_event || "",
+    med_id: preset.med_id || "",
+    med_name: preset.med_name || "",
+    med_events: Array.isArray(preset.med_events) ? preset.med_events : [],
+    tags: Array.isArray(preset.tags) ? [...preset.tags] : [],
+    activity: preset.activity || "",
+    note: preset.note || "",
+    client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  };
+  await quickSubmitPulseWithUndo(payload, `Logged "${preset.name}"`);
+}
+
+function buildPresetSnapshotFromDraft() {
+  const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
+  return {
+    focus: state.pulseDraft.focus,
+    mood: state.pulseDraft.mood,
+    energy: state.pulseDraft.energy,
+    med_event: medPayload.med_event,
+    med_id: medPayload.med_id,
+    med_name: medPayload.med_name,
+    med_events: medPayload.med_events,
+    tags: [...state.pulseDraft.tags],
+    activity: $("pulse-activity").value.trim(),
+    note: $("pulse-note").value.trim(),
+  };
+}
+
+function openSavePresetDialog() {
+  if (!hasPulseContentInput()) return;
+  const snap = buildPresetSnapshotFromDraft();
+  $("save-preset-preview").textContent = summarizePulsePreset(snap);
+  $("save-preset-name").value = suggestPresetName(snap);
+  $("save-preset-dialog").showModal();
+  $("save-preset-name").focus();
+  $("save-preset-name").select();
+}
+
+function submitSavePreset(e) {
+  e.preventDefault();
+  const name = $("save-preset-name").value.trim().slice(0, 40);
+  if (!name) return;
+  const snap = buildPresetSnapshotFromDraft();
+  const entry = {
+    id: `pre_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    ...snap,
+  };
+  const next = [entry, ...(state.quickPresets || []).filter((p) => p.name.toLowerCase() !== name.toLowerCase())].slice(0, 8);
+  state.quickPresets = next;
+  saveQuickPresetsToStorage(next);
+  renderQuickPresetsBar();
+  $("save-preset-dialog").close("");
+  showToast(`Saved routine "${name}"`, { tone: "ok" });
 }
 
 function resetPulseForm() {
@@ -2397,6 +3023,8 @@ async function submitPulse(e) {
     await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
     resetPulseForm();
     state.selectedDate = chosenDate;
+    state.timelineRangePulses = null;
+    state.labDealt = [];
     $("capture-status").textContent = `Logged at ${formatClock(payload.time_label)}`;
     setTimeout(() => {
       if ($("capture-status").textContent.startsWith("Logged")) $("capture-status").textContent = "";
@@ -2424,35 +3052,403 @@ async function submitPulse(e) {
   }
 }
 
+// ── F1 + F3: Timeline Search, Multi-Day Filters & Post-Dose Stamps ───────────
+function hasActiveTimelineFilters() {
+  const f = state.timelineFilter;
+  return Boolean(
+    f.query.trim() ||
+      f.crash ||
+      f.lowFocus ||
+      f.lowMood ||
+      f.timeOfDay ||
+      f.medKey ||
+      f.tag ||
+      f.activity,
+  );
+}
+
+function setTimelineFilterOpen(open, { fetch = true } = {}) {
+  state.timelineFilterOpen = Boolean(open);
+  const bar = $("timeline-filter-bar");
+  const toggleBtn = $("timeline-filter-toggle-btn");
+  if (bar) bar.hidden = !state.timelineFilterOpen;
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(state.timelineFilterOpen));
+    toggleBtn.setAttribute("aria-pressed", String(state.timelineFilterOpen || hasActiveTimelineFilters()));
+  }
+  if (state.timelineFilterOpen) {
+    populateTimelineFilterOptions();
+    if (fetch) ensureTimelineRangePulses();
+  }
+}
+
+function syncTimelineFilterUi() {
+  const f = state.timelineFilter;
+  const searchEl = $("timeline-search-input");
+  if (searchEl && document.activeElement !== searchEl) searchEl.value = f.query;
+  const rangeEl = $("timeline-range-select");
+  if (rangeEl) rangeEl.value = String(f.days);
+  const medEl = $("timeline-med-filter");
+  if (medEl) medEl.value = f.medKey;
+  const tagEl = $("timeline-tag-filter");
+  if (tagEl) tagEl.value = f.tag;
+
+  const chipState = {
+    crash: f.crash,
+    low_focus: f.lowFocus,
+    low_mood: f.lowMood,
+    morning: f.timeOfDay === "morning",
+    afternoon: f.timeOfDay === "afternoon",
+    evening: f.timeOfDay === "evening",
+  };
+  for (const btn of document.querySelectorAll("#timeline-quick-filters [data-tfilter]")) {
+    btn.setAttribute("aria-pressed", String(Boolean(chipState[btn.dataset.tfilter])));
+  }
+
+  const active = hasActiveTimelineFilters();
+  const clearBtn = $("timeline-filter-clear-btn");
+  if (clearBtn) clearBtn.hidden = !active;
+  const toggleBtn = $("timeline-filter-toggle-btn");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", String(state.timelineFilterOpen || active));
+    toggleBtn.textContent = active ? "Search & filter •" : "Search & filter";
+  }
+}
+
+function populateTimelineFilterOptions() {
+  const medSel = $("timeline-med-filter");
+  if (medSel) {
+    const curVal = state.timelineFilter.medKey;
+    medSel.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "All medications";
+    medSel.append(defOpt);
+    const seen = new Set();
+    for (const m of state.medications || []) {
+      const val = `id:${m.id}`;
+      if (seen.has(val)) continue;
+      seen.add(val);
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = medDisplayName(m) + (Number(m.active) === 1 ? "" : " (paused)");
+      medSel.append(opt);
+    }
+    for (const bm of state.dashboard?.analytics?.med_comparison?.by_medication || []) {
+      const val = bm.med_id ? `id:${bm.med_id}` : `name:${String(bm.med_name || "").toLowerCase()}`;
+      if (!bm.med_name || seen.has(val)) continue;
+      seen.add(val);
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = bm.med_name;
+      medSel.append(opt);
+    }
+    medSel.value = seen.has(curVal) ? curVal : "";
+  }
+
+  const tagSel = $("timeline-tag-filter");
+  if (tagSel) {
+    const curTag = state.timelineFilter.tag;
+    tagSel.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "All tags";
+    tagSel.append(defOpt);
+    const seen = new Set();
+    for (const t of state.userTags || []) {
+      if (seen.has(t.slug)) continue;
+      seen.add(t.slug);
+      const opt = document.createElement("option");
+      opt.value = t.slug;
+      opt.textContent = t.label;
+      tagSel.append(opt);
+    }
+    if (curTag && !seen.has(curTag)) {
+      const opt = document.createElement("option");
+      opt.value = curTag;
+      opt.textContent = tagLabelFor(curTag);
+      tagSel.append(opt);
+    }
+    tagSel.value = curTag || "";
+  }
+}
+
+async function ensureTimelineRangePulses(force = false) {
+  const days = Math.max(1, Math.min(90, Number(state.timelineFilter.days) || 30));
+  if (!force) {
+    if (state.timelineRangePulses !== null && state.timelineRangeLoadedDays === days) {
+      return;
+    }
+    if (state.timelineRangeLoading && state.timelineRangeLoadingDays === days) {
+      return;
+    }
+  }
+  const seq = ++_timelineFetchSeq;
+  state.timelineRangeLoading = true;
+  state.timelineRangeLoadingDays = days;
+  try {
+    const res = await apiJson(
+      `/api/pulses?days=${days}&today=${encodeURIComponent(localDateIso())}`,
+    );
+    if (seq !== _timelineFetchSeq) return;
+    state.timelineRangePulses = Array.isArray(res.pulses) ? res.pulses : [];
+    state.timelineRangeLoadedDays = days;
+  } catch {
+    if (seq !== _timelineFetchSeq) return;
+    state.timelineRangePulses = state.dashboard?.today_pulses || [];
+    state.timelineRangeLoadedDays = days;
+  } finally {
+    if (seq === _timelineFetchSeq) {
+      state.timelineRangeLoading = false;
+      state.timelineRangeLoadingDays = 0;
+      renderTodayMoments();
+    }
+  }
+}
+
+function clearTimelineFilters({ closeBar = false } = {}) {
+  state.timelineFilter = {
+    query: "",
+    days: state.timelineFilter.days || 30,
+    crash: false,
+    lowFocus: false,
+    lowMood: false,
+    timeOfDay: "",
+    medKey: "",
+    tag: "",
+    activity: "",
+  };
+  if (closeBar) setTimelineFilterOpen(false);
+  syncTimelineFilterUi();
+  renderTodayMoments();
+}
+
+async function drillDownTimelineFromPatterns(patch = {}) {
+  const winDays = [7, 30, 60, 90].includes(state.windowDays)
+    ? state.windowDays
+    : state.windowDays <= 14
+      ? 30
+      : 60;
+  state.timelineFilter = {
+    query: "",
+    days: winDays,
+    crash: false,
+    lowFocus: false,
+    lowMood: false,
+    timeOfDay: "",
+    medKey: "",
+    tag: "",
+    activity: "",
+    ...patch,
+  };
+  if (patch.activity && !patch.query) {
+    state.timelineFilter.query = patch.activity;
+  }
+  switchTab("log");
+  setTimelineFilterOpen(true, { fetch: false });
+  populateTimelineFilterOptions();
+  syncTimelineFilterUi();
+  $("timeline-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  state.timelineRangePulses = null;
+  const fetchPromise = ensureTimelineRangePulses(true);
+  renderTodayMoments();
+  await fetchPromise;
+}
+
+function buildDoseLookupByDate(pulses) {
+  const map = new Map();
+  for (const p of pulses || []) {
+    const day = String(p.local_date || "").slice(0, 10);
+    const ms = pulseTimestampMs(p);
+    if (!day || ms == null) continue;
+    const label = formatClock(p.time_label) || formatClock(localTimeHHMM(new Date(ms)));
+    for (const ev of pulseMedEventsList(p)) {
+      if (ev.event !== "took_med") continue;
+      if (!map.has(day)) {
+        map.set(day, { stimDoses: [], allDoses: [], byMedId: new Map() });
+      }
+      const rec = map.get(day);
+      const entry = { ms, label, medName: ev.med_name || "", medId: ev.med_id || "" };
+      rec.allDoses.push(entry);
+      const medObj =
+        ev.med_id && (state.medications || []).find((m) => m.id === ev.med_id);
+      if (ev.med_type === "stimulant" || isStimulantMed(medObj)) {
+        rec.stimDoses.push(entry);
+      }
+      if (ev.med_id) {
+        const arr = rec.byMedId.get(ev.med_id) || [];
+        arr.push(entry);
+        rec.byMedId.set(ev.med_id, arr);
+      }
+    }
+  }
+  for (const rec of map.values()) {
+    rec.allDoses.sort((a, b) => a.ms - b.ms);
+    rec.stimDoses.sort((a, b) => a.ms - b.ms);
+    for (const arr of rec.byMedId.values()) arr.sort((a, b) => a.ms - b.ms);
+  }
+  return map;
+}
+
+function postDoseStampForPulse(item, doseLookup) {
+  const day = String(item?.local_date || "").slice(0, 10);
+  const itemMs = pulseTimestampMs(item);
+  if (!day || itemMs == null) return null;
+  const rec = doseLookup.get(day);
+  if (!rec) return null;
+
+  let candidates = null;
+  const itemEvs = pulseMedEventsList(item);
+  for (const ev of itemEvs) {
+    if (ev.event !== "took_med" && ev.med_id && rec.byMedId.has(ev.med_id)) {
+      candidates = rec.byMedId.get(ev.med_id);
+      break;
+    }
+  }
+  if (!candidates) {
+    candidates = rec.stimDoses.length ? rec.stimDoses : rec.allDoses;
+  }
+  if (!candidates || !candidates.length) return null;
+
+  const prior = candidates.find((d) => itemMs - d.ms >= 6 * 60_000);
+  if (!prior) return null;
+  const diffHours = (itemMs - prior.ms) / 3600_000;
+  const text = formatPostDoseDelta(diffHours);
+  if (!text) return null;
+  return { text, dose: prior };
+}
+
+function filterTimelinePulses(pulses) {
+  const f = state.timelineFilter;
+  const q = f.query.trim().toLowerCase();
+  const actLower = f.activity.trim().toLowerCase();
+  return (pulses || []).filter((p) => {
+    const mevs = pulseMedEventsList(p);
+    if (f.crash) {
+      const isDrop =
+        mevs.some((e) => e.event === "crash" || e.event === "wearing_off") ||
+        (p.tags || []).includes("crash");
+      if (!isDrop) return false;
+    }
+    if (f.lowFocus && p.focus !== 1) return false;
+    if (f.lowMood && p.mood !== 1) return false;
+    if (f.timeOfDay && pulseTimeOfDayBucket(p) !== f.timeOfDay) return false;
+    if (f.medKey) {
+      const matchedMed = mevs.some((e) => {
+        if (f.medKey.startsWith("id:")) return e.med_id === f.medKey.slice(3);
+        if (f.medKey.startsWith("name:")) return (e.med_name || "").toLowerCase() === f.medKey.slice(5);
+        return false;
+      });
+      if (!matchedMed) return false;
+    }
+    if (f.tag && !(p.tags || []).includes(f.tag)) return false;
+    if (actLower && String(p.activity || "").trim().toLowerCase() !== actLower) return false;
+    if (q) {
+      const hay = [
+        p.note || "",
+        p.activity || "",
+        p.med_name || "",
+        p.local_date || "",
+        ...mevs.map((e) => `${e.med_name} ${MED_EVENT_TEXT[e.event] || e.event}`),
+        ...(p.tags || []).map((slug) => `${slug} ${tagLabelFor(slug)}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 function renderTodayMoments() {
   const list = $("today-moments-list");
   list.replaceChildren();
-  const serverPulses = (state.dashboard?.today_pulses || []).filter(
-    (p) => !state.pendingDeletes.pulses.has(p.id),
-  );
-  const serverClientIds = new Set(serverPulses.map((p) => p.client_id).filter(Boolean));
-  const queuedPulses = (state.pendingOfflineActions || [])
-    .filter(
-      (a) =>
-        a.kind === "pulse" &&
-        a.payload?.local_date === state.selectedDate &&
-        !serverClientIds.has(a.client_id),
-    )
-    .map((a) => ({
-      ...a.payload,
-      id: a.client_id,
-      _offlineQueued: true,
-      _clientId: a.client_id,
-    }));
+  const summaryEl = $("timeline-filter-summary");
+  const isFiltered = hasActiveTimelineFilters();
+  syncTimelineFilterUi();
 
-  const pulses = [...serverPulses, ...queuedPulses].sort((a, b) =>
-    String(b.occurred_at || b.time_label || "").localeCompare(String(a.occurred_at || a.time_label || "")),
+  let allSourcePulses = [];
+  if (isFiltered) {
+    const wantedDays = Math.max(1, Math.min(90, Number(state.timelineFilter.days) || 30));
+    if (state.timelineRangePulses === null || state.timelineRangeLoadedDays !== wantedDays) {
+      const loading = document.createElement("p");
+      loading.className = "muted small-note";
+      loading.textContent = `Searching last ${wantedDays} days…`;
+      list.append(loading);
+      if (summaryEl) summaryEl.hidden = true;
+      ensureTimelineRangePulses();
+      return;
+    }
+    const serverPulses = (state.timelineRangePulses || []).filter(
+      (p) => !state.pendingDeletes.pulses.has(p.id),
+    );
+    const serverClientIds = new Set(serverPulses.map((p) => p.client_id).filter(Boolean));
+    const cutoffDate = shiftDate(localDateIso(), -(wantedDays - 1));
+    const queuedPulses = (state.pendingOfflineActions || [])
+      .filter(
+        (a) =>
+          a.kind === "pulse" &&
+          String(a.payload?.local_date || "") >= cutoffDate &&
+          !serverClientIds.has(a.client_id),
+      )
+      .map((a) => ({
+        ...a.payload,
+        id: a.client_id,
+        _offlineQueued: true,
+        _clientId: a.client_id,
+      }));
+    allSourcePulses = [...serverPulses, ...queuedPulses];
+  } else {
+    const serverPulses = (state.dashboard?.today_pulses || []).filter(
+      (p) => !state.pendingDeletes.pulses.has(p.id),
+    );
+    const serverClientIds = new Set(serverPulses.map((p) => p.client_id).filter(Boolean));
+    const queuedPulses = (state.pendingOfflineActions || [])
+      .filter(
+        (a) =>
+          a.kind === "pulse" &&
+          a.payload?.local_date === state.selectedDate &&
+          !serverClientIds.has(a.client_id),
+      )
+      .map((a) => ({
+        ...a.payload,
+        id: a.client_id,
+        _offlineQueued: true,
+        _clientId: a.client_id,
+      }));
+    allSourcePulses = [...serverPulses, ...queuedPulses];
+  }
+
+  const doseLookup = buildDoseLookupByDate(allSourcePulses);
+  const pulses = (isFiltered ? filterTimelinePulses(allSourcePulses) : allSourcePulses).sort((a, b) =>
+    String(b.occurred_at || `${b.local_date || ""}T${b.time_label || ""}`).localeCompare(
+      String(a.occurred_at || `${a.local_date || ""}T${a.time_label || ""}`),
+    ),
   );
+
+  if (summaryEl) {
+    if (isFiltered) {
+      const f = state.timelineFilter;
+      const filterDesc = [];
+      if (f.crash) filterDesc.push("Crash / Wear-off");
+      if (f.lowFocus) filterDesc.push("Low Focus");
+      if (f.lowMood) filterDesc.push("Low Mood");
+      if (f.timeOfDay) filterDesc.push(f.timeOfDay);
+      if (f.tag) filterDesc.push(`Tag: ${tagLabelFor(f.tag)}`);
+      if (f.activity) filterDesc.push(`Activity: ${f.activity}`);
+      summaryEl.textContent = `Showing ${pulses.length} matching ${pulses.length === 1 ? "entry" : "entries"} (last ${f.days}d)${filterDesc.length ? ` · ${filterDesc.join(" · ")}` : ""}`;
+      summaryEl.hidden = false;
+    } else {
+      summaryEl.hidden = true;
+    }
+  }
 
   if (!pulses.length) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "No entries logged for this day yet.";
+    p.textContent = isFiltered
+      ? `No entries match these filters in the last ${state.timelineFilter.days} days.`
+      : "No entries logged for this day yet.";
     list.append(p);
     return;
   }
@@ -2466,10 +3462,34 @@ function renderTodayMoments() {
 
     const top = document.createElement("div");
     top.className = "moment-top";
+
+    if (isFiltered && item.local_date) {
+      const dateBtn = document.createElement("button");
+      dateBtn.type = "button";
+      dateBtn.className = "moment-date-btn num";
+      dateBtn.textContent = prettyShortDate(item.local_date);
+      dateBtn.title = "Open this day's full timeline";
+      dateBtn.addEventListener("click", () => {
+        clearTimelineFilters({ closeBar: false });
+        jumpToDateOnLog(item.local_date);
+      });
+      top.append(dateBtn);
+    }
+
     const tm = document.createElement("span");
     tm.className = "moment-time";
     tm.textContent = formatClock(item.time_label) || "Logged";
     top.append(tm);
+
+    // F1: Post-dose +Xh stamp relative to earlier took_med on same day
+    const postDose = postDoseStampForPulse(item, doseLookup);
+    if (postDose) {
+      const pd = document.createElement("span");
+      pd.className = "badge post-dose-badge num";
+      pd.textContent = postDose.text;
+      pd.title = `Time after ${postDose.dose.medName || "dose"} (${postDose.dose.label})`;
+      top.append(pd);
+    }
 
     if (item._offlineQueued) {
       const q = document.createElement("span");
@@ -2567,6 +3587,7 @@ function renderTodayMoments() {
               keepalive: true,
             });
             state.pendingDeletes.pulses.delete(item.id);
+            state.timelineRangePulses = null;
             await loadDashboard();
           } catch (err) {
             state.pendingDeletes.pulses.delete(item.id);
@@ -2734,6 +3755,7 @@ async function submitEditPulse(e) {
     });
     $("edit-pulse-dialog").close("");
     state.selectedDate = localDate;
+    state.timelineRangePulses = null;
     showToast("Entry updated", { tone: "ok" });
     await loadDashboard();
   } catch (err) {
@@ -2964,6 +3986,8 @@ async function dealLabCards(advance = false) {
     goal: state.labGoal,
     effort: state.labEffort,
     count: "3",
+    today: localDateIso(),
+    window_days: String(state.windowDays),
   });
   if (state.labExcluded.length) params.set("exclude", state.labExcluded.join(","));
   try {
@@ -3045,7 +4069,17 @@ function renderDealtCards(meta) {
     startBtn.addEventListener("click", () => startCatalogExperiment(item));
 
     foot.append(hint, startBtn);
-    card.append(badges, h, rule);
+    card.append(badges);
+    if (item.match_reason) {
+      const matchRow = document.createElement("div");
+      matchRow.className = "deal-match-row";
+      const mb = document.createElement("span");
+      mb.className = "badge badge-ok";
+      mb.textContent = item.match_reason;
+      matchRow.append(mb);
+      card.append(matchRow);
+    }
+    card.append(h, rule);
     if (item.why_it_helps) card.append(why);
     card.append(foot);
     box.append(card);
@@ -3233,9 +4267,112 @@ async function quickUpdateExperiment(expId, updates) {
 async function jumpToDateOnLog(isoDate) {
   if (!isoDate) return;
   state.selectedDate = isoDate;
+  if (hasActiveTimelineFilters()) {
+    clearTimelineFilters({ closeBar: false });
+  }
   switchTab("log");
   await loadDashboard();
   $("timeline-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderCrashFingerprint(cfp) {
+  const box = $("crash-fingerprint-box");
+  if (!box) return;
+  box.replaceChildren();
+  if (!cfp?.has_signal) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const topRow = document.createElement("div");
+  topRow.className = "exp-meta-row";
+  const badge = document.createElement("span");
+  badge.className = "badge badge-warn";
+  badge.textContent = "Crash / wear-off fingerprint";
+  topRow.append(badge);
+  if (cfp.typical_clock_window) {
+    const cw = document.createElement("span");
+    cw.className = "badge num";
+    cw.textContent = `Typical: ${cfp.typical_clock_window}`;
+    topRow.append(cw);
+  }
+  if (cfp.typical_post_dose_window) {
+    const pdw = document.createElement("span");
+    pdw.className = "badge num";
+    pdw.textContent = `${cfp.typical_post_dose_window} post-dose`;
+    topRow.append(pdw);
+  }
+  const viewDropsBtn = document.createElement("button");
+  viewDropsBtn.type = "button";
+  viewDropsBtn.className = "inline-link-btn";
+  viewDropsBtn.style.marginInlineStart = "auto";
+  viewDropsBtn.textContent = `View ${cfp.drop_pulses} ${cfp.drop_pulses === 1 ? "entry" : "entries"} →`;
+  viewDropsBtn.addEventListener("click", () => drillDownTimelineFromPatterns({ crash: true }));
+  topRow.append(viewDropsBtn);
+  box.append(topRow);
+
+  if (cfp.summary) {
+    const p = document.createElement("p");
+    p.className = "crash-fp-summary";
+    p.textContent = cfp.summary;
+    box.append(p);
+  }
+
+  if (cfp.top_tags?.length) {
+    const tagsRow = document.createElement("div");
+    tagsRow.className = "crash-fp-tags";
+    const lbl = document.createElement("span");
+    lbl.className = "tiny muted";
+    lbl.textContent = "Co-occurring tags:";
+    tagsRow.append(lbl);
+    for (const t of cfp.top_tags) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn chip-btn-xs num";
+      btn.textContent = `${t.label} (${t.crash_pct}% vs ${t.baseline_pct}%)`;
+      btn.title = `Filter timeline to crash/wear-off entries tagged "${t.label}"`;
+      btn.addEventListener("click", () =>
+        drillDownTimelineFromPatterns({ crash: true, tag: t.tag }),
+      );
+      tagsRow.append(btn);
+    }
+    box.append(tagsRow);
+  }
+}
+
+function populateTrendOverlaySelect(experiments) {
+  const sel = $("chart-exp-overlay-select");
+  if (!sel) return;
+  const eligible = (experiments || []).filter((e) => Array.isArray(e.done_dates) && e.done_dates.length > 0);
+  const statusRank = { active: 0, playbook: 1, shelved: 2, archived: 3 };
+  eligible.sort(
+    (a, b) =>
+      (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9) ||
+      (b.done_dates?.length || 0) - (a.done_dates?.length || 0),
+  );
+
+  sel.replaceChildren();
+  const noneOpt = document.createElement("option");
+  noneOpt.value = "";
+  noneOpt.textContent = eligible.length ? "Overlay experiment…" : "No experiment check-ins yet";
+  sel.append(noneOpt);
+
+  for (const exp of eligible) {
+    const opt = document.createElement("option");
+    opt.value = exp.id;
+    const prefix = exp.status === "active" ? "Active: " : "";
+    opt.textContent = `${prefix}${exp.title} (${exp.done_dates.length}d)`;
+    sel.append(opt);
+  }
+  sel.disabled = eligible.length === 0;
+
+  if (state.overlayExperimentId && eligible.some((e) => e.id === state.overlayExperimentId)) {
+    sel.value = state.overlayExperimentId;
+  } else {
+    state.overlayExperimentId = "";
+    sel.value = "";
+  }
 }
 
 function renderPatternsTab() {
@@ -3255,13 +4392,27 @@ function renderPatternsTab() {
     energyToggle.textContent = state.showEnergySeries ? "✓ Energy line" : "+ Energy line";
   }
 
-  renderMedComparison(analytics.med_comparison);
+  renderMedComparison(analytics.med_comparison, analytics.series);
+
+  // F2: Post-Dose Response Curve & Crash-Window Fingerprint
+  renderCrashFingerprint(analytics.crash_fingerprint);
+  renderPostDoseChart($("post-dose-chart-wrap"), analytics.post_dose_curve, {
+    showEnergy: state.showEnergySeries,
+    onSelectCrash: () => drillDownTimelineFromPatterns({ crash: true }),
+  });
+
+  // F6: Experiment overlay selector & crash markers on Trend chart
+  populateTrendOverlaySelect(analytics.experiments);
+  const overlayExp = state.overlayExperimentId
+    ? (analytics.experiments || []).find((e) => e.id === state.overlayExperimentId) || null
+    : null;
   renderTrendChart($("trend-chart-wrap"), analytics.series, state.windowDays, {
     showEnergy: state.showEnergySeries,
     onSelectDate: jumpToDateOnLog,
+    overlayExperiment: overlayExp,
   });
 
-  // Time of Day
+  // Time of Day (F3 click-through)
   const todBox = $("tod-body");
   todBox.replaceChildren();
   const tod = analytics.time_of_day || {};
@@ -3279,19 +4430,29 @@ function renderPatternsTab() {
     ]) {
       const b = tod[key];
       if (!b || !b.count) continue;
-      const row = document.createElement("div");
-      row.className = "signal-row";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "signal-row signal-row-btn";
+      row.title = `View ${label.toLowerCase()} entries in timeline`;
+      row.addEventListener("click", () => drillDownTimelineFromPatterns({ timeOfDay: key }));
       const left = document.createElement("span");
       left.textContent = `${label} (${b.count})`;
+      const rightWrap = document.createElement("span");
+      rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
-      right.className = "muted";
+      right.className = "muted num";
       right.textContent = `F ${b.focus ?? "—"} · M ${b.mood ?? "—"} · E ${b.energy ?? "—"}`;
-      row.append(left, right);
+      const arrow = document.createElement("span");
+      arrow.className = "signal-row-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "→";
+      rightWrap.append(right, arrow);
+      row.append(left, rightWrap);
       todBox.append(row);
     }
   }
 
-  // Activity breakdown (top 8 with "Show all (N)" expand toggle)
+  // Activity breakdown (top 8 with "Show all (N)" expand toggle + F3 click-through)
   const actBox = $("activity-body");
   actBox.replaceChildren();
   const acts = analytics.activity_signals || [];
@@ -3303,14 +4464,24 @@ function renderPatternsTab() {
   } else {
     const visibleActs = state.showAllActivities ? acts : acts.slice(0, 8);
     for (const a of visibleActs) {
-      const row = document.createElement("div");
-      row.className = "signal-row";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "signal-row signal-row-btn";
+      row.title = `View entries for "${a.activity}" in timeline`;
+      row.addEventListener("click", () => drillDownTimelineFromPatterns({ activity: a.activity }));
       const left = document.createElement("span");
       left.textContent = `${a.activity} (${a.count})`;
+      const rightWrap = document.createElement("span");
+      rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
-      right.className = "muted";
+      right.className = "muted num";
       right.textContent = `F ${a.focus ?? "—"} · M ${a.mood ?? "—"} · E ${a.energy ?? "—"}`;
-      row.append(left, right);
+      const arrow = document.createElement("span");
+      arrow.className = "signal-row-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "→";
+      rightWrap.append(right, arrow);
+      row.append(left, rightWrap);
       actBox.append(row);
     }
     if (acts.length > 8) {
@@ -3327,7 +4498,7 @@ function renderPatternsTab() {
     }
   }
 
-  // Context tag signals (top 8 with "Show all (N)" expand toggle)
+  // Context tag signals (top 8 with "Show all (N)" expand toggle + F3 click-through)
   const sigBox = $("signals-body");
   sigBox.replaceChildren();
   const sigs = analytics.context_signals || [];
@@ -3339,10 +4510,15 @@ function renderPatternsTab() {
   } else {
     const visibleSigs = state.showAllSignals ? sigs : sigs.slice(0, 8);
     for (const s of visibleSigs) {
-      const row = document.createElement("div");
-      row.className = "signal-row";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "signal-row signal-row-btn";
+      row.title = `View entries tagged "${s.label}" in timeline`;
+      row.addEventListener("click", () => drillDownTimelineFromPatterns({ tag: s.tag }));
       const left = document.createElement("span");
       left.textContent = `${s.label} (${s.days_with}d)`;
+      const rightWrap = document.createElement("span");
+      rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
       const parts = [];
       if (s.focus_delta != null && Math.abs(s.focus_delta) >= 0.1) {
@@ -3353,9 +4529,15 @@ function renderPatternsTab() {
       }
       right.textContent = parts.join(" · ") || "Neutral";
       const mainDelta = (s.mood_delta || 0) + (s.focus_delta || 0);
-      if (mainDelta > 0.15) right.className = "delta-pos";
-      else if (mainDelta < -0.15) right.className = "delta-neg";
-      row.append(left, right);
+      if (mainDelta > 0.15) right.className = "delta-pos num";
+      else if (mainDelta < -0.15) right.className = "delta-neg num";
+      else right.className = "muted num";
+      const arrow = document.createElement("span");
+      arrow.className = "signal-row-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "→";
+      rightWrap.append(right, arrow);
+      row.append(left, rightWrap);
       sigBox.append(row);
     }
     if (sigs.length > 8) {
@@ -3373,7 +4555,65 @@ function renderPatternsTab() {
   }
 }
 
-function renderMedComparison(mc) {
+function renderMedAdherenceStrips(byMedication, series) {
+  if (!Array.isArray(byMedication) || !byMedication.length || !Array.isArray(series) || !series.length) {
+    return null;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "adherence-section";
+
+  const subH = document.createElement("div");
+  subH.className = "med-subhead";
+  subH.style.margin = "0.2rem 0 0";
+  subH.textContent = `Adherence strips (last ${series.length}d · click any day)`;
+  wrap.append(subH);
+
+  for (const bm of byMedication) {
+    const medNameLower = String(bm.med_name || "").toLowerCase();
+    const row = document.createElement("div");
+    row.className = "adherence-row";
+
+    const takenCount = series.filter((pt) =>
+      (pt.med_names_taken || []).some((n) => String(n).toLowerCase() === medNameLower),
+    ).length;
+    const pct = Math.round((100 * takenCount) / Math.max(1, series.length));
+
+    const head = document.createElement("div");
+    head.className = "adherence-head";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = bm.med_name;
+    const statEl = document.createElement("span");
+    statEl.className = "muted num";
+    statEl.textContent = `${takenCount}/${series.length}d · ${pct}%`;
+    head.append(nameEl, statEl);
+
+    const strip = document.createElement("div");
+    strip.className = "adherence-strip";
+    strip.setAttribute("role", "group");
+    strip.setAttribute("aria-label", `${bm.med_name} adherence across last ${series.length} days`);
+
+    for (const pt of series) {
+      const isTaken = (pt.med_names_taken || []).some((n) => String(n).toLowerCase() === medNameLower);
+      const isSkipped =
+        !isTaken &&
+        (pt.skipped_med_names || []).some((n) => String(n).toLowerCase() === medNameLower);
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = `adherence-cell ${isTaken ? "is-taken" : isSkipped ? "is-skipped" : "is-empty"}`;
+      const statusLbl = isTaken ? "Took" : isSkipped ? "Skipped" : "Unlogged";
+      cell.title = `${prettyShortDate(pt.date)} — ${bm.med_name}: ${statusLbl}`;
+      cell.setAttribute("aria-label", `${prettyShortDate(pt.date)}, ${bm.med_name}: ${statusLbl}. Open day's entries.`);
+      cell.addEventListener("click", () => jumpToDateOnLog(pt.date));
+      strip.append(cell);
+    }
+
+    row.append(head, strip);
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function renderMedComparison(mc, series = []) {
   const box = $("med-compare-body");
   box.replaceChildren();
   const headingEl = $("med-compare-heading");
@@ -3543,6 +4783,10 @@ function renderMedComparison(mc) {
     }
   }
 
+  // F6: Per-Medication clickable adherence strips
+  const adherenceEl = renderMedAdherenceStrips(mc.by_medication, series);
+  if (adherenceEl) box.append(adherenceEl);
+
   if (mc.avg_hours_to_drop != null) {
     const p = document.createElement("p");
     p.className = "tiny muted";
@@ -3559,9 +4803,14 @@ function renderMedComparison(mc) {
     lbl.textContent = "Reported effects:";
     wrap.append(lbl);
     for (const t of mc.top_feel_tags) {
-      const b = document.createElement("span");
-      b.className = "badge";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn chip-btn-xs";
       b.textContent = `${t.label} (${t.count}x)`;
+      b.title = `View entries tagged "${t.label}" in timeline`;
+      b.addEventListener("click", () =>
+        drillDownTimelineFromPatterns(t.tag === "crash" ? { crash: true } : { tag: t.tag }),
+      );
       wrap.append(b);
     }
     box.append(wrap);
@@ -4820,6 +6069,19 @@ function buildMedComparePrompt() {
   );
 }
 
+function buildPostDosePrompt() {
+  const cfp = state.dashboard?.analytics?.crash_fingerprint;
+  const pdc = state.dashboard?.analytics?.post_dose_curve;
+  const bits = [];
+  if (pdc?.peak_focus_window) bits.push(`peak focus at ${pdc.peak_focus_window} post-dose`);
+  if (cfp?.summary) bits.push(cfp.summary);
+  const ctx = bits.length ? ` (${bits.join("; ")})` : "";
+  return (
+    `Analyze my post-dose response curve and crash/wear-off timing over the last ${state.windowDays} days${ctx}. ` +
+    `What separates smooth post-dose afternoons from crashes or wear-off drops, and what 1 practical timing, food, or caffeine experiment should I test next?`
+  );
+}
+
 function buildTagSignalsPrompt() {
   const sigs = state.dashboard?.analytics?.context_signals || [];
   const topTags = sigs
@@ -4931,6 +6193,7 @@ function wireEvents() {
     try { localStorage.setItem("focus.windowDays", String(state.windowDays)); } catch { /* ignore */ }
     syncViewHash({ replace: true });
     loadDashboard();
+    dealLabCards(false);
   });
 
   // Dev login & logout
@@ -4958,8 +6221,15 @@ function wireEvents() {
     state.profileNotesDirty = false;
     state.profileNotesSaved = "";
     state.showEnergySeries = false;
+    state.overlayExperimentId = "";
     state.showAllActivities = false;
     state.showAllSignals = false;
+    state.timelineFilterOpen = false;
+    state.timelineRangePulses = null;
+    state.timelineRangeLoadedDays = 0;
+    state.timelineRangeLoading = false;
+    state.timelineRangeLoadingDays = 0;
+    clearTimelineFilters({ closeBar: true });
     for (const s of Object.values(state.pendingDeletes)) s.clear();
     renderSuiteSwitcher(null);
     advisorPaneCtl?.setAdvisorOpen(false, { persist: false });
@@ -4968,7 +6238,7 @@ function wireEvents() {
     initGoogleSignIn();
   });
 
-  // Timeline date navigation
+  // Timeline date navigation, date-jump & multi-day search/filter bar (F3)
   $("prev-day-btn").addEventListener("click", () => {
     state.selectedDate = shiftDate(state.selectedDate, -1);
     loadDashboard();
@@ -4982,6 +6252,61 @@ function wireEvents() {
     state.selectedDate = localDateIso();
     loadDashboard();
   });
+  $("timeline-date-jump").addEventListener("change", (e) => {
+    const val = String(e.target.value || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return;
+    const today = localDateIso();
+    state.selectedDate = val > today ? today : val;
+    if (hasActiveTimelineFilters()) clearTimelineFilters({ closeBar: false });
+    loadDashboard();
+  });
+  $("timeline-filter-toggle-btn").addEventListener("click", () => {
+    const nextOpen = !state.timelineFilterOpen;
+    setTimelineFilterOpen(nextOpen);
+    if (nextOpen) {
+      $("timeline-search-input")?.focus();
+    }
+  });
+  $("timeline-search-input").addEventListener("input", (e) => {
+    state.timelineFilter.query = e.target.value;
+    state.timelineFilter.activity = "";
+    renderTodayMoments();
+  });
+  $("timeline-range-select").addEventListener("change", (e) => {
+    state.timelineFilter.days = Number(e.target.value) || 30;
+    state.timelineRangePulses = null;
+    ensureTimelineRangePulses(true);
+    renderTodayMoments();
+  });
+  for (const btn of document.querySelectorAll("#timeline-quick-filters [data-tfilter]")) {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.tfilter;
+      if (key === "crash") state.timelineFilter.crash = !state.timelineFilter.crash;
+      else if (key === "low_focus") state.timelineFilter.lowFocus = !state.timelineFilter.lowFocus;
+      else if (key === "low_mood") state.timelineFilter.lowMood = !state.timelineFilter.lowMood;
+      else if (key === "morning" || key === "afternoon" || key === "evening") {
+        state.timelineFilter.timeOfDay = state.timelineFilter.timeOfDay === key ? "" : key;
+      }
+      renderTodayMoments();
+    });
+  }
+  $("timeline-med-filter").addEventListener("change", (e) => {
+    state.timelineFilter.medKey = e.target.value;
+    renderTodayMoments();
+  });
+  $("timeline-tag-filter").addEventListener("change", (e) => {
+    state.timelineFilter.tag = e.target.value;
+    renderTodayMoments();
+  });
+  $("timeline-filter-clear-btn").addEventListener("click", () => {
+    clearTimelineFilters({ closeBar: false });
+  });
+
+  // F4: 1-tap Took all & Quick-Log Routine Presets
+  renderQuickPresetsBar();
+  $("took-all-meds-btn").addEventListener("click", handleTookAllMeds);
+  $("pulse-save-preset-btn").addEventListener("click", openSavePresetDialog);
+  $("save-preset-form").addEventListener("submit", submitSavePreset);
 
   // Inline quick-log facet taps + optional custom time/date backdating
   for (const row of document.querySelectorAll("#pulse-form [data-pfield]")) {
@@ -5232,8 +6557,13 @@ function wireEvents() {
     state.showEnergySeries = !state.showEnergySeries;
     renderPatternsTab();
   });
+  $("chart-exp-overlay-select").addEventListener("change", (e) => {
+    state.overlayExperimentId = e.target.value;
+    renderPatternsTab();
+  });
   $("mood-watch-ask-btn").addEventListener("click", () => openAdvisorWithPrompt(buildMoodWatchPrompt()));
   $("med-compare-ask-btn").addEventListener("click", () => openAdvisorWithPrompt(buildMedComparePrompt()));
+  $("post-dose-ask-btn").addEventListener("click", () => openAdvisorWithPrompt(buildPostDosePrompt()));
   $("signals-ask-btn").addEventListener("click", () => openAdvisorWithPrompt(buildTagSignalsPrompt()));
 
   // Doctor Summary tab actions
@@ -5347,6 +6677,7 @@ function wireEvents() {
   });
   document.addEventListener("visibilitychange", async () => {
     if (document.visibilityState === "visible" && state.user) {
+      renderPulseMedControls();
       const flushed = await flushOfflineQueue();
       if (flushed) await loadDashboard();
     }
