@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta name="theme-color" content="#175c55">
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -50,7 +51,40 @@
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar">
       <div class="topbar-left">
-        <button id="drawer-toggle" type="button" class="icon-btn mobile-only" aria-label="Open trips menu" aria-expanded="false">☰</button>
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="icon-btn suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="Switch app"
+          title="Switch Personal Suite app"
+          hidden
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div class="suite-popover-header">Personal Suite</div>
+          <ul id="suite-app-list" class="suite-app-list"></ul>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+        </nav>
+        <button
+          id="sidebar-toggle-btn"
+          type="button"
+          class="icon-btn sidebar-toggle-btn"
+          aria-label="Toggle trips sidebar"
+          aria-expanded="true"
+          title="Toggle sidebar (Ctrl/⌘+B)"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/>
+            <line x1="6" y1="2.25" x2="6" y2="13.75"/>
+          </svg>
+        </button>
         <span class="brand-title">Travel Planner</span>
         <span id="active-trip-title" class="topbar-trip"></span>
       </div>
@@ -81,7 +115,26 @@
 
       <div class="topbar-right desktop-only">
         <a id="offline-plan-link" href="/plan" class="ghost-btn small" title="Open offline-ready Pocket Itinerary">Offline /plan</a>
+        <span id="topbar-quota-pill" class="tag-chip num" hidden></span>
         <button id="admin-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
+        <button
+          id="shortcuts-btn"
+          type="button"
+          class="icon-btn shortcuts-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>B</kbd></dt><dd>Toggle sidebar</dd></div>
+            <div><dt><kbd>/</kbd></dt><dd>Focus chat composer</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch trip stage</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / popover / split</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Toggle this shortcuts guide</dd></div>
+          </dl>
+        </div>
         <span id="user-badge" class="user-badge"></span>
         <button id="logout-btn" type="button" class="ghost-btn small">Sign out</button>
       </div>
@@ -106,7 +159,7 @@
       <aside id="sidebar" class="sidebar" aria-label="Trips and resources">
         <div class="sidebar-header">
           <button id="new-trip-btn" type="button" class="primary-btn full-width" hidden>+ New Trip</button>
-          <button id="drawer-close" type="button" class="icon-btn mobile-only" aria-label="Close menu">✕</button>
+          <button id="drawer-close" type="button" class="icon-btn tablet-only" aria-label="Close sidebar">✕</button>
         </div>
 
         <section class="sidebar-section">
@@ -119,6 +172,7 @@
             <span class="kicker">Active Trip</span>
             <strong id="sidebar-active-trip-name" class="sidebar-trip-name"></strong>
             <div id="sidebar-trip-meta" class="muted-small"></div>
+            <div id="sidebar-trip-cost" class="meta-row" hidden></div>
             <div id="sidebar-participants" class="participant-chips"></div>
             <div class="sidebar-trip-actions">
               <button id="edit-trip-btn" type="button" class="ghost-btn small" hidden>Settings &amp; Access</button>
@@ -134,7 +188,7 @@
             <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
           </section>
 
-          <section class="sidebar-section">
+          <section id="sidebar-uploads-section" class="sidebar-section sidebar-uploads-dropzone">
             <div class="section-row">
               <h2 class="section-label">Uploads &amp; PDFs</h2>
               <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
@@ -142,6 +196,17 @@
             <ul id="upload-list" class="upload-list"></ul>
           </section>
         </div>
+
+        <section id="member-quota-card" class="quota-card" hidden>
+          <div class="quota-card-head">
+            <span class="section-label">Monthly AI Quota</span>
+            <span id="member-quota-pct" class="muted-small num"></span>
+          </div>
+          <div class="quota-bar-track" aria-hidden="true">
+            <div id="member-quota-fill" class="quota-bar-fill"></div>
+          </div>
+          <div id="member-quota-detail" class="muted-small num"></div>
+        </section>
 
         <div class="sidebar-footer mobile-only">
           <a id="mobile-offline-plan-link" href="/plan" class="ghost-btn small">Offline /plan</a>
@@ -152,7 +217,7 @@
           </div>
         </div>
       </aside>
-      <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+      <div id="sidebar-scrim" class="drawer-scrim" hidden></div>
 
       <!-- Center Shared Group Chat Pane -->
       <section class="chat-pane" aria-label="Shared trip chat">
@@ -198,8 +263,9 @@
             <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
             <textarea
               id="prompt-input"
-              placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3..."
-              rows="2"
+              class="chat-input"
+              placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3… (Enter to send, Shift+Enter for newline)"
+              rows="1"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -222,11 +288,25 @@
         </form>
       </section>
 
+      <div
+        id="pane-resizer"
+        class="pane-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize chat and board panels"
+        aria-valuemin="32"
+        aria-valuemax="68"
+        aria-valuenow="42"
+        tabindex="0"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
+      ></div>
+
       <!-- Right Stage Board & Schedule Workspace -->
       <main class="board-pane" aria-label="Stage board and schedule workspace">
         <div id="board-pane-bar" class="board-pane-bar" hidden>
           <span id="board-pane-label" class="muted-small">Stage Workspace</span>
           <div class="board-pane-bar-actions">
+            <span id="board-cost-chip" class="tag-chip num" hidden></span>
             <button id="board-expand-btn" type="button" class="ghost-btn small desktop-only" aria-pressed="false">Expand</button>
           </div>
         </div>
@@ -321,10 +401,48 @@
     </form>
   </dialog>
 
-  <!-- Manual Add Option Dialog -->
+  <!-- Manual Add / Edit Option Dialog -->
   <dialog id="option-dialog" closedby="any" aria-labelledby="option-dialog-title">
     <h1 id="option-dialog-title">Add Option Manually</h1>
     <form id="option-form" method="dialog" autocomplete="off">
+      <div id="opt-extract-zone" class="extract-zone">
+        <div class="extract-zone-row">
+          <img id="opt-extract-thumb" class="extract-thumb" alt="Option screenshot preview" hidden>
+          <div class="extract-zone-copy">
+            <div class="extract-zone-title">✦ Paste screenshot (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop image/PDF, or paste a listing snippet</div>
+            <div class="muted-small">Gemini Helium fills title, location, cost, currency, link, and highlights automatically.</div>
+          </div>
+          <div class="extract-zone-actions">
+            <button id="opt-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
+          </div>
+        </div>
+        <div class="extract-snippet-row">
+          <input
+            id="opt-snippet-input"
+            type="text"
+            maxlength="2000"
+            placeholder="Or paste hotel, restaurant, flight, or activity text/URL snippet…"
+            aria-label="Paste text snippet to auto-fill option"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <button id="opt-extract-text-btn" type="button" class="ghost-btn small">✦ Auto-fill</button>
+        </div>
+        <input id="opt-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden>
+        <div id="opt-extract-loading" class="extract-loading" hidden>
+          <progress aria-label="Reading option details with Gemini Helium"></progress>
+          <span class="muted-small">Reading with Gemini Helium…</span>
+        </div>
+        <div id="opt-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+        <div id="opt-extract-error" class="extract-error" role="alert" hidden></div>
+      </div>
+      <label class="field" for="opt-group-select" id="opt-group-wrap" hidden>
+        <span>Checklist group</span>
+        <select id="opt-group-select" name="group_id"></select>
+      </label>
       <label class="field" for="opt-name-input">
         <span>Name / title</span>
         <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
@@ -334,10 +452,26 @@
           <span id="opt-sub-label">Subtitle / location / carrier</span>
           <input id="opt-sub-input" name="subtitle" type="text" maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
-        <label class="field" for="opt-price-input">
+        <div class="field" id="opt-price-wrap">
           <span>Estimated price (optional)</span>
-          <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
+          <div class="cost-currency-row">
+            <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280" aria-label="Estimated price" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <select id="opt-currency-select" name="currency" class="currency-select" aria-label="Currency">
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+              <option value="CAD">CAD</option>
+              <option value="AUD">AUD</option>
+              <option value="CHF">CHF</option>
+              <option value="MXN">MXN</option>
+              <option value="THB">THB</option>
+              <option value="KRW">KRW</option>
+              <option value="SGD">SGD</option>
+              <option value="NZD">NZD</option>
+            </select>
+          </div>
+        </div>
       </div>
       <label class="field" for="opt-url-input">
         <span>Link / booking URL (optional)</span>
@@ -349,7 +483,7 @@
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="save" class="primary-btn">Add to Board</button>
+        <button id="opt-submit-btn" type="submit" value="save" class="primary-btn">Add to Board</button>
       </div>
     </form>
   </dialog>
@@ -358,6 +492,26 @@
   <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
     <h1 id="decision-dialog-title">Save Trip Decision</h1>
     <form id="decision-form" method="dialog" autocomplete="off">
+      <div id="dec-extract-zone" class="extract-zone">
+        <div class="extract-zone-row">
+          <img id="dec-extract-thumb" class="extract-thumb" alt="Confirmation screenshot preview" hidden>
+          <div class="extract-zone-copy">
+            <div class="extract-zone-title">✦ Paste confirmation screenshot (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>) or drop image/PDF</div>
+            <div class="muted-small">Gemini Helium fills in the details and attaches the screenshot automatically.</div>
+          </div>
+          <div class="extract-zone-actions">
+            <button id="dec-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
+            <button id="dec-extract-attach-btn" type="button" class="ghost-btn small" hidden>✦ Read attachment</button>
+          </div>
+        </div>
+        <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden>
+        <div id="dec-extract-loading" class="extract-loading" hidden>
+          <progress aria-label="Reading confirmation with Gemini Helium"></progress>
+          <span class="muted-small">Reading with Gemini Helium…</span>
+        </div>
+        <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+        <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
+      </div>
       <label class="field" for="dec-title-input">
         <span>Decision title</span>
         <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
@@ -395,10 +549,26 @@
           <span>Confirmation code (optional)</span>
           <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
-        <label class="field" for="dec-cost-input">
+        <div class="field">
           <span>Estimated / paid cost</span>
-          <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
+          <div class="cost-currency-row">
+            <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated or paid cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <select id="dec-currency-select" name="currency" class="currency-select" aria-label="Currency">
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+              <option value="CAD">CAD</option>
+              <option value="AUD">AUD</option>
+              <option value="CHF">CHF</option>
+              <option value="MXN">MXN</option>
+              <option value="THB">THB</option>
+              <option value="KRW">KRW</option>
+              <option value="SGD">SGD</option>
+              <option value="NZD">NZD</option>
+            </select>
+          </div>
+        </div>
       </div>
       <div class="field-row">
         <label class="field" for="dec-url-input">
@@ -450,6 +620,7 @@
         <input id="leg-notes-input" name="notes" type="text" maxlength="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
       </label>
       <div class="dialog-actions">
+        <button id="leg-delete-btn" type="button" class="ghost-btn danger dialog-left-action" hidden>Delete Stop</button>
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
         <button type="submit" value="save" class="primary-btn">Save Stop</button>
       </div>
@@ -460,6 +631,26 @@
   <dialog id="schedule-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
     <h1 id="schedule-dialog-title">Schedule Item</h1>
     <form id="schedule-form" method="dialog" autocomplete="off">
+      <div id="sched-extract-zone" class="extract-zone">
+        <div class="extract-zone-row">
+          <img id="sched-extract-thumb" class="extract-thumb" alt="Confirmation screenshot preview" hidden>
+          <div class="extract-zone-copy">
+            <div class="extract-zone-title">✦ Paste confirmation screenshot (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>) or drop image/PDF</div>
+            <div class="muted-small">Gemini Helium fills date, time, confirmation code, cost &amp; notes and attaches it.</div>
+          </div>
+          <div class="extract-zone-actions">
+            <button id="sched-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
+            <button id="sched-extract-attach-btn" type="button" class="ghost-btn small" hidden>✦ Read attachment</button>
+          </div>
+        </div>
+        <input id="sched-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden>
+        <div id="sched-extract-loading" class="extract-loading" hidden>
+          <progress aria-label="Reading confirmation with Gemini Helium"></progress>
+          <span class="muted-small">Reading with Gemini Helium…</span>
+        </div>
+        <div id="sched-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+        <div id="sched-extract-error" class="extract-error" role="alert" hidden></div>
+      </div>
       <label class="field" for="sched-title-input">
         <span>Activity / restaurant / stop</span>
         <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
@@ -480,11 +671,17 @@
           </select>
         </label>
       </div>
-      <div class="field-row three">
+      <div class="field-row">
         <label class="field" for="sched-start-input">
           <span>Start time</span>
           <input id="sched-start-input" name="start_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
+        <label class="field" for="sched-end-input">
+          <span>End time (optional)</span>
+          <input id="sched-end-input" name="end_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </label>
+      </div>
+      <div class="field-row">
         <label class="field" for="sched-category-select">
           <span>Category</span>
           <select id="sched-category-select" name="category">
@@ -494,6 +691,7 @@
             <option value="experience">Experience / Tour</option>
             <option value="day_trip">Day Trip</option>
             <option value="nightlife">Drinks / Nightlife</option>
+            <option value="shopping">Shopping</option>
             <option value="transit">Transit</option>
           </select>
         </label>
@@ -521,10 +719,26 @@
           <span>Confirmation code</span>
           <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
-        <label class="field" for="sched-cost-input">
+        <div class="field">
           <span>Est. cost</span>
-          <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
+          <div class="cost-currency-row">
+            <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <select id="sched-currency-select" name="currency" class="currency-select" aria-label="Currency">
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+              <option value="CAD">CAD</option>
+              <option value="AUD">AUD</option>
+              <option value="CHF">CHF</option>
+              <option value="MXN">MXN</option>
+              <option value="THB">THB</option>
+              <option value="KRW">KRW</option>
+              <option value="SGD">SGD</option>
+              <option value="NZD">NZD</option>
+            </select>
+          </div>
+        </div>
         <label class="field" for="sched-attach-select">
           <span>Attachment</span>
           <select id="sched-attach-select" name="attachment_filename"></select>
@@ -549,13 +763,27 @@
   <dialog id="usage-dialog" closedby="any" aria-labelledby="usage-dialog-title">
     <h1 id="usage-dialog-title">Monthly API Usage</h1>
     <div id="usage-table-wrap" class="usage-table-wrap"></div>
-    <form method="dialog" class="dialog-actions">
+    <form method="dialog" class="dialog-actions" autocomplete="off">
       <button type="submit" value="close" class="primary-btn" autofocus>Close</button>
     </form>
   </dialog>
 
-  <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
+  <!-- Native Confirmation Modal (§5.3) -->
+  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" autocomplete="off" class="suite-dialog-form">
+      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
+      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
+      <div class="suite-dialog-actions">
+        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="ghost-btn" autofocus>Cancel</button>
+        <button id="confirm-dialog-ok" type="submit" value="confirm" class="primary-btn">Confirm</button>
+      </div>
+    </form>
+  </dialog>
 
-  <script type="module" src="/static/app.js"></script>
+  <!-- 5-Second Undo Toast Region (§5.4) -->
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
+  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/static/app.js?v=4"></script>
 </body>
 </html>

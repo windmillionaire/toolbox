@@ -1,7 +1,7 @@
 /* Service Worker for Travel Planner offline /plan Pocket Itinerary.
  * Resilient to BOTH offline/airplane mode AND sleeping host VM (Cloudflare 302 -> Wake Hub / 530).
  */
-const SHELL_CACHE = "travel-plan-shell-v1";
+const SHELL_CACHE = "travel-plan-shell-v4";
 const DATA_CACHE = "travel-plan-data-v1";
 const UPLOAD_CACHE = "travel-plan-uploads-v1";
 
@@ -9,9 +9,9 @@ const SHELL_ASSETS = [
   "/plan",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/dates.js",
-  "/static/plan.css",
-  "/static/plan.js",
+  "/static/dates.js?v=4",
+  "/static/plan.css?v=4",
+  "/static/plan.js?v=4",
 ];
 
 self.addEventListener("install", (event) => {

@@ -5,7 +5,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -700,6 +700,37 @@ class Database:
                 return True
             return False
 
+    def reorder_legs(self, trip_id: str, leg_ids: list[str]) -> list[dict[str, Any]]:
+        now = utc_now()
+        with self.connect() as conn:
+            existing = [
+                str(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM trip_legs WHERE trip_id = ? ORDER BY position ASC, created_at ASC",
+                    (trip_id,),
+                ).fetchall()
+            ]
+            seen: set[str] = set()
+            ordered: list[str] = []
+            for lid in leg_ids:
+                if lid in existing and lid not in seen:
+                    seen.add(lid)
+                    ordered.append(lid)
+            for lid in existing:
+                if lid not in seen:
+                    ordered.append(lid)
+            for pos, lid in enumerate(ordered):
+                conn.execute(
+                    "UPDATE trip_legs SET position = ?, updated_at = ? WHERE id = ? AND trip_id = ?",
+                    (pos, now, lid, trip_id),
+                )
+            conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+            rows = conn.execute(
+                "SELECT * FROM trip_legs WHERE trip_id = ? ORDER BY position ASC, created_at ASC",
+                (trip_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     # ── Artifacts, Comments & Approvals ──────────────────────────────────
 
     def _hydrate_artifact(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -1124,6 +1155,23 @@ class Database:
         item["approvals"] = [dict(a) for a in approvals]
         return item
 
+    @staticmethod
+    def _default_schedule_position(time_slot: str, start_time: str) -> int:
+        slot_rank = {
+            "morning": 1,
+            "afternoon": 2,
+            "evening": 3,
+            "dinner": 4,
+            "anytime": 5,
+        }.get((time_slot or "anytime").strip().lower(), 5)
+        st = (start_time or "").strip()
+        minutes = 9999
+        if len(st) >= 5 and st[2] == ":" and st[:2].isdigit() and st[3:5].isdigit():
+            hh, mm = int(st[:2]), int(st[3:5])
+            if 0 <= hh <= 23 and 0 <= mm <= 59:
+                minutes = hh * 60 + mm
+        return slot_rank * 10000 + minutes
+
     def list_schedule_items(self, trip_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -1134,6 +1182,7 @@ class Database:
                     CASE WHEN day_date = '' AND day_index IS NULL THEN 1 ELSE 0 END ASC,
                     day_date ASC,
                     COALESCE(day_index, 9999) ASC,
+                    position ASC,
                     CASE time_slot
                         WHEN 'morning' THEN 1
                         WHEN 'afternoon' THEN 2
@@ -1142,7 +1191,6 @@ class Database:
                         ELSE 5
                     END ASC,
                     start_time ASC,
-                    position ASC,
                     created_at ASC
                 """,
                 (trip_id,),
@@ -1190,10 +1238,7 @@ class Database:
         slot = time_slot if time_slot in {"morning", "afternoon", "evening", "dinner", "anytime"} else "anytime"
         bstatus = booking_status if booking_status in {"idea", "to_book", "booked"} else "idea"
         with self.connect() as conn:
-            max_pos = conn.execute(
-                "SELECT COALESCE(MAX(position), -1) FROM schedule_items WHERE trip_id = ? AND day_date = ?",
-                (trip_id, day_date.strip()),
-            ).fetchone()[0]
+            default_pos = self._default_schedule_position(slot, start_time)
             conn.execute(
                 """
                 INSERT INTO schedule_items (
@@ -1229,7 +1274,7 @@ class Database:
                     (attachment_filename or "").strip(),
                     (source_artifact_id or "").strip(),
                     (source_option_id or "").strip(),
-                    int(max_pos) + 1,
+                    default_pos,
                     _norm_email(created_by_email),
                     created_by_name.strip(),
                     now,
@@ -1320,6 +1365,48 @@ class Database:
                 return True
             return False
 
+    def reorder_schedule_items(self, trip_id: str, item_ids: list[str]) -> int:
+        now = utc_now()
+        updated = 0
+        with self.connect() as conn:
+            for idx, item_id in enumerate(item_ids):
+                cur = conn.execute(
+                    "UPDATE schedule_items SET position = ?, updated_at = ? WHERE id = ? AND trip_id = ?",
+                    ((idx + 1) * 10, now, item_id, trip_id),
+                )
+                if cur.rowcount > 0:
+                    updated += 1
+            if updated > 0:
+                conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+        return updated
+
+    def shift_schedule_item_dates(self, trip_id: str, delta_days: int) -> int:
+        if delta_days == 0:
+            return 0
+        now = utc_now()
+        shifted = 0
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, day_date FROM schedule_items WHERE trip_id = ? AND day_date != ''",
+                (trip_id,),
+            ).fetchall()
+            for r in rows:
+                raw_date = str(r["day_date"] or "").strip()
+                if len(raw_date) != 10:
+                    continue
+                try:
+                    new_date = (date.fromisoformat(raw_date) + timedelta(days=delta_days)).isoformat()
+                except ValueError:
+                    continue
+                conn.execute(
+                    "UPDATE schedule_items SET day_date = ?, updated_at = ? WHERE id = ? AND trip_id = ?",
+                    (new_date, now, r["id"], trip_id),
+                )
+                shifted += 1
+            if shifted > 0:
+                conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+        return shifted
+
     def clear_unbooked_day_items(
         self,
         trip_id: str,
@@ -1362,6 +1449,26 @@ class Database:
             )
             row = conn.execute("SELECT * FROM schedule_item_comments WHERE id = ?", (cid,)).fetchone()
             return dict(row)
+
+    def delete_schedule_comment(
+        self,
+        *,
+        item_id: str,
+        comment_id: str,
+        requester_email: str,
+        requester_role: str,
+    ) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedule_item_comments WHERE id = ? AND item_id = ?",
+                (comment_id, item_id),
+            ).fetchone()
+            if not row:
+                return False
+            if requester_role != "admin" and row["user_email"] != _norm_email(requester_email):
+                return False
+            conn.execute("DELETE FROM schedule_item_comments WHERE id = ?", (comment_id,))
+            return True
 
     def toggle_schedule_approval(
         self,

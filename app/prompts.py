@@ -192,6 +192,8 @@ def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
                 "location_name": it["location_name"],
                 "booking_status": it["booking_status"],
                 "notes": it["notes"],
+                "source_artifact_id": it.get("source_artifact_id", ""),
+                "source_option_id": it.get("source_option_id", ""),
                 "votes": {
                     "yes": [a["user_name"] or a["user_email"] for a in it.get("approvals") or [] if (a.get("vote") or "yes") == "yes"],
                     "maybe": [a["user_name"] or a["user_email"] for a in it.get("approvals") or [] if a.get("vote") == "maybe"],

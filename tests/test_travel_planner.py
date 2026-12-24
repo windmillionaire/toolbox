@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.auth import SESSION_COOKIE, TokenSigner
-from app.config import Settings
+from app.config import Settings, derive_suite_app_url, get_suite_apps_for_user
 from app.db import Database
 from app.main import create_travel_app
 
@@ -886,3 +886,620 @@ def test_plan_updates_admin_auto_apply_and_member_approval(tmp_path: Path) -> No
     assert dism.json()["pending_plan_updates"] == []
     final_detail = admin.get(f"/api/trips/{tid}").json()
     assert not any(d["title"] == "Wrong Flight" for d in final_detail["decisions"])
+
+
+class FakeExtractor:
+    """Deterministic in-memory booking screenshot extractor for testing."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.next_result: dict[str, Any] = {}
+
+    def extract(
+        self,
+        *,
+        raw_bytes: bytes = b"",
+        mime_type: str = "",
+        snippet_text: str = "",
+        target: str = "schedule",
+        trip_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from app.extractor import (
+            normalize_extracted_decision,
+            normalize_extracted_option,
+            normalize_extracted_schedule,
+        )
+
+        self.calls.append({
+            "size": len(raw_bytes),
+            "mime_type": mime_type,
+            "snippet_text": snippet_text,
+            "target": target,
+            "trip_context": trip_context or {},
+        })
+        raw = dict(self.next_result)
+        if target == "decision":
+            normalized = normalize_extracted_decision(raw)
+        elif target == "option":
+            normalized = normalize_extracted_option(raw)
+        else:
+            normalized = normalize_extracted_schedule(raw)
+        return {
+            "extracted": normalized,
+            "model": "gemini-helium",
+            "usage": {"input_tokens": 1200, "output_tokens": 180, "thinking_tokens": 0},
+        }
+
+
+def test_screenshot_booking_extraction_and_pool_promotion(tmp_path: Path) -> None:
+    import base64
+
+    from app.extractor import normalize_extracted_decision, normalize_extracted_schedule
+
+    # Unit-test normalization helpers (12h/24h times, slot inference, invalid dates, URL filtering)
+    norm_sched = normalize_extracted_schedule({
+        "title": "Dune: Part Three IMAX",
+        "day_date": "2027-01-07",
+        "start_time": "7:15 PM",
+        "end_time": "10:05 pm",
+        "time_slot": "anytime",
+        "category": "experience",
+        "booking_status": "booked",
+        "confirmation_code": "AMC-9988",
+        "estimated_cost": "$56.48",
+        "currency": "usd",
+        "booking_url": "javascript:alert(1)",
+        "notes": "Row H, Seats 14-15",
+    })
+    assert norm_sched["start_time"] == "19:15"
+    assert norm_sched["end_time"] == "22:05"
+    assert norm_sched["time_slot"] == "evening"
+    assert norm_sched["estimated_cost"] == 56.48
+    assert norm_sched["currency"] == "USD"
+    assert norm_sched["booking_url"] == ""
+
+    bad_date_sched = normalize_extracted_schedule({
+        "title": "Dinner",
+        "day_date": "not-a-date",
+        "start_time": "19:30",
+        "time_slot": "anytime",
+        "category": "food",
+        "booking_status": "unknown",
+        "confirmation_code": "RES42",
+    })
+    assert bad_date_sched["day_date"] == ""
+    assert bad_date_sched["time_slot"] == "dinner"
+    assert bad_date_sched["booking_status"] == "booked"
+
+    norm_dec = normalize_extracted_decision({
+        "title": "UA 649 SFO -> EWR",
+        "summary": "Nonstop 21:55 -> 06:22",
+        "booking_status": "booked",
+        "confirmation_code": "UA777",
+        "estimated_cost": 420.5,
+        "date": "2027-01-04",
+    })
+    assert norm_dec["confirmation_code"] == "UA777"
+    assert norm_dec["date"] == "2027-01-04"
+
+    # Integration test: screenshot upload + Helium extraction + pool promotion
+    cfg = _make_settings(tmp_path)
+    runner = FakeRunner()
+    extractor = FakeExtractor()
+    app = create_travel_app(cfg, runner=runner, extractor=extractor)
+
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Caleb", "admin")
+    alice = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+    bob = _sign_in_client(app, cfg, "bob@example.com", "Bob", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "NYC 2027",
+            "current_stage": "schedule",
+            "member_emails": ["alice@example.com"],
+            "legs": [{"name": "New York City", "start_date": "2027-01-05", "end_date": "2027-01-09", "nights": 4}],
+        },
+    ).json()["trip"]
+    tid = trip["id"]
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    # Bob (not invited to trip) gets 404
+    assert bob.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        files={"file": ("ticket.png", tiny_png, "image/png")},
+        data={"target": "schedule"},
+    ).status_code == 404
+
+    # Alice pastes a screenshot into the Schedule Item form
+    extractor.next_result = {
+        "title": "The Frick Collection",
+        "day_date": "2027-01-06",
+        "start_time": "10:30",
+        "end_time": "12:00",
+        "time_slot": "morning",
+        "category": "sight",
+        "booking_status": "booked",
+        "location_name": "The Frick Collection",
+        "address": "1 E 70th St, New York, NY 10021",
+        "confirmation_code": "102869303",
+        "estimated_cost": 60,
+        "currency": "USD",
+        "notes": "2 Adults timed entry",
+    }
+    ext_resp = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        files={"file": ("frick-conf.png", tiny_png, "image/png")},
+        data={"target": "schedule", "existing_title": "The Frick Collection"},
+    )
+    assert ext_resp.status_code == 200
+    ext_data = ext_resp.json()
+    assert ext_data["model"] == "gemini-helium"
+    assert ext_data["extracted"]["confirmation_code"] == "102869303"
+    assert ext_data["extracted"]["day_date"] == "2027-01-06"
+    assert ext_data["upload"]["offline_include"] is True
+    saved_filename = ext_data["upload"]["filename"]
+    assert any(u["filename"] == saved_filename for u in ext_data["uploads"])
+    assert extractor.calls[-1]["trip_context"]["trip_title"] == "NYC 2027"
+    assert len(extractor.calls[-1]["trip_context"]["days"]) == 5
+
+    # Re-extracting from existing_filename for a decision works and blocks path traversal
+    extractor.next_result = {
+        "title": "The Beekman",
+        "summary": "King Room Jan 5-9",
+        "booking_status": "booked",
+        "confirmation_code": "BK555",
+    }
+    ext_existing = admin.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        data={"existing_filename": saved_filename, "target": "decision", "stage": "accommodations"},
+    )
+    assert ext_existing.status_code == 200
+    assert ext_existing.json()["extracted"]["confirmation_code"] == "BK555"
+
+    bad_path = admin.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        data={"existing_filename": "../travel.db", "target": "schedule"},
+    )
+    assert bad_path.status_code == 400
+
+    # Pool promotion via POST /schedule/items when same shortlist option was sitting in Ideas Pool
+    pool_item = admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "The Frick Collection",
+            "source_artifact_id": "art-nyc",
+            "source_option_id": "act-frick",
+            "booking_status": "to_book",
+        },
+    ).json()
+    assert len(pool_item["ideas_pool"]) == 1
+
+    promoted = admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "The Frick Collection",
+            "day_date": "2027-01-06",
+            "start_time": "10:30",
+            "end_time": "12:00",
+            "time_slot": "morning",
+            "booking_status": "booked",
+            "confirmation_code": "102869303",
+            "attachment_filename": saved_filename,
+            "source_artifact_id": "art-nyc",
+            "source_option_id": "act-frick",
+        },
+    ).json()
+    assert promoted["ideas_pool"] == []
+    assert len(promoted["schedule_items"]) == 1
+    assert promoted["schedule_items"][0]["confirmation_code"] == "102869303"
+    assert promoted["schedule_items"][0]["end_time"] == "12:00"
+
+    # Pool promotion via plan_updates.json promotes matching Ideas Pool item instead of duplicating
+    admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={"title": "Dune 3 IMAX", "booking_status": "idea"},
+    )
+    assert len(admin.get(f"/api/trips/{tid}").json()["ideas_pool"]) == 1
+
+    runner.next_plan_update = {
+        "schedule_items": [
+            {
+                "title": "Dune 3 IMAX",
+                "day_date": "2027-01-07",
+                "start_time": "19:15",
+                "time_slot": "evening",
+                "booking_status": "booked",
+                "confirmation_code": "AMC42",
+            }
+        ]
+    }
+    assert admin.post(f"/api/trips/{tid}/turns", headers=CSRF_HEADERS, json={"prompt": "Booked Dune 3"}).status_code == 200
+    after = admin.get(f"/api/trips/{tid}").json()
+    assert after["ideas_pool"] == []
+    dune_items = [it for it in after["schedule_items"] if it["title"] == "Dune 3 IMAX"]
+    assert len(dune_items) == 1
+    assert dune_items[0]["day_date"] == "2027-01-07"
+    assert dune_items[0]["booking_status"] == "booked"
+
+
+def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> None:
+    assert derive_suite_app_url("https://wake.example.com", "travel") == "https://travel.example.com"
+    assert derive_suite_app_url("https://wake.example.com/", "focus") == "https://focus.example.com"
+    assert derive_suite_app_url("http://wake.example.com:8443", "study") == "http://study.example.com:8443"
+    assert derive_suite_app_url("https://app.example.com", "travel") == ""
+    assert derive_suite_app_url("", "travel") == ""
+    assert derive_suite_app_url("https://wake.example.com", "../bad") == ""
+
+    allow_dir = tmp_path / "allowlists"
+    allow_dir.mkdir()
+    (allow_dir / "travel.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["alice@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "study.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["alice@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "focus.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["bob@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / ".hidden.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "broken.json").write_text("{not-valid-json", encoding="utf-8")
+
+    # Member Alice sees only study & travel (not focus, not hidden, not broken)
+    alice_suite = get_suite_apps_for_user(
+        email="Alice@Example.com",
+        allowlist_file=allow_dir / "travel.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="travel",
+    )
+    assert alice_suite["wake_origin"] == "https://wake.example.com"
+    assert alice_suite["is_admin"] is False
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["study", "travel"]
+    assert alice_suite["suite_apps"][0]["url"] == "https://study.example.com"
+    assert alice_suite["suite_apps"][0]["current"] is False
+    assert alice_suite["suite_apps"][1]["current"] is True
+    assert alice_suite["suite_apps"][1]["color_light"] == "#a84624"
+    assert alice_suite["suite_apps"][1]["color_dark"] == "#f09471"
+
+    # Admin sees focus, study, travel in canonical order
+    admin_suite = get_suite_apps_for_user(
+        email="admin@example.com",
+        allowlist_file=allow_dir / "travel.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="travel",
+    )
+    assert admin_suite["is_admin"] is True
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "study", "travel"]
+
+    # Missing allowlist file returns clean empty suite
+    empty_suite = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=None,
+        wake_origin="https://wake.example.com",
+        current_app_key="travel",
+    )
+    assert empty_suite == {"suite_apps": [], "wake_origin": "https://wake.example.com", "is_admin": False}
+
+    # Authenticated /api/me exposes allowlist-filtered suite; unauthenticated returns 401
+    cfg = _make_settings(tmp_path, allowlist_path=allow_dir / "travel.json")
+    app = create_travel_app(cfg, runner=FakeRunner())
+    anon = TestClient(app)
+    assert anon.get("/api/me").status_code == 401
+
+    alice_client = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+    me_alice = alice_client.get("/api/me").json()
+    assert [a["key"] for a in me_alice["suite"]["suite_apps"]] == ["study", "travel"]
+    assert me_alice["suite"]["is_admin"] is False
+    assert me_alice["suite"]["wake_origin"] == "https://wake.example.com"
+
+    admin_client = _sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
+    me_admin = admin_client.get("/api/me").json()
+    assert [a["key"] for a in me_admin["suite"]["suite_apps"]] == ["focus", "study", "travel"]
+    assert me_admin["suite"]["is_admin"] is True
+
+
+def test_stage2_reorders_date_shift_checklist_sync_and_comment_delete(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_travel_app(cfg, runner=FakeRunner())
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    alice = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+    bob = _sign_in_client(app, cfg, "bob@example.com", "Bob", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Alpine Loop", "member_emails": ["alice@example.com", "bob@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # 1. Create two legs & test leg reorder (admin-only)
+    leg1 = admin.post(
+        f"/api/trips/{tid}/legs",
+        headers=CSRF_HEADERS,
+        json={"name": "Zurich", "country": "Switzerland", "start_date": "2026-09-01", "end_date": "2026-09-03", "nights": 2},
+    ).json()["legs"][0]
+    leg2 = admin.post(
+        f"/api/trips/{tid}/legs",
+        headers=CSRF_HEADERS,
+        json={"name": "Lucerne", "country": "Switzerland", "start_date": "2026-09-03", "end_date": "2026-09-06", "nights": 3},
+    ).json()["legs"][1]
+
+    assert alice.post(
+        f"/api/trips/{tid}/legs/reorder",
+        headers=CSRF_HEADERS,
+        json={"leg_ids": [leg2["id"], leg1["id"]]},
+    ).status_code == 403
+
+    reordered = admin.post(
+        f"/api/trips/{tid}/legs/reorder",
+        headers=CSRF_HEADERS,
+        json={"leg_ids": [leg2["id"], leg1["id"]]},
+    )
+    assert reordered.status_code == 200
+    assert [leg["name"] for leg in reordered.json()["legs"]] == ["Lucerne", "Zurich"]
+
+    # Restore original order Zurich -> Lucerne for date shift test
+    admin.post(
+        f"/api/trips/{tid}/legs/reorder",
+        headers=CSRF_HEADERS,
+        json={"leg_ids": [leg1["id"], leg2["id"]]},
+    )
+
+    # 2. Schedule items + non-USD currency + manual reorder across time slots
+    it_morning = alice.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Old Town Walk",
+            "day_date": "2026-09-01",
+            "time_slot": "morning",
+            "start_time": "09:30",
+            "estimated_cost": 40,
+            "currency": "CHF",
+        },
+    ).json()["item"]
+    it_dinner = alice.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Fondue Dinner",
+            "day_date": "2026-09-01",
+            "time_slot": "dinner",
+            "start_time": "19:30",
+            "estimated_cost": 120,
+            "currency": "CHF",
+        },
+    ).json()["item"]
+    it_pool = alice.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={"title": "Lake Boat Idea", "notes": "Flexible"},
+    ).json()["item"]
+
+    # Default chronological order puts morning before dinner
+    day1_before = [it["id"] for it in alice.get(f"/api/trips/{tid}").json()["days"][0]["items"]]
+    assert day1_before == [it_morning["id"], it_dinner["id"]]
+
+    # Manual reorder puts dinner before morning and persists
+    reord_sched = alice.post(
+        f"/api/trips/{tid}/schedule/reorder",
+        headers=CSRF_HEADERS,
+        json={"item_ids": [it_dinner["id"], it_morning["id"]]},
+    )
+    assert reord_sched.status_code == 200
+    day1_after = [it["id"] for it in reord_sched.json()["days"][0]["items"]]
+    assert day1_after == [it_dinner["id"], it_morning["id"]]
+
+    # 3. Shift trip start date: first without shifting items, then with shift_schedule_items=True
+    shift_only_legs = admin.post(
+        f"/api/trips/{tid}/legs/shift-dates",
+        headers=CSRF_HEADERS,
+        json={"start_date": "2026-09-03", "shift_schedule_items": False},
+    ).json()
+    assert shift_only_legs["shifted_items_count"] == 0
+    assert shift_only_legs["legs"][0]["start_date"] == "2026-09-03"
+    by_id = {it["id"]: it for it in shift_only_legs["schedule_items"]}
+    assert by_id[it_morning["id"]]["day_date"] == "2026-09-01"
+
+    # Now shift +2 more days (2026-09-03 -> 2026-09-05) WITH shift_schedule_items=True
+    shift_with_items = admin.post(
+        f"/api/trips/{tid}/legs/shift-dates",
+        headers=CSRF_HEADERS,
+        json={"start_date": "2026-09-05", "shift_schedule_items": True},
+    ).json()
+    assert shift_with_items["shifted_items_count"] == 2
+    assert shift_with_items["legs"][0]["start_date"] == "2026-09-05"
+    by_id2 = {it["id"]: it for it in shift_with_items["schedule_items"]}
+    assert by_id2[it_morning["id"]]["day_date"] == "2026-09-03"
+    assert by_id2[it_dinner["id"]]["day_date"] == "2026-09-03"
+    assert by_id2[it_pool["id"]]["day_date"] == ""
+
+    # 4. Schedule comment delete permissions (author, other member 404, admin)
+    cm_alice = alice.post(
+        f"/api/trips/{tid}/schedule/items/{it_dinner['id']}/comments",
+        headers=CSRF_HEADERS,
+        json={"body": "Reserve window table"},
+    ).json()["comment"]
+    cm_bob = bob.post(
+        f"/api/trips/{tid}/schedule/items/{it_dinner['id']}/comments",
+        headers=CSRF_HEADERS,
+        json={"body": "I am in!"},
+    ).json()["comment"]
+
+    # Bob cannot delete Alice's comment
+    assert bob.delete(
+        f"/api/trips/{tid}/schedule/items/{it_dinner['id']}/comments/{cm_alice['id']}",
+        headers=CSRF_HEADERS,
+    ).status_code == 404
+    # Alice deletes her own comment
+    del_own = alice.delete(
+        f"/api/trips/{tid}/schedule/items/{it_dinner['id']}/comments/{cm_alice['id']}",
+        headers=CSRF_HEADERS,
+    )
+    assert del_own.status_code == 200
+    # Admin deletes Bob's comment
+    del_admin = admin.delete(
+        f"/api/trips/{tid}/schedule/items/{it_dinner['id']}/comments/{cm_bob['id']}",
+        headers=CSRF_HEADERS,
+    )
+    assert del_admin.status_code == 200
+    dinner_item = next(it for it in del_admin.json()["schedule_items"] if it["id"] == it_dinner["id"])
+    assert dinner_item["comments"] == []
+
+    # 5. Atomic checklist item toggle (for live /plan sync + Stage 4 checklist)
+    chk = alice.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=CSRF_HEADERS,
+        json={
+            "template_type": "prep_checklist",
+            "title": "Packing List",
+            "data": {
+                "groups": [
+                    {
+                        "id": "g-pack",
+                        "name": "Gear",
+                        "items": [
+                            {"id": "i-1", "text": "Rain jacket", "checked": False},
+                            {"id": "i-2", "text": "Adapter", "checked": False},
+                        ],
+                    }
+                ]
+            },
+        },
+    ).json()["artifact"]
+
+    toggled = alice.patch(
+        f"/api/trips/{tid}/artifacts/{chk['id']}/checklist-item",
+        headers=CSRF_HEADERS,
+        json={"group_id": "g-pack", "item_id": "i-1", "checked": True},
+    )
+    assert toggled.status_code == 200
+    items_after = toggled.json()["artifact"]["data"]["groups"][0]["items"]
+    assert items_after[0]["checked"] is True
+    assert items_after[1]["checked"] is False
+
+    # Missing item_id returns 404
+    assert alice.patch(
+        f"/api/trips/{tid}/artifacts/{chk['id']}/checklist-item",
+        headers=CSRF_HEADERS,
+        json={"group_id": "g-pack", "item_id": "missing", "checked": True},
+    ).status_code == 404
+
+    # Verify /plan reflects toggled checklist item & CHF currency rollup
+    plan = alice.get(f"/api/trips/{tid}/plan").json()
+    assert plan["cost_rollup"]["CHF"]["activities"] == 160.0
+    assert plan["checklists"][0]["id"] == chk["id"]
+    assert plan["checklists"][0]["groups"][0]["items"][0]["checked"] is True
+
+
+def test_stage3_option_extraction_screenshot_and_text_snippet(tmp_path: Path) -> None:
+    import base64
+
+    from app.extractor import normalize_extracted_option
+
+    norm_opt = normalize_extracted_option({
+        "title": "Hoshinoya Kyoto",
+        "subtitle": "",
+        "location": "Arashiyama, Kyoto",
+        "estimated_cost": "€480.50",
+        "currency": "eur",
+        "booking_url": "https://hoshinoya.example.com/kyoto",
+        "notes": "Riverside ryokan accessible by boat",
+    })
+    assert norm_opt["title"] == "Hoshinoya Kyoto"
+    assert norm_opt["subtitle"] == "Arashiyama, Kyoto"
+    assert norm_opt["estimated_cost"] == 480.5
+    assert norm_opt["currency"] == "EUR"
+    assert norm_opt["booking_url"] == "https://hoshinoya.example.com/kyoto"
+
+    # Reject javascript: URL
+    bad_url_opt = normalize_extracted_option({"title": "Test", "booking_url": "javascript:alert(1)"})
+    assert bad_url_opt["booking_url"] == ""
+
+    cfg = _make_settings(tmp_path)
+    extractor = FakeExtractor()
+    app = create_travel_app(cfg, runner=FakeRunner(), extractor=extractor)
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    alice = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Kyoto Fall", "member_emails": ["alice@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # 1. Text snippet extraction for target=option (no file upload required)
+    extractor.next_result = {
+        "title": "Hotel The Mitsui Kyoto",
+        "subtitle": "Nakagyo Ward",
+        "location": "Nijo Castle front, Kyoto",
+        "estimated_cost": 520,
+        "currency": "USD",
+        "booking_url": "https://mitsui.example.com",
+        "notes": "Thermal spring spa, free cancellation",
+    }
+    res_txt = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        data={
+            "target": "option",
+            "stage": "accommodations",
+            "template_type": "stay_comparison",
+            "snippet_text": "Hotel The Mitsui Kyoto — Nakagyo Ward, $520/night, thermal spring spa",
+        },
+    )
+    assert res_txt.status_code == 200
+    data_txt = res_txt.json()
+    assert data_txt["upload"] is None
+    assert data_txt["extracted"]["title"] == "Hotel The Mitsui Kyoto"
+    assert data_txt["extracted"]["estimated_cost"] == 520.0
+    assert extractor.calls[-1]["target"] == "option"
+    assert extractor.calls[-1]["trip_context"]["template_type"] == "stay_comparison"
+    assert "Mitsui" in extractor.calls[-1]["snippet_text"]
+
+    # 2. Screenshot extraction for target=option saves upload and extracts fields
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    extractor.next_result = {
+        "title": "Osteria Mozza",
+        "subtitle": "Highland Ave",
+        "estimated_cost": 120,
+        "currency": "USD",
+        "notes": "Tasting menu reservation recommended",
+    }
+    res_img = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        files={"file": ("osteria.png", tiny_png, "image/png")},
+        data={"target": "option", "stage": "schedule", "template_type": "activity_food_shortlist"},
+    )
+    assert res_img.status_code == 200
+    assert res_img.json()["upload"] is not None
+    assert res_img.json()["extracted"]["title"] == "Osteria Mozza"
+
+    # 3. Empty request (no file, existing_filename, or snippet_text) returns 400
+    res_empty = alice.post(
+        f"/api/trips/{tid}/extract-booking",
+        headers=CSRF_HEADERS,
+        data={"target": "option"},
+    )
+    assert res_empty.status_code == 400

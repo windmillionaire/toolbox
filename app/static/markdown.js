@@ -89,6 +89,29 @@ function isBlockStarter(line) {
   return false;
 }
 
+function copyTextFallback(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => execCopy(text));
+  }
+  return Promise.resolve(execCopy(text));
+}
+
+function execCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.append(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch {
+    // ignore
+  }
+  ta.remove();
+}
+
 export function renderMarkdown(container, source) {
   container.replaceChildren();
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
@@ -107,11 +130,27 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      const codeText = codeLines.join("\n");
+      const wrap = document.createElement("div");
+      wrap.className = "code-block-wrap";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "code-copy-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.setAttribute("aria-label", "Copy code block");
+      copyBtn.addEventListener("click", async () => {
+        await copyTextFallback(codeText);
+        copyBtn.textContent = "Copied ✓";
+        window.setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1600);
+      });
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = codeLines.join("\n");
+      code.textContent = codeText;
       pre.append(code);
-      container.append(pre);
+      wrap.append(copyBtn, pre);
+      container.append(wrap);
       continue;
     }
 
@@ -176,10 +215,12 @@ export function renderMarkdown(container, source) {
       const table = document.createElement("table");
       const thead = document.createElement("thead");
       const trH = document.createElement("tr");
+      const plainHeaders = [];
       for (const hText of headers) {
         const th = document.createElement("th");
         th.scope = "col";
         appendInline(th, hText);
+        plainHeaders.push((th.textContent || "").trim());
         trH.append(th);
       }
       thead.append(trH);
@@ -187,11 +228,13 @@ export function renderMarkdown(container, source) {
       const tbody = document.createElement("tbody");
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
         const tr = document.createElement("tr");
-        for (const cell of parseRow(lines[i])) {
+        const cells = parseRow(lines[i]);
+        cells.forEach((cell, colIdx) => {
           const td = document.createElement("td");
+          if (plainHeaders[colIdx]) td.dataset.label = plainHeaders[colIdx];
           appendInline(td, cell);
           tr.append(td);
-        }
+        });
         tbody.append(tr);
         i += 1;
       }

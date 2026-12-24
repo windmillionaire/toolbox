@@ -36,12 +36,12 @@ export function invalidateMapSize() {
 }
 
 const PIN_COLORS = {
-  destination: "#175c55",
-  stay: "#b85c2b",
-  food: "#c2410c",
-  sight: "#1d4ed8",
-  experience: "#7c3aed",
-  default: "#175c55",
+  destination: "#a84624",
+  stay: "#1e4e79",
+  food: "#9e5210",
+  sight: "#1b6e3c",
+  experience: "#7d2e5c",
+  default: "#a84624",
 };
 
 export function renderLeafletMap(container, points, { polylines = [] } = {}) {
@@ -89,7 +89,7 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
     );
     if (coords.length >= 2) {
       L.polyline(coords, {
-        color: line.color || "#175c55",
+        color: line.color || "#a84624",
         weight: 3,
         opacity: 0.75,
         dashArray: line.dashed ? "6 6" : undefined,

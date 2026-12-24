@@ -1,11 +1,15 @@
-import { formatDateRange, formatMoney, formatPlainDate, formatRelativeTime } from "/static/dates.js";
+import { formatDateRange, formatMoney, formatPlainDate, formatRelativeTime } from "/static/dates.js?v=4";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
+const CHECKLIST_STATE_KEY = "travel_plan_checklist_state_v1";
+const CHECKLIST_QUEUE_KEY = "travel_plan_checklist_queue_v1";
 
 const rootEl = document.getElementById("plan-root");
 const badgeEl = document.getElementById("offline-badge");
 const saveBtn = document.getElementById("save-offline-btn");
+const icsLink = document.getElementById("plan-ics-link");
+const tripSwitcher = document.getElementById("plan-trip-switcher");
 const wakeLink = document.getElementById("wake-sync-link");
 const printBtn = document.getElementById("print-btn");
 const toastEl = document.getElementById("plan-toast");
@@ -124,10 +128,148 @@ async function triggerOfflineCache(plan) {
   showToast(`Saved offline copy (${uploadUrls.length} attachment${uploadUrls.length === 1 ? "" : "s"} cached).`);
 }
 
+function readJsonStorage(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function writeJsonStorage(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function checklistItemKey(artifactId, groupId, itemId) {
+  return `${artifactId}:${groupId}:${itemId}`;
+}
+
+function getLocalChecklistOverrides(tripId) {
+  const all = readJsonStorage(CHECKLIST_STATE_KEY);
+  return all[tripId] || {};
+}
+
+function setLocalChecklistOverride(tripId, artifactId, groupId, itemId, checked) {
+  const all = readJsonStorage(CHECKLIST_STATE_KEY);
+  all[tripId] = all[tripId] || {};
+  all[tripId][checklistItemKey(artifactId, groupId, itemId)] = {
+    checked: Boolean(checked),
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonStorage(CHECKLIST_STATE_KEY, all);
+}
+
+function enqueueChecklistToggle(tripId, artifactId, groupId, itemId, checked) {
+  const all = readJsonStorage(CHECKLIST_QUEUE_KEY);
+  const queue = Array.isArray(all[tripId]) ? all[tripId] : [];
+  const k = checklistItemKey(artifactId, groupId, itemId);
+  const filtered = queue.filter((e) => checklistItemKey(e.artifactId, e.groupId, e.itemId) !== k);
+  filtered.push({ artifactId, groupId, itemId, checked: Boolean(checked) });
+  all[tripId] = filtered;
+  writeJsonStorage(CHECKLIST_QUEUE_KEY, all);
+}
+
+function dequeueChecklistToggle(tripId, artifactId, groupId, itemId) {
+  const all = readJsonStorage(CHECKLIST_QUEUE_KEY);
+  const queue = Array.isArray(all[tripId]) ? all[tripId] : [];
+  const k = checklistItemKey(artifactId, groupId, itemId);
+  const remaining = queue.filter((e) => checklistItemKey(e.artifactId, e.groupId, e.itemId) !== k);
+  if (remaining.length) all[tripId] = remaining;
+  else delete all[tripId];
+  writeJsonStorage(CHECKLIST_QUEUE_KEY, all);
+
+  if (!remaining.some((e) => checklistItemKey(e.artifactId, e.groupId, e.itemId) === k)) {
+    const ov = readJsonStorage(CHECKLIST_STATE_KEY);
+    if (ov[tripId]) {
+      delete ov[tripId][k];
+      if (!Object.keys(ov[tripId]).length) delete ov[tripId];
+      writeJsonStorage(CHECKLIST_STATE_KEY, ov);
+    }
+  }
+}
+
+async function syncSingleChecklistToggle(tripId, { artifactId, groupId, itemId, checked }) {
+  const resp = await fetch(
+    `/api/trips/${encodeURIComponent(tripId)}/artifacts/${encodeURIComponent(artifactId)}/checklist-item`,
+    {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "TravelPlanner",
+      },
+      body: JSON.stringify({ group_id: groupId, item_id: itemId, checked: Boolean(checked) }),
+    },
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  dequeueChecklistToggle(tripId, artifactId, groupId, itemId);
+  return resp.json();
+}
+
+async function flushChecklistQueue(tripId, { silent = false } = {}) {
+  const all = readJsonStorage(CHECKLIST_QUEUE_KEY);
+  const queue = Array.isArray(all[tripId]) ? [...all[tripId]] : [];
+  if (!queue.length) return 0;
+  let synced = 0;
+  for (const entry of queue) {
+    try {
+      await syncSingleChecklistToggle(tripId, entry);
+      synced += 1;
+    } catch {
+      break;
+    }
+  }
+  if (synced > 0) {
+    if (!silent) showToast(`Synced ${synced} checklist update${synced === 1 ? "" : "s"}.`);
+    if (currentPlan && currentPlan.trip.id === tripId) {
+      const uploadUrls = (currentPlan.offline_uploads || []).map((u) => u.url);
+      navigator.serviceWorker?.ready?.then((reg) => {
+        const w = reg?.active || navigator.serviceWorker.controller;
+        if (w) w.postMessage({ type: "CACHE_TRIP_PLAN", tripId, uploadUrls });
+      }).catch(() => {});
+    }
+  }
+  return synced;
+}
+
+async function populateTripSwitcher(activeTripId) {
+  if (!tripSwitcher) return;
+  const savedMap = readLocalSavedIndex();
+  const merged = new Map();
+  for (const t of Object.values(savedMap)) merged.set(t.id, t);
+  try {
+    const res = await fetch("/api/plan/index", { credentials: "same-origin" });
+    if (res.ok) {
+      const data = await res.json();
+      for (const t of data.trips || []) merged.set(t.id, { ...merged.get(t.id), ...t });
+    }
+  } catch {
+    // offline: rely on locally saved trips
+  }
+  const list = Array.from(merged.values());
+  if (list.length < 2) {
+    tripSwitcher.hidden = true;
+    return;
+  }
+  tripSwitcher.replaceChildren();
+  for (const t of list) {
+    const opt = new Option(t.title || "Trip", t.id);
+    if (t.id === activeTripId) opt.selected = true;
+    tripSwitcher.append(opt);
+  }
+  tripSwitcher.hidden = false;
+}
+
 function renderTripIndex(trips, isOffline) {
   rootEl.replaceChildren();
   saveBtn.hidden = true;
   printBtn.hidden = true;
+  if (icsLink) icsLink.hidden = true;
+  if (tripSwitcher) tripSwitcher.hidden = true;
 
   const savedMap = readLocalSavedIndex();
   const merged = new Map();
@@ -191,6 +333,10 @@ function renderTripDossier(plan) {
   rootEl.replaceChildren();
   saveBtn.hidden = false;
   printBtn.hidden = false;
+  if (icsLink) {
+    icsLink.href = `/api/trips/${encodeURIComponent(plan.trip.id)}/export.ics`;
+    icsLink.hidden = false;
+  }
 
   const { trip, legs = [], decisions = {}, days = [], ideas_pool = [], checklists = [], cost_rollup = {}, offline_uploads = [] } = plan;
 
@@ -362,23 +508,69 @@ function renderTripDossier(plan) {
     rootEl.append(el("section", { className: "card" }, el("h2", { className: "section-title", textContent: "Saved Ideas Pool (Unscheduled)" }), grid));
   }
 
-  // 6. Prep Checklists
+  // 6. Interactive Offline Prep Checklists
+  const localOverrides = getLocalChecklistOverrides(trip.id);
   for (const cl of checklists) {
+    const countPill = el("span", { className: "chip num" });
+    const updateCount = () => {
+      let total = 0;
+      let done = 0;
+      for (const grp of cl.groups || []) {
+        for (const item of grp.items || []) {
+          total += 1;
+          if (item.checked) done += 1;
+        }
+      }
+      countPill.textContent = `${done}/${total} checked`;
+      countPill.classList.toggle("booked", total > 0 && done === total);
+    };
+
     const card = el("section", { className: "card" },
-      el("h2", { className: "section-title", textContent: cl.title || "Prep Checklist" }),
+      el("div", { className: "checklist-head-row" },
+        el("h2", { className: "section-title", style: "margin:0", textContent: cl.title || "Prep Checklist" }),
+        countPill,
+      ),
     );
     for (const grp of cl.groups || []) {
       const ul = el("ul", { className: "checklist-list" });
       for (const item of grp.items || []) {
-        ul.append(
-          el("li", {
-            className: item.checked ? "checked" : "",
-            textContent: `${item.checked ? "☑" : "☐"} ${item.text}${item.due_timing ? ` (${item.due_timing})` : ""}`,
-          }),
+        const k = checklistItemKey(cl.id, grp.id, item.id);
+        if (localOverrides[k] !== undefined) {
+          item.checked = Boolean(localOverrides[k].checked);
+        }
+        const li = el("li", { className: item.checked ? "checked" : "" });
+        const cb = el("input", { type: "checkbox" });
+        cb.checked = Boolean(item.checked);
+        cb.addEventListener("change", async () => {
+          const nextChecked = cb.checked;
+          item.checked = nextChecked;
+          li.classList.toggle("checked", nextChecked);
+          updateCount();
+          setLocalChecklistOverride(trip.id, cl.id, grp.id, item.id, nextChecked);
+          enqueueChecklistToggle(trip.id, cl.id, grp.id, item.id, nextChecked);
+          try {
+            await syncSingleChecklistToggle(trip.id, {
+              artifactId: cl.id,
+              groupId: grp.id,
+              itemId: item.id,
+              checked: nextChecked,
+            });
+          } catch {
+            showToast("Saved locally — will sync when online.");
+          }
+        });
+        const textWrap = el("span", { className: "checklist-text" },
+          document.createTextNode(item.text),
+          item.due_timing || item.notes
+            ? el("span", { className: "checklist-meta", textContent: [item.due_timing, item.notes].filter(Boolean).join(" · ") })
+            : null,
         );
+        li.append(el("label", { className: "checklist-row" }, cb, textWrap));
+        ul.append(li);
       }
       card.append(el("div", { style: "margin-bottom:0.75rem" }, el("strong", { textContent: grp.name }), ul));
     }
+    updateCount();
     rootEl.append(card);
   }
 
@@ -411,6 +603,14 @@ async function init() {
     if (currentPlan) triggerOfflineCache(currentPlan);
   });
   printBtn.addEventListener("click", () => window.print());
+  tripSwitcher?.addEventListener("change", () => {
+    if (tripSwitcher.value) {
+      window.location.href = `/plan/${encodeURIComponent(tripSwitcher.value)}`;
+    }
+  });
+  window.addEventListener("online", () => {
+    if (currentPlan?.trip?.id) flushChecklistQueue(currentPlan.trip.id);
+  });
 
   const parts = window.location.pathname.split("/").filter(Boolean);
   const tripId = parts.length >= 2 && parts[0] === "plan" ? decodeURIComponent(parts[1]) : "";
@@ -459,7 +659,9 @@ async function init() {
     recordLocalSavedTrip(plan);
     setStatus(fromCache ? "cached" : "live", plan.generated_at);
     renderTripDossier(plan);
+    populateTripSwitcher(tripId);
     if (!fromCache) {
+      flushChecklistQueue(tripId, { silent: false });
       // Automatically warm SW cache for any offline-flagged confirmations
       const uploadUrls = (plan.offline_uploads || []).map((u) => u.url);
       navigator.serviceWorker?.ready?.then((reg) => {

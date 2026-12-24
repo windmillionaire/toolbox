@@ -1020,6 +1020,11 @@ def apply_plan_updates_to_db(
         ((it.get("day_date") or ""), (it.get("title") or "").strip().lower()): it
         for it in existing_items
     }
+    pool_by_title = {
+        (it.get("title") or "").strip().lower(): it
+        for it in existing_items
+        if not (it.get("day_date") or "") and it.get("day_index") is None
+    }
     for spec in payload.get("schedule_items") or []:
         leg_id = _match_leg_id(
             all_legs,
@@ -1027,10 +1032,18 @@ def apply_plan_updates_to_db(
             fallback_single=True,
             day_date=spec.get("day_date", ""),
         )
-        ikey = (spec.get("day_date", ""), spec["title"].strip().lower())
+        title_key = spec["title"].strip().lower()
+        ikey = (spec.get("day_date", ""), title_key)
         existing_it = by_item_key.get(ikey)
+        promoted_from_pool = False
+        if existing_it is None and spec.get("day_date"):
+            existing_it = pool_by_title.pop(title_key, None)
+            if existing_it is not None:
+                promoted_from_pool = True
         if existing_it:
             upd_it: dict[str, Any] = {"booking_status": spec["booking_status"]}
+            if promoted_from_pool and spec.get("day_date"):
+                upd_it["day_date"] = spec["day_date"]
             if leg_id:
                 upd_it["leg_id"] = leg_id
             if spec.get("day_index") is not None:

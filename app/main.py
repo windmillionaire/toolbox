@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import shutil
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import sentry_sdk
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -22,7 +23,7 @@ from app.auth import (
     TokenSigner,
     verify_google_credential,
 )
-from app.config import Settings, load_settings
+from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import STAGES, Database
 from app.events import TripEventHub
 from app.exports import (
@@ -30,6 +31,11 @@ from app.exports import (
     build_offline_plan_payload,
     compute_cost_rollup,
     resolve_trip_days,
+)
+from app.extractor import (
+    SUPPORTED_EXTRACT_MIMES,
+    ExtractionError,
+    GeminiBookingExtractor,
 )
 from app.prompts import (
     build_generate_artifact_prompts,
@@ -102,6 +108,21 @@ class LegUpdateRequest(BaseModel):
 
 class ShiftDatesRequest(BaseModel):
     start_date: str
+    shift_schedule_items: bool = False
+
+
+class LegReorderRequest(BaseModel):
+    leg_ids: list[str]
+
+
+class ScheduleReorderRequest(BaseModel):
+    item_ids: list[str]
+
+
+class ChecklistToggleRequest(BaseModel):
+    group_id: str
+    item_id: str
+    checked: bool
 
 
 class TripCreateRequest(BaseModel):
@@ -303,11 +324,13 @@ def _compute_dated_legs(legs_specs: list[dict[str, Any]], start_date_str: str) -
 def create_travel_app(
     settings: Settings | None = None,
     runner: Any | None = None,
+    extractor: Any | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
     agent_runner = runner or DockerAgyRunner(cfg)
+    booking_extractor = extractor or GeminiBookingExtractor(cfg)
     event_hub = TripEventHub()
 
     app = FastAPI(title="Travel Planner", docs_url=None, redoc_url=None)
@@ -532,8 +555,16 @@ def create_travel_app(
             k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
         }
         use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
+        suite = get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="travel",
+        )
+        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "user": user,
+            "suite": suite,
             "usage": usage,
             "monthly_limit": limits["member_monthly_token_limit"] if user["role"] == "member" else 0,
             "limits": limits,
@@ -785,6 +816,18 @@ def create_travel_app(
         event_hub.publish(trip_id, "schedule_updated", bundle)
         return {"ok": True, **bundle}
 
+    @app.post("/api/trips/{trip_id}/legs/reorder", dependencies=[Depends(require_csrf)])
+    def reorder_legs(
+        trip_id: str,
+        body: LegReorderRequest,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, admin)
+        db.reorder_legs(trip_id, body.leg_ids)
+        bundle = _schedule_bundle(trip_id)
+        event_hub.publish(trip_id, "schedule_updated", bundle)
+        return bundle
+
     @app.post("/api/trips/{trip_id}/legs/shift-dates", dependencies=[Depends(require_csrf)])
     def shift_leg_dates(
         trip_id: str,
@@ -795,12 +838,40 @@ def create_travel_app(
         legs = db.list_legs(trip_id)
         if not legs:
             raise HTTPException(status_code=400, detail="Add at least one trip stop first.")
-        dated = _compute_dated_legs(legs, body.start_date)
+
+        old_first_start: date | None = None
+        for leg in legs:
+            raw_old = (leg.get("start_date") or "").strip()
+            if len(raw_old) == 10:
+                try:
+                    old_first_start = date.fromisoformat(raw_old)
+                    break
+                except ValueError:
+                    continue
+
+        new_first_start: date | None = None
+        raw_new = (body.start_date or "").strip()
+        if len(raw_new) == 10:
+            try:
+                new_first_start = date.fromisoformat(raw_new)
+            except ValueError:
+                new_first_start = None
+        if new_first_start is None:
+            raise HTTPException(status_code=400, detail="Valid YYYY-MM-DD start_date required.")
+
+        dated = _compute_dated_legs(legs, raw_new)
         for leg in dated:
             db.update_leg(trip_id, leg["id"], start_date=leg["start_date"], end_date=leg["end_date"])
+
+        shifted_items_count = 0
+        if body.shift_schedule_items and old_first_start is not None:
+            delta_days = (new_first_start - old_first_start).days
+            if delta_days != 0:
+                shifted_items_count = db.shift_schedule_item_dates(trip_id, delta_days)
+
         bundle = _schedule_bundle(trip_id)
         event_hub.publish(trip_id, "schedule_updated", bundle)
-        return bundle
+        return {"shifted_items_count": shifted_items_count, **bundle}
 
     # ── Canonical Decisions (Admin Lock / Unlock) ────────────────────────
 
@@ -1006,6 +1077,38 @@ def create_travel_app(
         event_hub.publish(trip_id, "artifact_updated", {"artifact": updated})
         return {"artifact": updated}
 
+    @app.patch(
+        "/api/trips/{trip_id}/artifacts/{artifact_id}/checklist-item",
+        dependencies=[Depends(require_csrf)],
+    )
+    def toggle_checklist_item_atomic(
+        trip_id: str,
+        artifact_id: str,
+        body: ChecklistToggleRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, user)
+        existing = db.get_artifact(trip_id, artifact_id)
+        if not existing or existing["template_type"] != "prep_checklist":
+            raise HTTPException(status_code=404, detail="Checklist board not found.")
+        next_data = json.loads(json.dumps(existing.get("data") or {}))
+        found = False
+        for grp in next_data.get("groups") or []:
+            if grp.get("id") == body.group_id:
+                for it in grp.get("items") or []:
+                    if it.get("id") == body.item_id:
+                        it["checked"] = bool(body.checked)
+                        found = True
+                        break
+        if not found:
+            raise HTTPException(status_code=404, detail="Checklist item not found.")
+        updated = db.update_artifact_data(trip_id, artifact_id, data=next_data)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Checklist board not found.")
+        ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+        event_hub.publish(trip_id, "artifact_updated", {"artifact": updated})
+        return {"artifact": updated}
+
     @app.delete("/api/trips/{trip_id}/artifacts/{artifact_id}", dependencies=[Depends(require_csrf)])
     def delete_artifact(
         trip_id: str,
@@ -1107,12 +1210,33 @@ def create_travel_app(
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
         require_trip(trip_id, user)
-        item = db.create_schedule_item(
-            trip_id=trip_id,
-            created_by_email=user["email"],
-            created_by_name=user["name"],
-            **body.model_dump(),
-        )
+        # If promoting an option that is already sitting unscheduled in Ideas Pool, update in place
+        existing_pool_match: dict[str, Any] | None = None
+        if body.source_artifact_id and body.source_option_id and (body.day_date or body.day_index is not None):
+            for candidate in db.list_schedule_items(trip_id):
+                if (
+                    candidate.get("source_artifact_id") == body.source_artifact_id
+                    and candidate.get("source_option_id") == body.source_option_id
+                    and not candidate.get("day_date")
+                    and candidate.get("day_index") is None
+                ):
+                    existing_pool_match = candidate
+                    break
+
+        if existing_pool_match:
+            item = db.update_schedule_item(
+                trip_id,
+                existing_pool_match["id"],
+                **body.model_dump(exclude={"source_artifact_id", "source_option_id"}),
+            )
+            assert item is not None
+        else:
+            item = db.create_schedule_item(
+                trip_id=trip_id,
+                created_by_email=user["email"],
+                created_by_name=user["name"],
+                **body.model_dump(),
+            )
         bundle = _schedule_bundle(trip_id)
         event_hub.publish(trip_id, "schedule_updated", bundle)
         return {"item": item, **bundle}
@@ -1153,6 +1277,18 @@ def create_travel_app(
         event_hub.publish(trip_id, "schedule_updated", bundle)
         return {"ok": True, **bundle}
 
+    @app.post("/api/trips/{trip_id}/schedule/reorder", dependencies=[Depends(require_csrf)])
+    def reorder_schedule_items_route(
+        trip_id: str,
+        body: ScheduleReorderRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, user)
+        db.reorder_schedule_items(trip_id, body.item_ids)
+        bundle = _schedule_bundle(trip_id)
+        event_hub.publish(trip_id, "schedule_updated", bundle)
+        return bundle
+
     @app.post("/api/trips/{trip_id}/schedule/items/{item_id}/comments", dependencies=[Depends(require_csrf)])
     def add_schedule_comment(
         trip_id: str,
@@ -1175,6 +1311,31 @@ def create_travel_app(
         bundle = _schedule_bundle(trip_id)
         event_hub.publish(trip_id, "schedule_updated", bundle)
         return {"comment": comment, **bundle}
+
+    @app.delete(
+        "/api/trips/{trip_id}/schedule/items/{item_id}/comments/{comment_id}",
+        dependencies=[Depends(require_csrf)],
+    )
+    def delete_schedule_comment(
+        trip_id: str,
+        item_id: str,
+        comment_id: str,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        require_trip(trip_id, user)
+        if not db.get_schedule_item(trip_id, item_id):
+            raise HTTPException(status_code=404, detail="Schedule item not found.")
+        ok = db.delete_schedule_comment(
+            item_id=item_id,
+            comment_id=comment_id,
+            requester_email=user["email"],
+            requester_role=user["role"],
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="Comment not found or not permitted.")
+        bundle = _schedule_bundle(trip_id)
+        event_hub.publish(trip_id, "schedule_updated", bundle)
+        return {"ok": True, **bundle}
 
     @app.post("/api/trips/{trip_id}/schedule/items/{item_id}/approvals/toggle", dependencies=[Depends(require_csrf)])
     def toggle_schedule_approval(
@@ -1448,6 +1609,121 @@ def create_travel_app(
         (cfg.trips_dir / trip_id / "uploads" / deleted["filename"]).unlink(missing_ok=True)
         event_hub.publish(trip_id, "uploads_updated", {"uploads": db.list_uploads(trip_id)})
         return {"ok": True}
+
+    @app.post("/api/trips/{trip_id}/extract-booking", dependencies=[Depends(require_csrf)])
+    async def extract_booking_from_screenshot(
+        trip_id: str,
+        file: Annotated[UploadFile | None, File()] = None,
+        existing_filename: Annotated[str, Form()] = "",
+        snippet_text: Annotated[str, Form()] = "",
+        target: Annotated[str, Form()] = "schedule",
+        stage: Annotated[str, Form()] = "",
+        template_type: Annotated[str, Form()] = "",
+        existing_title: Annotated[str, Form()] = "",
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        trip = require_trip(trip_id, user)
+        _check_member_budget(user)
+        trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+
+        upload_record: dict[str, Any] | None = None
+        file_bytes = b""
+        mime = ""
+        clean_snippet = snippet_text.strip()[:8000]
+        if file is not None and file.filename is not None:
+            raw = await file.read()
+            try:
+                saved_name, mime, size = save_upload(trip_dir, file.filename or "screenshot.png", raw)
+            except UploadError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if mime not in SUPPORTED_EXTRACT_MIMES:
+                (trip_dir / "uploads" / saved_name).unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please paste or select an image (PNG, JPEG, WebP, GIF, HEIC) or PDF confirmation.",
+                )
+            saved_path = (trip_dir / "uploads" / saved_name).resolve()
+            file_bytes = saved_path.read_bytes()
+            upload_record = db.add_upload(
+                trip_id=trip_id,
+                uploaded_by_email=user["email"],
+                uploaded_by_name=user["name"],
+                filename=saved_name,
+                original_name=file.filename or saved_name,
+                mime_type=mime,
+                size_bytes=size,
+                offline_include=True,
+            )
+            all_uploads = db.list_uploads(trip_id)
+            event_hub.publish(trip_id, "uploads_updated", {"uploads": all_uploads})
+        elif existing_filename.strip():
+            clean_name = existing_filename.strip()
+            if "/" in clean_name or "\\" in clean_name or ".." in clean_name or clean_name.startswith("."):
+                raise HTTPException(status_code=400, detail="Invalid filename.")
+            uploads_root = (cfg.trips_dir / trip_id / "uploads").resolve()
+            candidate = (uploads_root / clean_name).resolve()
+            try:
+                candidate.relative_to(uploads_root)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="Invalid path.") from exc
+            if not candidate.is_file():
+                raise HTTPException(status_code=404, detail="Attached file not found.")
+            all_uploads = db.list_uploads(trip_id)
+            upload_record = next((u for u in all_uploads if u["filename"] == clean_name), None)
+            mime = (
+                upload_record["mime_type"]
+                if upload_record and upload_record.get("mime_type")
+                else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
+            )
+            if mime not in SUPPORTED_EXTRACT_MIMES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selected attachment is not an image or PDF that Helium can read.",
+                )
+            file_bytes = candidate.read_bytes()
+        elif clean_snippet:
+            all_uploads = db.list_uploads(trip_id)
+        else:
+            raise HTTPException(status_code=400, detail="Paste or choose a screenshot, PDF, or text snippet first.")
+
+        legs = db.list_legs(trip_id)
+        decisions = db.list_decisions(trip_id)
+        schedule_items = db.list_schedule_items(trip_id)
+        days = resolve_trip_days(legs, decisions, schedule_items)
+        trip_context = {
+            "trip_title": trip.get("title", ""),
+            "legs": legs,
+            "days": days,
+            "stage": stage.strip(),
+            "template_type": template_type.strip(),
+            "existing_title": existing_title.strip()[:160],
+        }
+
+        extract_kwargs: dict[str, Any] = {
+            "raw_bytes": file_bytes,
+            "mime_type": mime,
+            "target": target.strip().lower(),
+            "trip_context": trip_context,
+        }
+        if clean_snippet and not file_bytes:
+            extract_kwargs["snippet_text"] = clean_snippet
+
+        try:
+            result = await asyncio.to_thread(
+                booking_extractor.extract,
+                **extract_kwargs,
+            )
+        except ExtractionError as exc:
+            status_code = 503 if "GEMINI_API_KEY" in str(exc) else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+        return {
+            "extracted": result["extracted"],
+            "model": result.get("model", "gemini-helium"),
+            "usage": result.get("usage", {}),
+            "upload": upload_record,
+            "uploads": all_uploads,
+        }
 
     # ── Shared Multi-Speaker AI Chat & Artifact Generation ───────────────
 

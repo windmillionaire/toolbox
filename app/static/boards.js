@@ -1,8 +1,45 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=4";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=4";
+
+const NO_AUTOFILL_ATTRS = Object.freeze({
+  autocomplete: "off",
+  "data-1p-ignore": "true",
+  "data-lpignore": "true",
+  "data-bwignore": "true",
+  "data-form-type": "other",
+});
+
+const SKIP_AUTOFILL_INPUT_TYPES = new Set([
+  "hidden",
+  "submit",
+  "button",
+  "reset",
+  "checkbox",
+  "radio",
+  "file",
+  "range",
+  "color",
+]);
+
+function disableAutofill(node, attrs = {}) {
+  if (!node || attrs?.["data-auth-form"] === "true") return node;
+  const tag = node.tagName?.toLowerCase();
+  if (tag === "form") {
+    node.setAttribute("autocomplete", "off");
+  } else if (tag === "textarea") {
+    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
+  } else if (tag === "input") {
+    const inputType = String(attrs?.type || "text").toLowerCase();
+    if (!SKIP_AUTOFILL_INPUT_TYPES.has(inputType)) {
+      for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
+    }
+  }
+  return node;
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
+  disableAutofill(node, attrs);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "className") node.className = v;
@@ -86,14 +123,6 @@ export function authorColor(email = "") {
   }
   return AUTHOR_PALETTE[Math.abs(hash) % AUTHOR_PALETTE.length];
 }
-
-const NO_AUTOFILL_ATTRS = {
-  autocomplete: "off",
-  "data-1p-ignore": "true",
-  "data-lpignore": "true",
-  "data-bwignore": "true",
-  "data-form-type": "other",
-};
 
 export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }) {
   const box = el("div", { className: "quick-ask-box" });
@@ -236,7 +265,7 @@ function buildMapPointsForArtifact(artifact) {
       }
     }
   } else if (tpl === "route_options") {
-    const palette = ["#175c55", "#b85c2b", "#1d4ed8", "#7c3aed"];
+    const palette = ["#a84624", "#1e4e79", "#1b6e3c", "#7d2e5c"];
     (data.options || []).forEach((route, idx) => {
       const coords = [];
       for (const leg of route.legs || []) {
@@ -297,10 +326,47 @@ function buildMapPointsForArtifact(artifact) {
           });
         }
       }
-      if (coords.length >= 2) polylines.push({ coords, color: "#175c55" });
+      if (coords.length >= 2) polylines.push({ coords, color: "#a84624" });
     }
   }
   return { points, polylines };
+}
+
+export function findLinkedScheduleItem(artifactId, opt, scheduleItems = []) {
+  if (!opt || !scheduleItems?.length) return null;
+  const optId = opt.id || "";
+  const rank = (it) => {
+    if (it.booking_status === "booked" && (it.day_date || it.day_index !== null)) return 4;
+    if (it.day_date || it.day_index !== null) return 3;
+    if (it.booking_status === "booked") return 2;
+    return 1;
+  };
+  let best = null;
+  if (artifactId && optId) {
+    for (const it of scheduleItems) {
+      if (it.source_artifact_id === artifactId && it.source_option_id === optId) {
+        if (!best || rank(it) > rank(best)) best = it;
+      }
+    }
+  }
+  if (best) return best;
+  const targetTitle = String(opt.name || opt.title || "").trim().toLowerCase();
+  if (!targetTitle) return null;
+  for (const it of scheduleItems) {
+    if (String(it.title || "").trim().toLowerCase() === targetTitle) {
+      if (!best || rank(it) > rank(best)) best = it;
+    }
+  }
+  return best;
+}
+
+export function countUnscheduledShortlistOptions(artifact, scheduleItems = []) {
+  const opts = artifact?.data?.options || [];
+  let remaining = 0;
+  for (const opt of opts) {
+    if (!findLinkedScheduleItem(artifact.id, opt, scheduleItems)) remaining += 1;
+  }
+  return remaining;
 }
 
 export function renderStageBoard(container, state, callbacks) {
@@ -314,6 +380,8 @@ export function renderStageBoard(container, state, callbacks) {
     legs = [],
     decisions = [],
     artifacts = [],
+    scheduleItems = [],
+    days = [],
     activeArtifactId = "",
     viewMode = "list",
   } = state;
@@ -345,7 +413,6 @@ export function renderStageBoard(container, state, callbacks) {
   const stageArtifacts = artifacts.filter((a) => a.stage === stage);
   const activeArt =
     stageArtifacts.find((a) => a.id === activeArtifactId)
-    || artifacts.find((a) => a.id === activeArtifactId)
     || stageArtifacts[0]
     || null;
 
@@ -380,24 +447,54 @@ export function renderStageBoard(container, state, callbacks) {
     const legRow = el("div", { className: "legs-strip" });
     const legHeader = el("span", { className: "muted-small", textContent: "Trip stops:" });
     legRow.append(legHeader);
-    for (const leg of legs) {
+    legs.forEach((leg, idx) => {
       const range = formatDateRange(leg.start_date, leg.end_date);
+      const swapLegs = (dir) => {
+        const nextIdx = idx + dir;
+        if (nextIdx < 0 || nextIdx >= legs.length) return;
+        const ids = legs.map((l) => l.id);
+        [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
+        callbacks.reorderLegs(ids);
+      };
       legRow.append(
         el("span", { className: "leg-pill" },
           el("strong", { textContent: leg.name }),
           el("span", { className: "muted-small", textContent: range || (leg.nights ? `${leg.nights}n` : "") }),
+          isAdmin && legs.length > 1
+            ? el("button", {
+                type: "button",
+                className: "order-btn",
+                title: "Move stop earlier",
+                "aria-label": `Move ${leg.name} earlier`,
+                disabled: idx === 0,
+                textContent: "←",
+                onClick: () => swapLegs(-1),
+              })
+            : null,
+          isAdmin && legs.length > 1
+            ? el("button", {
+                type: "button",
+                className: "order-btn",
+                title: "Move stop later",
+                "aria-label": `Move ${leg.name} later`,
+                disabled: idx === legs.length - 1,
+                textContent: "→",
+                onClick: () => swapLegs(1),
+              })
+            : null,
           isAdmin
             ? el("button", {
                 type: "button",
                 className: "text-btn",
                 title: "Edit stop",
+                "aria-label": `Edit ${leg.name}`,
                 textContent: "✎",
                 onClick: () => callbacks.openLegDialog(leg),
               })
             : null,
         ),
       );
-    }
+    });
     if (isAdmin) {
       legRow.append(
         el("button", {
@@ -483,12 +580,14 @@ export function renderStageBoard(container, state, callbacks) {
     trip,
     legs,
     decisions,
+    scheduleItems,
+    days,
     viewMode,
     callbacks,
   });
 }
 
-export function renderArtifactDetail(container, artifact, { user, trip, legs, decisions, viewMode, callbacks }) {
+export function renderArtifactDetail(container, artifact, { user, trip, legs, decisions, scheduleItems = [], days = [], viewMode, callbacks }) {
   const isAdmin = user?.role === "admin";
   const tpl = artifact.template_type;
   const data = artifact.data || {};
@@ -530,7 +629,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         ? el("button", {
             type: "button",
             className: "ghost-btn small",
-            textContent: "+ Add Option",
+            textContent: tpl === "prep_checklist" ? "+ Add Item" : "+ Add Option",
             onClick: () => callbacks.openManualOptionDialog(artifact),
           })
         : null,
@@ -586,20 +685,40 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
           onChange: () => callbacks.toggleChecklistItem(artifact, grp.id, item.id, !item.checked),
         });
         card.append(
-          el("label", { className: "member-check-row", style: "cursor:pointer" },
-            chk,
-            el("div", { style: "flex:1" },
-              el("div", {
-                style: item.checked ? "text-decoration:line-through;opacity:0.65" : "",
-                textContent: item.text,
-              }),
-              (item.due_timing || item.notes)
-                ? el("div", { className: "muted-small", textContent: [item.due_timing, item.notes].filter(Boolean).join(" · ") })
+          el("div", { className: "checklist-row-wrap" },
+            el("label", { className: "member-check-row", style: "cursor:pointer" },
+              chk,
+              el("div", { style: "flex:1" },
+                el("div", {
+                  style: item.checked ? "text-decoration:line-through;opacity:0.65" : "",
+                  textContent: item.text,
+                }),
+                (item.due_timing || item.notes)
+                  ? el("div", { className: "muted-small", textContent: [item.due_timing, item.notes].filter(Boolean).join(" · ") })
+                  : null,
+              ),
+              item.link
+                ? el("a", { className: "tag-chip", href: item.link, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" })
                 : null,
             ),
-            item.link
-              ? el("a", { className: "tag-chip", href: item.link, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" })
-              : null,
+            el("div", { className: "checklist-item-actions" },
+              el("button", {
+                type: "button",
+                className: "ghost-btn small",
+                title: "Edit checklist item",
+                "aria-label": `Edit ${item.text}`,
+                textContent: "✎",
+                onClick: () => callbacks.openManualOptionDialog(artifact, { groupId: grp.id, item }),
+              }),
+              el("button", {
+                type: "button",
+                className: "ghost-btn small danger",
+                title: "Delete checklist item",
+                "aria-label": `Delete ${item.text}`,
+                textContent: "✕",
+                onClick: () => callbacks.deleteChecklistItem(artifact, grp.id, item),
+              }),
+            ),
           ),
         );
       }
@@ -639,14 +758,20 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       for (const blk of day.blocks || []) {
         const approvers = approvalsByOpt.get(blk.id) || [];
         const cmts = commentsByOpt.get(blk.id) || [];
+        const linkedBlk = findLinkedScheduleItem(artifact.id, blk, scheduleItems);
         const gurl = googleMapsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
         body.append(
           el("article", { className: "sched-item-card" },
             el("div", { className: "sched-item-top" },
-              el("div", {},
+              el("div", { className: "meta-row", style: "align-items:center" },
                 el("span", { className: "tag-chip", textContent: blk.start_time || blk.time_slot }),
-                " ",
                 el("strong", { textContent: blk.title }),
+                linkedBlk
+                  ? el("span", {
+                      className: `tag-chip ${linkedBlk.booking_status === "booked" ? "ok" : ""}`,
+                      textContent: linkedBlk.booking_status === "booked" ? "✓ Booked" : "✓ On Schedule",
+                    })
+                  : null,
               ),
               el("div", { className: "option-actions" },
                 renderVoteControls({
@@ -675,8 +800,43 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
     }
   } else {
     // Options-based boards (destination_comparison, route_options, flight_transit_matrix, stay_comparison, activity_food_shortlist)
+    const allOptions = data.options || [];
+    const activeOptions = [];
+    const handledShortlist = [];
+    if (tpl === "activity_food_shortlist") {
+      for (const opt of allOptions) {
+        const linked = findLinkedScheduleItem(artifact.id, opt, scheduleItems);
+        if (linked) handledShortlist.push({ opt, item: linked });
+        else activeOptions.push(opt);
+      }
+    } else {
+      activeOptions.push(...allOptions);
+    }
+
+    if (tpl === "activity_food_shortlist" && !activeOptions.length && handledShortlist.length) {
+      container.append(
+        el("section", { className: "option-card all-scheduled-card" },
+          el("div", { className: "option-head", style: "align-items:center" },
+            el("div", {},
+              el("strong", { textContent: "✓ Everything on this shortlist is now on your schedule" }),
+              el("div", {
+                className: "muted-small",
+                textContent: `${handledShortlist.length} item${handledShortlist.length === 1 ? "" : "s"} moved to your Timeline or Ideas Pool. Expand below to review or edit.`,
+              }),
+            ),
+            el("button", {
+              type: "button",
+              className: "primary-btn small",
+              textContent: "Open Timeline →",
+              onClick: () => callbacks.setScheduleSubTab("timeline"),
+            }),
+          ),
+        ),
+      );
+    }
+
     const grid = el("div", { className: "options-grid" });
-    for (const opt of data.options || []) {
+    for (const opt of activeOptions) {
       const approvers = approvalsByOpt.get(opt.id) || [];
       const cmts = commentsByOpt.get(opt.id) || [];
       const isDecided = decidedOptionIds.has(opt.id);
@@ -823,6 +983,22 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
           textContent: "💬 Ask AI",
           onClick: toggleOptionAsk,
         }),
+        el("button", {
+          type: "button",
+          className: "ghost-btn small",
+          title: `Edit ${titleText}`,
+          "aria-label": `Edit ${titleText}`,
+          textContent: "✎ Edit",
+          onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
+        }),
+        el("button", {
+          type: "button",
+          className: "ghost-btn small danger",
+          title: `Remove ${titleText}`,
+          "aria-label": `Remove ${titleText}`,
+          textContent: "✕",
+          onClick: () => callbacks.deleteBoardOption(artifact, opt),
+        }),
       );
 
       if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
@@ -840,7 +1016,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
           el("button", {
             type: "button",
             className: "primary-btn small",
-            textContent: "+ Add to Schedule / Pool",
+            textContent: "+ Schedule / Book",
             onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
           }),
         );
@@ -861,7 +1037,79 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       card.append(footer);
       grid.append(card);
     }
-    container.append(grid);
+    if (grid.childElementCount) container.append(grid);
+
+    if (handledShortlist.length) {
+      const hasPoolOnly = handledShortlist.some(({ item }) => !item.day_date && item.day_index === null);
+      const summaryLabel = hasPoolOnly
+        ? `Scheduled / In Pool (${handledShortlist.length})`
+        : `Scheduled & Booked (${handledShortlist.length})`;
+      const dayIndexByDate = new Map((days || []).filter((d) => d.day_date).map((d) => [d.day_date, d.day_index]));
+      const list = el("ul", { className: "handled-shortlist-list", role: "list" });
+
+      for (const { opt, item } of handledShortlist) {
+        const isScheduled = Boolean(item.day_date || item.day_index !== null);
+        const statusText = item.booking_status === "booked"
+          ? "✓ Booked"
+          : (isScheduled ? "Scheduled" : "In Ideas Pool");
+        const statusClass = item.booking_status === "booked"
+          ? "ok"
+          : (isScheduled ? "" : "warm");
+        const whenParts = [];
+        if (item.day_date) {
+          const dIdx = dayIndexByDate.get(item.day_date);
+          whenParts.push(dIdx ? `Day ${dIdx} · ${formatPlainDate(item.day_date)}` : formatPlainDate(item.day_date));
+        } else if (item.day_index !== null && item.day_index !== undefined) {
+          whenParts.push(`Day ${item.day_index}`);
+        } else {
+          whenParts.push("Ideas Pool");
+        }
+        if (item.start_time) {
+          whenParts.push(item.end_time ? `${item.start_time}–${item.end_time}` : item.start_time);
+        } else if (item.time_slot && item.time_slot !== "anytime") {
+          whenParts.push(item.time_slot);
+        }
+
+        const itemLabel = item.title || opt.name || opt.title || "Item";
+        list.append(
+          el("li", { className: "handled-shortlist-row" },
+            el("div", { className: "handled-shortlist-info" },
+              el("span", { className: `tag-chip ${statusClass}`, textContent: statusText }),
+              el("strong", { textContent: itemLabel }),
+              el("span", { className: "muted-small", textContent: whenParts.join(" · ") }),
+              item.confirmation_code
+                ? el("span", { className: "tag-chip", textContent: `Conf: ${item.confirmation_code}` })
+                : null,
+            ),
+            el("div", { className: "option-actions" },
+              el("button", {
+                type: "button",
+                className: "ghost-btn small",
+                textContent: isScheduled ? "View in Timeline" : "View in Pool",
+                onClick: () => callbacks.setScheduleSubTab(isScheduled ? "timeline" : "ideas"),
+              }),
+              el("button", {
+                type: "button",
+                className: "ghost-btn small",
+                "aria-label": `Edit ${itemLabel}`,
+                textContent: "Edit",
+                onClick: () => callbacks.openScheduleDialog(item),
+              }),
+            ),
+          ),
+        );
+      }
+
+      container.append(
+        el("details", { className: "handled-shortlist-details" },
+          el("summary", { className: "handled-shortlist-summary" },
+            el("span", { textContent: summaryLabel }),
+            el("span", { className: "muted-small", textContent: "Removed from active shortlist · click to view or edit" }),
+          ),
+          list,
+        ),
+      );
+    }
   }
 
   // Board-level discussion & global Ask AI
