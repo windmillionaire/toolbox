@@ -4,6 +4,15 @@
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const APP_KEY_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
   const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth"]);
+  const APP_ACCENT_KEYS = new Set([
+    "focus",
+    "health",
+    "portfolio",
+    "spending",
+    "study",
+    "travel",
+  ]);
+  const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
@@ -12,6 +21,7 @@
     status: { vm_status: "UNKNOWN", apps: {} },
     dirty: false,
     pendingDeleteKey: null,
+    gsiInitialized: false,
   };
 
   const els = {
@@ -170,6 +180,16 @@
     return fetch(url, { credentials: "same-origin", ...options, headers });
   }
 
+  function renderGoogleSignInButton() {
+    if (!window.google?.accounts?.id || els.signinView.hidden) return;
+    els.gsiSlot.textContent = "";
+    window.google.accounts.id.renderButton(els.gsiSlot, {
+      theme: darkMedia.matches ? "filled_black" : "outline",
+      size: "large",
+      width: 280,
+    });
+  }
+
   function renderGoogleSignIn() {
     const clientId = state.publicConfig.google_oauth_client_id;
     if (!clientId) {
@@ -178,39 +198,45 @@
       return;
     }
     if (!window.google?.accounts?.id) {
-      setTimeout(renderGoogleSignIn, 150);
+      if (!els.signinView.hidden) {
+        setTimeout(renderGoogleSignIn, 150);
+      }
       return;
     }
-    els.gsiSlot.textContent = "";
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async ({ credential }) => {
-        els.signinError.hidden = true;
-        try {
-          const resp = await apiFetch("/api/auth/google", {
-            method: "POST",
-            body: JSON.stringify({ credential }),
-          });
-          if (!resp.ok) {
-            const data = await resp.json().catch(() => ({}));
-            els.signinError.textContent = data.detail || "Sign-in failed.";
+    if (!state.gsiInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async ({ credential }) => {
+          els.signinError.hidden = true;
+          try {
+            const resp = await apiFetch("/api/auth/google", {
+              method: "POST",
+              body: JSON.stringify({ credential }),
+            });
+            if (!resp.ok) {
+              const data = await resp.json().catch(() => ({}));
+              els.signinError.textContent = data.detail || "Sign-in failed.";
+              els.signinError.hidden = false;
+              return;
+            }
+            state.session = await resp.json();
+            await enterAdminIfAllowed();
+          } catch {
+            els.signinError.textContent = "Network error while signing in.";
             els.signinError.hidden = false;
-            return;
           }
-          state.session = await resp.json();
-          await enterAdminIfAllowed();
-        } catch {
-          els.signinError.textContent = "Network error while signing in.";
-          els.signinError.hidden = false;
-        }
-      },
-    });
-    window.google.accounts.id.renderButton(els.gsiSlot, {
-      theme: "outline",
-      size: "large",
-      width: 280,
-    });
+        },
+      });
+      state.gsiInitialized = true;
+    }
+    renderGoogleSignInButton();
   }
+
+  darkMedia.addEventListener("change", () => {
+    if (!els.signinView.hidden && state.gsiInitialized) {
+      renderGoogleSignInButton();
+    }
+  });
 
   function updateVmBadge() {
     const vmStatus = state.status.vm_status || "UNKNOWN";
@@ -302,6 +328,8 @@
 
     const form = document.createElement("form");
     form.className = "add-email-form";
+    form.autocomplete = "off";
+    form.setAttribute("autocomplete", "off");
     form.noValidate = true;
 
     const inputId = `add-${appKey}-${roleKey}`;
@@ -391,6 +419,7 @@
 
   function suppressPasswordManagers(input) {
     input.autocomplete = "off";
+    input.setAttribute("autocomplete", "off");
     input.setAttribute("data-1p-ignore", "true");
     input.setAttribute("data-lpignore", "true");
     input.setAttribute("data-bwignore", "true");
@@ -577,11 +606,18 @@
     for (const [key, app] of entries) {
       const card = document.createElement("section");
       card.className = "admin-app-card";
+      card.dataset.appKey = key;
 
       const header = document.createElement("div");
       header.className = "admin-app-header";
 
       const h2 = document.createElement("h2");
+      if (APP_ACCENT_KEYS.has(key)) {
+        const swatch = document.createElement("span");
+        swatch.className = "app-accent-dot";
+        swatch.setAttribute("aria-hidden", "true");
+        h2.append(swatch);
+      }
       const nameSpan = document.createElement("span");
       nameSpan.textContent = app.name;
       const slugSpan = document.createElement("span");
@@ -762,6 +798,15 @@
     const description = String(fd.get("description") || "").trim();
     const url = String(fd.get("url") || "").trim().replace(/\/+$/, "");
     const rawHealth = String(fd.get("health_url") || "").trim().replace(/\/+$/, "");
+
+    const urlInput = els.addAppForm.elements.namedItem("url");
+    const healthInput = els.addAppForm.elements.namedItem("health_url");
+    if (urlInput && /\s/.test(url)) {
+      urlInput.setCustomValidity("App URL must not contain spaces.");
+    }
+    if (healthInput && rawHealth && /\s/.test(rawHealth)) {
+      healthInput.setCustomValidity("Health URL must not contain spaces.");
+    }
 
     const inputs = [...els.addAppForm.querySelectorAll("input")];
     let firstInvalid = null;

@@ -35,8 +35,14 @@ def normalize_email(raw: str) -> str:
 
 def _validate_url(raw: str, field_name: str) -> str:
     url = raw.strip().rstrip("/")
+    if not url:
+        raise ConfigValidationError(
+            f"{field_name} must be a valid https:// URL (or http://localhost for local dev)."
+        )
+    if any(ch.isspace() for ch in url):
+        raise ConfigValidationError(f"{field_name} must not contain whitespace.")
     parsed = urlparse(url)
-    if parsed.scheme == "https" and parsed.netloc:
+    if parsed.scheme == "https" and parsed.netloc and parsed.hostname:
         return url
     if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}:
         return url

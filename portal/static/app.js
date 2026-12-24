@@ -1,12 +1,23 @@
 (() => {
   "use strict";
 
+  const APP_ACCENT_KEYS = new Set([
+    "focus",
+    "health",
+    "portfolio",
+    "spending",
+    "study",
+    "travel",
+  ]);
+  const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
     session: null,
     status: { vm_status: "UNKNOWN", apps: {} },
     pollTimer: null,
     wakingTarget: null,
+    gsiInitialized: false,
   };
 
   const els = {
@@ -72,6 +83,16 @@
     return fetch(url, { credentials: "same-origin", ...options, headers });
   }
 
+  function renderGoogleSignInButton() {
+    if (!window.google?.accounts?.id || els.signinView.hidden) return;
+    els.gsiSlot.textContent = "";
+    window.google.accounts.id.renderButton(els.gsiSlot, {
+      theme: darkMedia.matches ? "filled_black" : "outline",
+      size: "large",
+      width: 280,
+    });
+  }
+
   function renderGoogleSignIn() {
     const clientId = state.publicConfig.google_oauth_client_id;
     if (!clientId) {
@@ -80,39 +101,45 @@
       return;
     }
     if (!window.google?.accounts?.id) {
-      setTimeout(renderGoogleSignIn, 150);
+      if (!els.signinView.hidden) {
+        setTimeout(renderGoogleSignIn, 150);
+      }
       return;
     }
-    els.gsiSlot.textContent = "";
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async ({ credential }) => {
-        els.signinError.hidden = true;
-        try {
-          const resp = await apiFetch("/api/auth/google", {
-            method: "POST",
-            body: JSON.stringify({ credential }),
-          });
-          if (!resp.ok) {
-            const data = await resp.json().catch(() => ({}));
-            els.signinError.textContent = data.detail || "Sign-in failed.";
+    if (!state.gsiInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async ({ credential }) => {
+          els.signinError.hidden = true;
+          try {
+            const resp = await apiFetch("/api/auth/google", {
+              method: "POST",
+              body: JSON.stringify({ credential }),
+            });
+            if (!resp.ok) {
+              const data = await resp.json().catch(() => ({}));
+              els.signinError.textContent = data.detail || "Sign-in failed.";
+              els.signinError.hidden = false;
+              return;
+            }
+            state.session = await resp.json();
+            await routeAuthenticatedUser();
+          } catch {
+            els.signinError.textContent = "Network error while signing in.";
             els.signinError.hidden = false;
-            return;
           }
-          state.session = await resp.json();
-          await routeAuthenticatedUser();
-        } catch {
-          els.signinError.textContent = "Network error while signing in.";
-          els.signinError.hidden = false;
-        }
-      },
-    });
-    window.google.accounts.id.renderButton(els.gsiSlot, {
-      theme: "outline",
-      size: "large",
-      width: 280,
-    });
+        },
+      });
+      state.gsiInitialized = true;
+    }
+    renderGoogleSignInButton();
   }
+
+  darkMedia.addEventListener("change", () => {
+    if (!els.signinView.hidden && state.gsiInitialized) {
+      renderGoogleSignInButton();
+    }
+  });
 
   async function fetchStatus() {
     const resp = await apiFetch("/api/status", { cache: "no-store" });
@@ -180,13 +207,23 @@
       const li = document.createElement("li");
       const article = document.createElement("article");
       article.className = "app-card";
+      article.dataset.appKey = app.key;
 
       const top = document.createElement("div");
       const head = document.createElement("div");
       head.className = "app-card-head";
 
       const title = document.createElement("h2");
-      title.textContent = app.name;
+      title.className = "app-card-title";
+      if (APP_ACCENT_KEYS.has(app.key)) {
+        const swatch = document.createElement("span");
+        swatch.className = "app-accent-dot";
+        swatch.setAttribute("aria-hidden", "true");
+        title.append(swatch);
+      }
+      const titleText = document.createElement("span");
+      titleText.textContent = app.name;
+      title.append(titleText);
 
       const health = state.status.apps?.[app.key]?.healthy === true;
       const badge = document.createElement("span");
@@ -221,7 +258,9 @@
 
       const urlSpan = document.createElement("span");
       urlSpan.className = "app-card-url";
-      urlSpan.textContent = app.url.replace(/^https?:\/\//, "");
+      const displayUrl = app.url.replace(/^https?:\/\//, "");
+      urlSpan.textContent = displayUrl;
+      urlSpan.title = displayUrl;
 
       const actionBtn = document.createElement("button");
       actionBtn.type = "button";

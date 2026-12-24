@@ -1,16 +1,16 @@
 :root {
-  --bg-light: #f6f7f9;
-  --bg-dark: #101318;
+  --bg-light: #f8f7f4;
+  --bg-dark: #131518;
   --surface-light: #ffffff;
-  --surface-dark: #181d25;
-  --surface-muted-light: #eef1f5;
-  --surface-muted-dark: #222936;
-  --text-light: #161b22;
-  --text-dark: #eef2f7;
-  --text-muted-light: #525d6b;
-  --text-muted-dark: #a6b1c2;
-  --border-light: #cbd3de;
-  --border-dark: #343e4f;
+  --surface-dark: #1b1e23;
+  --surface-muted-light: #efede7;
+  --surface-muted-dark: #242830;
+  --text-light: #181a1f;
+  --text-dark: #edf0f5;
+  --text-muted-light: #57554e;
+  --text-muted-dark: #a6adb9;
+  --border-light: #dedad1;
+  --border-dark: #303640;
   --accent-light: #1b5fd1;
   --accent-dark: #74a9ff;
   --accent-text-light: #ffffff;
@@ -27,6 +27,18 @@
   --danger-dark: #fca5a5;
   --danger-bg-light: #fde8e8;
   --danger-bg-dark: #331618;
+  --jewel-focus-light: #4a3b96;
+  --jewel-focus-dark: #a89cf2;
+  --jewel-health-light: #11645c;
+  --jewel-health-dark: #5cd3c5;
+  --jewel-portfolio-light: #1e663b;
+  --jewel-portfolio-dark: #6ed494;
+  --jewel-spending-light: #7d2e5c;
+  --jewel-spending-dark: #e38ec0;
+  --jewel-study-light: #1e4e79;
+  --jewel-study-dark: #6cb2eb;
+  --jewel-travel-light: #a84624;
+  --jewel-travel-dark: #f09471;
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -42,6 +54,12 @@
   --warn-bg: var(--warn-bg-light);
   --danger: var(--danger-light);
   --danger-bg: var(--danger-bg-light);
+  --jewel-focus: var(--jewel-focus-light);
+  --jewel-health: var(--jewel-health-light);
+  --jewel-portfolio: var(--jewel-portfolio-light);
+  --jewel-spending: var(--jewel-spending-light);
+  --jewel-study: var(--jewel-study-light);
+  --jewel-travel: var(--jewel-travel-light);
 
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-dark);
@@ -58,6 +76,12 @@
     --warn-bg: var(--warn-bg-dark);
     --danger: var(--danger-dark);
     --danger-bg: var(--danger-bg-dark);
+    --jewel-focus: var(--jewel-focus-dark);
+    --jewel-health: var(--jewel-health-dark);
+    --jewel-portfolio: var(--jewel-portfolio-dark);
+    --jewel-spending: var(--jewel-spending-dark);
+    --jewel-study: var(--jewel-study-dark);
+    --jewel-travel: var(--jewel-travel-dark);
   }
 
   @supports (color: light-dark(white, black)) {
@@ -75,6 +99,12 @@
     --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+    --jewel-focus: light-dark(var(--jewel-focus-light), var(--jewel-focus-dark));
+    --jewel-health: light-dark(var(--jewel-health-light), var(--jewel-health-dark));
+    --jewel-portfolio: light-dark(var(--jewel-portfolio-light), var(--jewel-portfolio-dark));
+    --jewel-spending: light-dark(var(--jewel-spending-light), var(--jewel-spending-dark));
+    --jewel-study: light-dark(var(--jewel-study-light), var(--jewel-study-dark));
+    --jewel-travel: light-dark(var(--jewel-travel-light), var(--jewel-travel-dark));
   }
 
   color-scheme: light dark;
@@ -357,9 +387,52 @@ a {
   gap: 0.5rem;
 }
 
+.app-card-head .badge {
+  flex-shrink: 0;
+}
+
 .app-card h2 {
   margin: 0;
   font-size: 1.15rem;
+}
+
+.app-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.app-accent-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--app-accent, var(--text-muted));
+  flex-shrink: 0;
+}
+
+[data-app-key="focus"] {
+  --app-accent: var(--jewel-focus);
+}
+
+[data-app-key="health"] {
+  --app-accent: var(--jewel-health);
+}
+
+[data-app-key="portfolio"] {
+  --app-accent: var(--jewel-portfolio);
+}
+
+[data-app-key="spending"] {
+  --app-accent: var(--jewel-spending);
+}
+
+[data-app-key="study"] {
+  --app-accent: var(--jewel-study);
+}
+
+[data-app-key="travel"] {
+  --app-accent: var(--jewel-travel);
 }
 
 .app-card-desc {
@@ -377,10 +450,19 @@ a {
   margin-top: 0.25rem;
 }
 
+.app-card-meta .btn {
+  flex-shrink: 0;
+}
+
 .app-card-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8rem;
   color: var(--text-muted);
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .wake-progress {
@@ -742,5 +824,12 @@ dialog h1 {
   .field textarea,
   .add-email-form .btn {
     min-height: 52px;
+  }
+}
+
+@media (forced-colors: active) {
+  .dot,
+  .app-accent-dot {
+    border: 1px solid CanvasText;
   }
 }

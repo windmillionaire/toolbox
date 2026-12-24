@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from portal.auth import AuthError
 from portal.config import Settings
 from portal.main import create_app
-from portal.store import AppConfigStore
+from portal.store import AppConfigStore, ConfigValidationError, _validate_url
 
 CSRF_HEADERS = {"X-Requested-With": "WakeHub"}
 
@@ -284,6 +284,52 @@ def test_admin_config_validation_rejects_bad_inputs(tmp_path: Path) -> None:
         headers=CSRF_HEADERS,
     )
     assert r3.status_code == 400
+
+    # URL containing internal whitespace
+    r4 = client.put(
+        "/api/admin/config",
+        json={"apps": {"focus": {"name": "Focus", "url": "https://focus.example .com"}}},
+        headers=CSRF_HEADERS,
+    )
+    assert r4.status_code == 400
+
+    # Health URL containing internal whitespace
+    r5 = client.put(
+        "/api/admin/config",
+        json={
+            "apps": {
+                "focus": {
+                    "name": "Focus",
+                    "url": "https://focus.example.com",
+                    "health_url": "https://focus.example.com/health z",
+                }
+            }
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert r5.status_code == 400
+
+
+def test_validate_url_handles_trims_and_rejects_whitespace() -> None:
+    assert _validate_url("  https://focus.example.com/  ", "url") == "https://focus.example.com"
+    assert _validate_url("  http://localhost:8080/  ", "url") == "http://localhost:8080"
+    assert _validate_url("\thttps://study.example.com/app/\n", "url") == "https://study.example.com/app"
+
+    bad_urls = [
+        "",
+        "   ",
+        "https://focus.example .com",
+        "https://focus.example.com /",
+        "https://focus.example.com/path with space",
+        "https://focus.example.com\t/healthz",
+        "https://focus.example.com\n/healthz",
+        "https://focus.example\u00a0.com",
+        "http://local host:8080",
+        "https://",
+    ]
+    for bad in bad_urls:
+        with pytest.raises(ConfigValidationError):
+            _validate_url(bad, "url")
 
 
 def test_internal_allowlists_bearer_auth_and_etag(tmp_path: Path) -> None:
