@@ -1,0 +1,1 @@
+"""Spending Tracker web application."""

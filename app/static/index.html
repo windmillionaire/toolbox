@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Spending Tracker</title>
+  <link rel="stylesheet" href="/static/styles.css?v=17">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">S</span>
+        <span>Spending Tracker</span>
+      </div>
+      <p class="muted">
+        Lightweight personal &amp; LLC cashflow tracker with local Chase/Schwab CSV parsing,
+        parallel AI categorization, and life-planning context from Portfolio Planner.
+      </p>
+      <div id="google-signin-slot" class="auth-btn-slot"></div>
+      <div id="dev-login-wrap" hidden>
+        <button id="dev-login-btn" type="button" class="btn btn-primary" style="width:100%">
+          Sign in (Local Dev Bypass)
+        </button>
+      </div>
+      <p id="auth-error" class="text-danger" hidden></p>
+    </div>
+  </section>
+
+  <!-- Main Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-title">
+          <span class="brand-mark">S</span>
+          <span>Spending Tracker</span>
+        </div>
+        <span id="topbar-spend-pill" class="pill num strong">—</span>
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
+          AI Advisor
+        </button>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="segmented" role="group" aria-label="Entity scope">
+          <button type="button" data-scope="combined" aria-pressed="true">Combined</button>
+          <button type="button" data-scope="personal" aria-pressed="false">Personal</button>
+          <button type="button" id="scope-llc-btn" data-scope="llc" aria-pressed="false">LLC</button>
+        </div>
+        <select id="timeframe-select" class="select-sm" aria-label="Timeframe">
+          <option value="12m">Trailing 12M</option>
+          <option value="ytd">YTD</option>
+          <option value="full_year">Full Year</option>
+          <option value="month">Single Month</option>
+          <option value="all">All Time</option>
+        </select>
+        <select id="year-select" class="select-sm" aria-label="Year" hidden></select>
+        <select id="month-select" class="select-sm" aria-label="Month" hidden></select>
+        <span id="portfolio-pill" class="pill muted" hidden>Portfolio: —</span>
+        <span id="user-pill" class="pill muted"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="sample-banner" class="sample-banner" hidden>
+      <div class="row-inline">
+        <strong>Sample Data Active</strong>
+        <span class="muted">Demo Chase Personal, Chase CC, LLC Business, and Schwab CSVs are loaded. Clear whenever you're ready for your real exports.</span>
+      </div>
+      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+    </div>
+
+    <div id="workspace-layout" class="workspace-layout">
+      <!-- Collapsible & Resizable Left AI Finance Advisor Sidebar -->
+      <aside id="advisor-sidebar" class="advisor-sidebar" hidden aria-label="AI Finance Advisor">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong style="font-size:0.95rem;">AI Finance Advisor</strong>
+            <div id="advisor-subhead" class="muted" style="font-size:0.76rem;">Sandboxed agy · Spending + Portfolio context</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New</button>
+            <button type="button" id="chat-close-btn" class="btn btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
+          </div>
+        </div>
+
+        <div class="advisor-thread-bar">
+          <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-ghost btn-sm text-danger" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div class="advisor-prompts">
+          <button type="button" id="quick-prompt-baseline" class="btn btn-sm" data-quick-prompt="Break down my true baseline annual living spend (Personal vs. LLC) excluding one-offs and taxes, and highlight the biggest drivers.">Baseline spend</button>
+          <button type="button" id="quick-prompt-runway" class="btn btn-sm" data-quick-prompt="Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT the LLC spend.">Runway &amp; LLC impact</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Scan my transactions for recurring subscriptions, creeping categories, or unusual spikes over the last few months.">Spot spikes &amp; subs</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Check for any miscategorized, uncategorized, or suspiciously large items that should be flagged as one-offs or turned into merchant rules.">Cleanup check</button>
+        </div>
+
+        <form id="advisor-form" class="advisor-composer">
+          <textarea id="advisor-input" placeholder="Ask how much you spent on X, test life-planning scenarios, or ask to create rules / flag one-offs..."></textarea>
+          <div class="row-between">
+            <span id="advisor-status" class="muted" style="font-size:0.78rem;">Ready</span>
+            <div class="row-inline">
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div id="advisor-resizer" class="advisor-resizer" role="separator" aria-orientation="vertical" aria-label="Resize AI Advisor panel" title="Drag to resize · Double-click to reset" hidden></div>
+
+      <div class="main-pane">
+        <nav class="tabs-bar" role="tablist" aria-label="Spending Tracker sections">
+          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-selected="true">
+            Overview
+          </button>
+          <button type="button" role="tab" id="tab-transactions" data-tab="transactions" aria-selected="false">
+            Transactions
+          </button>
+          <button type="button" role="tab" id="tab-import" data-tab="import" aria-selected="false">
+            Import &amp; Triage
+            <span id="badge-triage" class="tab-badge" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-selected="false">
+            Settings
+          </button>
+        </nav>
+
+        <!-- TAB 1: OVERVIEW -->
+        <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-body">
+          <div id="empty-onboarding-card" class="card" hidden>
+            <h2>Welcome to Spending Tracker</h2>
+            <p class="muted">
+              Add your Chase &amp; Schwab accounts and drop in CSV exports to see your Personal vs. LLC
+              spending, baseline burn rate, taxes, and net brokerage draws — or load a 6-month sample workspace right now.
+            </p>
+            <div class="row-inline">
+              <button type="button" class="btn btn-primary" data-jump-tab="import">Upload Chase / Schwab CSV</button>
+              <button type="button" id="seed-demo-btn" class="btn">Load Sample Data</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="overview-kpis"></div>
+
+          <div id="entity-split-card" class="card" hidden>
+            <div class="card-header">
+              <div>
+                <h2 id="split-card-title">Personal vs. LLC Breakdown</h2>
+                <p class="muted" id="split-caption">Side-by-side cash outflow for the active window</p>
+              </div>
+            </div>
+            <div id="entity-split-grid" class="split-grid"></div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Spending by Category</h2>
+                  <p class="muted">Baseline + One-offs · Click any category to filter transactions</p>
+                </div>
+              </div>
+              <div id="category-bars-container"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Category Share</h2>
+                  <p class="muted" id="donut-caption">Net spending mix</p>
+                </div>
+              </div>
+              <div id="category-donut-container"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Monthly Spend Trend</h2>
+                <p class="muted" id="trend-caption">Baseline vs. One-offs across active months · Click any bar to view its top categories</p>
+              </div>
+              <div class="segmented segmented-sm" role="group" aria-label="Trend stacking">
+                <button type="button" data-trend-mode="baseline" aria-pressed="true">Baseline vs. One-off</button>
+                <button type="button" id="trend-entity-btn" data-trend-mode="entity" aria-pressed="false">Personal vs. LLC</button>
+              </div>
+            </div>
+            <div id="monthly-trend-container"></div>
+            <div id="monthly-drilldown" class="month-drilldown" hidden></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: TRANSACTIONS -->
+        <section id="panel-transactions" role="tabpanel" aria-labelledby="tab-transactions" class="panel-body" hidden>
+          <!-- Filter Bar & Ledger -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Transactions</h2>
+                <p class="muted" id="tx-count-caption">—</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="match-transfers-btn" class="btn btn-sm" title="Match cross-account transfers (e.g. Schwab Electronic Withdrawals <-> Chase)">Match Transfers</button>
+                <button type="button" id="tx-ai-categorize-btn" class="btn btn-sm" hidden>AI Categorize Unknowns</button>
+                <button type="button" id="tx-reset-filters-btn" class="btn btn-ghost btn-sm">Reset Filters</button>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <input id="tx-search" type="search" placeholder="Search merchant, description, memo..." aria-label="Search transactions">
+              <select id="tx-account-filter" aria-label="Filter by account">
+                <option value="">All Accounts</option>
+              </select>
+              <select id="tx-category-filter" aria-label="Filter by category">
+                <option value="">All Categories</option>
+                <option value="__uncategorized__">Uncategorized Only</option>
+              </select>
+              <select id="tx-flow-filter" aria-label="Filter by flow kind">
+                <option value="">All Flows</option>
+                <option value="expense">Expenses</option>
+                <option value="tax">Taxes</option>
+                <option value="transfer">Transfers</option>
+                <option value="income">Income</option>
+                <option value="refund">Refunds</option>
+              </select>
+              <label class="check-pill">
+                <input id="tx-oneoff-only" type="checkbox">
+                <span>One-offs only</span>
+              </label>
+              <button type="button" id="tx-month-chip" class="pill pill-accent" hidden title="Click to clear month filter"></button>
+            </div>
+
+            <div id="tx-table-wrapper" tabindex="0" role="region" aria-label="Transactions ledger" class="table-wrapper tx-ledger-wrapper">
+              <table id="tx-table" class="tx-table tx-table-compact">
+                <thead>
+                  <tr>
+                    <th scope="col" class="col-date" aria-sort="descending">
+                      <button type="button" class="sort-btn is-sorted" data-sort="date">Date</button>
+                    </th>
+                    <th scope="col" class="col-merch" aria-sort="none">
+                      <button type="button" class="sort-btn" data-sort="merchant">Merchant</button>
+                    </th>
+                    <th scope="col" class="col-acct" aria-sort="none">
+                      <button type="button" class="sort-btn" data-sort="account">Account</button>
+                    </th>
+                    <th scope="col" class="col-cat" aria-sort="none">
+                      <button type="button" class="sort-btn" data-sort="category">Category</button>
+                    </th>
+                    <th scope="col" class="col-flow" aria-sort="none">
+                      <button type="button" class="sort-btn" data-sort="flow">Flow &amp; Scope</button>
+                    </th>
+                    <th scope="col" class="col-amt num" aria-sort="none">
+                      <button type="button" class="sort-btn sort-btn-right" data-sort="amount" title="Sort by largest outflows or inflows">Amount</button>
+                    </th>
+                    <th scope="col" class="col-act">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-tbody"></tbody>
+              </table>
+            </div>
+            <div id="tx-load-more-bar" class="pager-bar" hidden>
+              <span id="tx-load-more-info" class="muted num"></span>
+              <button type="button" id="tx-load-more-btn" class="btn btn-sm">Load 500 more</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: IMPORT & TRIAGE -->
+        <section id="panel-import" role="tabpanel" aria-labelledby="tab-import" class="panel-body" hidden>
+          <!-- CSV Upload -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Import Chase or Schwab CSVs</h2>
+                <p class="muted">100% local parsing with automatic deduplication across overlapping date chunks. Raw files are discarded immediately after import.</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="import-match-transfers-btn" class="btn btn-sm" title="Re-match cross-account and brokerage transfers">Match Transfers</button>
+                <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">+ Add Account</button>
+              </div>
+            </div>
+
+            <div id="quick-presets-bar" class="quick-presets" hidden>
+              <span class="muted">Quick-add your typical accounts:</span>
+              <button type="button" class="btn btn-sm" data-preset="chase_personal_checking">+ Chase Personal Checking</button>
+              <button type="button" class="btn btn-sm" data-preset="chase_cc">+ Chase Credit Card</button>
+              <button type="button" class="btn btn-sm" data-preset="chase_llc_checking">+ Chase LLC Checking</button>
+              <button type="button" class="btn btn-sm" data-preset="schwab_checking">+ Schwab Checking</button>
+            </div>
+
+            <div class="upload-row">
+              <label class="field-inline">
+                <span>Target Account</span>
+                <select id="import-account-select"></select>
+              </label>
+              <div id="csv-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV files here or click to browse">
+                <strong>Drop Chase / Schwab CSV file(s) here</strong>
+                <span class="muted">Multiple quarterly or monthly CSV chunks allowed · Click to browse</span>
+                <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
+              </div>
+            </div>
+            <div id="import-result-banner" class="callout" hidden></div>
+          </div>
+
+          <!-- Persistent Inline AI Categorization Review Card (non-modal, saved in SQLite) -->
+          <div id="ai-categorize-card" class="card ai-cat-card" hidden>
+            <div class="card-header">
+              <div>
+                <div class="row-inline">
+                  <h2>AI Categorization Review</h2>
+                  <span id="ai-cat-count-pill" class="pill pill-accent"></span>
+                </div>
+                <p id="ai-cat-subtitle" class="muted">
+                  Saved automatically — review at your own pace, inspect rows in Transactions, or come back anytime.
+                </p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="cat-cancel-swarm-btn" class="btn btn-danger btn-sm" hidden>Stop Workers</button>
+                <button type="button" id="cat-start-swarm-btn" class="btn btn-primary btn-sm">Run AI Categorize</button>
+                <button type="button" id="cat-clear-all-btn" class="btn btn-ghost btn-sm text-danger" hidden>Clear All</button>
+                <button type="button" id="toggle-ai-cat-body-btn" class="btn btn-ghost btn-sm" aria-expanded="true">Collapse</button>
+              </div>
+            </div>
+
+            <div id="ai-cat-body" class="ai-cat-body">
+              <div id="categorize-progress-box" class="callout" hidden></div>
+
+              <div id="categorize-results-wrap" class="cat-results-wrap" hidden>
+                <div class="cat-toolbar">
+                  <div class="row-inline">
+                    <button type="button" id="cat-select-all-btn" class="btn btn-sm">Select All</button>
+                    <button type="button" id="cat-select-high-btn" class="btn btn-sm">High / Med Confidence</button>
+                    <button type="button" id="cat-select-none-btn" class="btn btn-sm">Clear Selection</button>
+                  </div>
+                  <div class="row-inline cat-toolbar-right">
+                    <input id="cat-filter-input" type="search" class="select-sm cat-filter-input" placeholder="Filter merchants..." aria-label="Filter AI suggestions">
+                    <span id="cat-selection-count" class="muted num"></span>
+                    <button type="button" id="cat-apply-btn" class="btn btn-primary btn-sm">Apply Selected &amp; Save Rules</button>
+                  </div>
+                </div>
+                <div tabindex="0" role="region" aria-label="AI categorization suggestions" class="table-wrapper cat-review-wrapper">
+                  <table class="cat-review-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" class="col-apply">Apply</th>
+                        <th scope="col" class="col-merchant">Merchant</th>
+                        <th scope="col" class="col-scope">Scope</th>
+                        <th scope="col" class="col-category">Category / Flow <span class="muted" style="font-weight:400;">(type, arrow keys, Enter)</span></th>
+                        <th scope="col" class="col-rule">Save Rule</th>
+                        <th scope="col" class="col-conf">Confidence &amp; Rationale</th>
+                      </tr>
+                    </thead>
+                    <tbody id="categorize-results-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Collapsible Quick Triage Card -->
+          <div id="triage-card" class="card triage-card" hidden>
+            <div class="card-header">
+              <div>
+                <div class="row-inline">
+                  <h2>Quick Triage</h2>
+                  <span id="triage-summary-pill" class="pill pill-warm"></span>
+                </div>
+                <p class="muted" id="triage-subtitle">Uncategorized items plus large Checks / Zelle / Venmo / ATM withdrawals awaiting a quick note or dismissal.</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="run-ai-categorize-btn" class="btn btn-primary btn-sm">
+                  AI Categorize Unknowns
+                </button>
+                <button type="button" id="dismiss-opaque-btn" class="btn btn-sm">Dismiss All Opaque</button>
+                <button type="button" id="toggle-triage-body-btn" class="btn btn-ghost btn-sm" aria-expanded="true">Collapse</button>
+              </div>
+            </div>
+            <div id="triage-body">
+              <div id="triage-list" class="triage-list"></div>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <!-- Accounts List -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Accounts</h2>
+                  <p id="accounts-subtitle" class="muted">Default Personal vs. LLC scope for each bank or card</p>
+                </div>
+              </div>
+              <div id="accounts-list" class="stack-list"></div>
+            </div>
+
+            <!-- Import History -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Recent Imports</h2>
+                  <p class="muted">Undo any batch if you picked the wrong account</p>
+                </div>
+              </div>
+              <div id="imports-list" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: SETTINGS -->
+        <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel-body" hidden>
+
+          <!-- Portfolio Bridge & Life Notes -->
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Portfolio Planner Context Bridge</h2>
+                  <p class="muted">One-way read-only summary used by your AI Finance Advisor</p>
+                </div>
+                <button type="button" id="refresh-portfolio-btn" class="btn btn-sm">Refresh</button>
+              </div>
+              <div id="portfolio-bridge-card"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Life &amp; Planning Notes + Triage</h2>
+                  <p class="muted">Free-form context injected into AI life-planning conversations</p>
+                </div>
+              </div>
+              <form id="settings-form" class="stack-form">
+                <div class="two-col-grid">
+                  <label class="field">
+                    <span>Business / LLC Display Name</span>
+                    <input id="llc-label-input" type="text" maxlength="40" value="LLC" placeholder="e.g. LLC or project name">
+                  </label>
+                  <label class="field">
+                    <span>Opaque Triage Threshold (≥ USD)</span>
+                    <input id="opaque-threshold-input" type="number" min="0" step="25" value="250">
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Life &amp; Planning Notes</span>
+                  <textarea id="life-notes-input" rows="5" placeholder="e.g. Business runs ~$50k/yr; planning a home project next year; rough marginal tax bracket; retirement horizon..."></textarea>
+                </label>
+                <div class="row-between">
+                  <span id="settings-save-status" class="muted" style="font-size:0.82rem;"></span>
+                  <button type="submit" class="btn btn-primary btn-sm">Save Settings</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Categories -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Categories</h2>
+                <p id="categories-subtitle" class="muted">Editable broad buckets for Personal &amp; LLC</p>
+              </div>
+              <button type="button" id="open-add-category-btn" class="btn btn-sm">+ Add Category</button>
+            </div>
+            <div id="categories-manager-list" class="cat-chip-grid"></div>
+          </div>
+
+          <!-- Merchant Rules (searchable, sortable, paginated) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="row-inline">
+                  <h2>Merchant Rules</h2>
+                  <span id="rules-count-pill" class="pill num"></span>
+                </div>
+                <p class="muted">Applied automatically on every future CSV upload</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="reapply-rules-btn" class="btn btn-sm">Re-apply</button>
+                <button type="button" id="open-add-rule-btn" class="btn btn-primary btn-sm">+ Add Rule</button>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <input id="rules-search" type="search" placeholder="Search pattern, clean name, or category..." aria-label="Search merchant rules">
+              <select id="rules-scope-filter" class="select-sm" aria-label="Filter rules by scope">
+                <option value="">All Scopes</option>
+                <option value="personal">Personal</option>
+                <option id="rules-scope-llc-opt" value="llc">LLC</option>
+                <option value="any">Any</option>
+              </select>
+              <select id="rules-category-filter" class="select-sm" aria-label="Filter rules by category">
+                <option value="">All Categories</option>
+              </select>
+              <select id="rules-source-filter" class="select-sm" aria-label="Filter rules by source">
+                <option value="">All Sources</option>
+                <option value="user">Manual</option>
+                <option value="ai">AI</option>
+              </select>
+              <button type="button" id="rules-reset-btn" class="btn btn-ghost btn-sm" hidden>Reset</button>
+            </div>
+
+            <div id="rules-empty-msg" class="muted" hidden></div>
+
+            <div id="rules-table-wrapper" tabindex="0" role="region" aria-label="Merchant rules" class="table-wrapper rules-table-wrapper">
+              <table id="rules-table" class="tx-table tx-table-compact">
+                <thead>
+                  <tr>
+                    <th scope="col" aria-sort="ascending">
+                      <button type="button" class="sort-btn is-sorted" data-rule-sort="pattern">Pattern &amp; Name</button>
+                    </th>
+                    <th scope="col" aria-sort="none">
+                      <button type="button" class="sort-btn" data-rule-sort="category">Maps To</button>
+                    </th>
+                    <th scope="col" aria-sort="none">
+                      <button type="button" class="sort-btn" data-rule-sort="scope">Scope</button>
+                    </th>
+                    <th scope="col" aria-sort="none">
+                      <button type="button" class="sort-btn" data-rule-sort="source">Source</button>
+                    </th>
+                    <th scope="col" aria-sort="none">
+                      <button type="button" class="sort-btn" data-rule-sort="created_at">Added</button>
+                    </th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="rules-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="rules-pagination" class="pager-bar" hidden>
+              <span id="rules-page-info" class="muted num"></span>
+              <div class="row-inline">
+                <select id="rules-page-size" class="select-sm" aria-label="Rules per page">
+                  <option value="25" selected>25 / page</option>
+                  <option value="50">50 / page</option>
+                  <option value="100">100 / page</option>
+                </select>
+                <button type="button" id="rules-prev-btn" class="btn btn-sm">Prev</button>
+                <span id="rules-page-num" class="muted num"></span>
+                <button type="button" id="rules-next-btn" class="btn btn-sm">Next</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Workspace Data Utilities -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Workspace Utilities</h2>
+                <p class="muted">Load demo data or reset your spending database</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="settings-seed-demo-btn" class="btn btn-sm">Load Sample Data</button>
+                <button type="button" id="clear-all-data-btn" class="btn btn-danger btn-sm">Clear All Data</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Inspect Exact Matching Rows -->
+  <dialog id="inspect-rows-dialog" closedby="any" aria-labelledby="inspect-rows-title">
+    <div class="cat-dialog-body">
+      <div class="dialog-head">
+        <div>
+          <div class="row-inline">
+            <h2 id="inspect-rows-title">Matching Transactions</h2>
+            <span id="inspect-rows-pill" class="pill pill-accent num"></span>
+          </div>
+          <p id="inspect-rows-sub" class="muted">Exact uncategorized rows in this group — edits save immediately.</p>
+        </div>
+        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+      </div>
+      <div tabindex="0" role="region" aria-label="Exact matching transactions" class="table-wrapper cat-review-wrapper">
+        <table class="tx-table">
+          <thead>
+            <tr>
+              <th scope="col">Date</th>
+              <th scope="col">Account</th>
+              <th scope="col">Description &amp; Memo</th>
+              <th scope="col">Category</th>
+              <th scope="col">Flow &amp; One-off</th>
+              <th scope="col" class="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody id="inspect-rows-tbody"></tbody>
+        </table>
+      </div>
+      <div class="dialog-foot">
+        <span id="inspect-rows-status" class="muted" style="margin-right:auto;font-size:0.82rem;"></span>
+        <button type="button" class="btn btn-primary dialog-close-btn">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Add Account -->
+  <dialog id="account-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <form id="account-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="account-dialog-title">Add Account</h2>
+        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="stack-form">
+        <label class="field">
+          <span>Account Name</span>
+          <input id="acc-name-input" required placeholder="e.g. Chase Personal Checking">
+        </label>
+        <div class="two-col-grid">
+          <label class="field">
+            <span>Institution</span>
+            <input id="acc-inst-input" value="Chase" placeholder="Chase or Schwab">
+          </label>
+          <label class="field">
+            <span>Last 4 Digits (Optional)</span>
+            <input id="acc-mask-input" placeholder="****1234">
+          </label>
+        </div>
+        <div class="two-col-grid">
+          <label class="field">
+            <span>Account Type</span>
+            <select id="acc-type-input">
+              <option value="checking">Checking</option>
+              <option value="credit_card">Credit Card</option>
+              <option value="brokerage_cash">Brokerage Cash</option>
+              <option value="savings">Savings</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Default Scope</span>
+            <select id="acc-scope-input">
+              <option value="personal">Personal</option>
+              <option id="acc-scope-llc-opt" value="llc">LLC</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn dialog-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Add Category -->
+  <dialog id="category-dialog" closedby="any" aria-labelledby="category-dialog-title">
+    <form id="category-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="category-dialog-title">Add Category</h2>
+        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="stack-form">
+        <label class="field">
+          <span>Category Name</span>
+          <input id="cat-name-input" required placeholder="e.g. Kids &amp; Education">
+        </label>
+        <div class="two-col-grid">
+          <label class="field">
+            <span>Scope</span>
+            <select id="cat-scope-input">
+              <option value="personal">Personal</option>
+              <option id="cat-scope-llc-opt" value="llc">LLC</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Color</span>
+            <input id="cat-color-input" type="color" value="#1e5c84">
+          </label>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn dialog-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Category</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Add Rule -->
+  <dialog id="rule-dialog" closedby="any" aria-labelledby="rule-dialog-title">
+    <form id="rule-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="rule-dialog-title">Add Merchant Rule</h2>
+        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="stack-form">
+        <label class="field">
+          <span>Match Substring (case-insensitive)</span>
+          <input id="rule-pattern-input" required placeholder="e.g. WHOLEFDS or ANTHROPIC">
+        </label>
+        <div class="two-col-grid">
+          <label class="field">
+            <span>Clean Display Name (Optional)</span>
+            <input id="rule-clean-input" placeholder="e.g. Whole Foods">
+          </label>
+          <label class="field">
+            <span>Applies To Account Scope</span>
+            <select id="rule-acct-scope-input">
+              <option value="any">Any Account</option>
+              <option value="personal">Personal Only</option>
+              <option id="rule-acct-scope-llc-opt" value="llc">LLC Only</option>
+            </select>
+          </label>
+        </div>
+        <div class="two-col-grid">
+          <label class="field">
+            <span>Flow Kind</span>
+            <select id="rule-flow-input">
+              <option value="expense">Expense</option>
+              <option value="tax">Tax</option>
+              <option value="transfer">Transfer (Excluded)</option>
+              <option value="income">Income</option>
+              <option value="refund">Refund</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <select id="rule-category-input"></select>
+          </label>
+        </div>
+        <label class="check-pill">
+          <input id="rule-apply-existing" type="checkbox" checked>
+          <span>Retroactively apply to unlocked existing transactions</span>
+        </label>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn dialog-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Rule</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
+  <script type="module" src="/static/app.js?v=17"></script>
+</body>
+</html>

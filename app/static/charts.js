@@ -1,0 +1,544 @@
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs = {}, text = "") {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  if (text) el.textContent = text;
+  return el;
+}
+
+export function fmtUsd(value, signed = false) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  const num = Number(value);
+  const abs = Math.abs(num);
+  const formatted = abs.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: abs >= 1000 ? 0 : 2,
+  });
+  if (num < 0) return `-${formatted}`;
+  if (signed && num > 0) return `+${formatted}`;
+  return formatted;
+}
+
+export function fmtExactUsd(value, signed = false) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  const num = Number(value);
+  const abs = Math.abs(num);
+  const formatted = abs.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (num < 0) return `-${formatted}`;
+  if (signed && num > 0) return `+${formatted}`;
+  return formatted;
+}
+
+export function renderCategoryBars(container, categories, onSelectCategory, llcLabel = "LLC") {
+  container.replaceChildren();
+  const visible = (categories || []).filter((c) => Number(c.total_usd || 0) > 0);
+  if (!visible.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No spending recorded in this timeframe yet.";
+    container.append(p);
+    return;
+  }
+
+  const maxVal = Math.max(1, ...visible.map((c) => Number(c.total_usd || 0)));
+  const list = document.createElement("div");
+  list.className = "cat-bars";
+
+  for (const c of visible) {
+    const row = document.createElement("div");
+    row.className = "cat-bar-row";
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.title = `Filter transactions in ${c.name}`;
+    const activate = () => onSelectCategory?.(c.category_id);
+    row.addEventListener("click", activate);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate();
+      }
+    });
+
+    const head = document.createElement("div");
+    head.className = "cat-bar-head";
+
+    const left = document.createElement("div");
+    left.className = "row-inline";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = c.color || "var(--accent)";
+    const nm = document.createElement("strong");
+    nm.textContent = c.name;
+    left.append(sw, nm);
+    if (c.entity_scope === "llc") {
+      const tag = document.createElement("span");
+      tag.className = "pill pill-llc";
+      tag.textContent = llcLabel;
+      left.append(tag);
+    }
+
+    const right = document.createElement("div");
+    right.className = "row-inline num";
+    const totalEl = document.createElement("strong");
+    totalEl.textContent = fmtUsd(c.total_usd);
+    const metaEl = document.createElement("span");
+    metaEl.className = "muted";
+    const oneOffPart = Number(c.one_off_usd || 0) > 0 ? ` · ${fmtUsd(c.one_off_usd)} one-off` : "";
+    metaEl.textContent = `${Number(c.share_pct || 0).toFixed(1)}%${oneOffPart}`;
+    right.append(totalEl, metaEl);
+    head.append(left, right);
+
+    const track = document.createElement("div");
+    track.className = "cat-bar-track";
+    const baseW = Math.max(0, (Number(c.baseline_usd || 0) / maxVal) * 100);
+    const oneW = Math.max(0, (Number(c.one_off_usd || 0) / maxVal) * 100);
+
+    if (baseW > 0) {
+      const bFill = document.createElement("div");
+      bFill.className = "cat-bar-fill";
+      bFill.style.width = `${Math.min(100, baseW)}%`;
+      bFill.style.background = c.color || "var(--accent)";
+      track.append(bFill);
+    }
+    if (oneW > 0) {
+      const oFill = document.createElement("div");
+      oFill.className = "cat-bar-oneoff";
+      oFill.style.width = `${Math.min(100 - baseW, oneW)}%`;
+      oFill.style.backgroundColor = c.color || "var(--warm)";
+      oFill.title = `One-off: ${fmtUsd(c.one_off_usd)}`;
+      track.append(oFill);
+    }
+
+    row.append(head, track);
+    list.append(row);
+  }
+
+  container.append(list);
+}
+
+export function renderCategoryDonut(container, categories, totalUsd) {
+  container.replaceChildren();
+  const nonZero = (categories || []).filter((c) => Number(c.total_usd || 0) > 0);
+  if (!nonZero.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Upload CSVs to visualize your category breakdown.";
+    container.append(p);
+    return;
+  }
+
+  const size = 200;
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = 72;
+  const stroke = 26;
+  const circ = 2 * Math.PI * r;
+
+  const wrap = document.createElement("div");
+  wrap.className = "donut-layout";
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${size} ${size}`,
+    width: size,
+    height: size,
+    role: "img",
+    "aria-label": `Spending donut totaling ${fmtUsd(totalUsd)}`,
+  });
+
+  svg.append(
+    svgEl("circle", {
+      cx,
+      cy,
+      r,
+      fill: "none",
+      stroke: "var(--surface-2)",
+      "stroke-width": stroke,
+    }),
+  );
+
+  let offset = 0;
+  for (const c of nonZero) {
+    const frac = totalUsd > 0 ? Number(c.total_usd) / totalUsd : 0;
+    const dash = Math.max(0, frac * circ);
+    const seg = svgEl("circle", {
+      cx,
+      cy,
+      r,
+      fill: "none",
+      stroke: c.color || "#64748b",
+      "stroke-width": stroke,
+      "stroke-dasharray": `${dash} ${circ - dash}`,
+      "stroke-dashoffset": `${-offset}`,
+      transform: `rotate(-90 ${cx} ${cy})`,
+    });
+    seg.append(svgEl("title", {}, `${c.name}: ${fmtUsd(c.total_usd)} (${Number(c.share_pct || 0).toFixed(1)}%)`));
+    svg.append(seg);
+    offset += dash;
+  }
+
+  svg.append(svgEl("text", { x: cx, y: cy - 4, "text-anchor": "middle", class: "donut-center-val" }, fmtUsd(totalUsd)));
+  svg.append(svgEl("text", { x: cx, y: cy + 16, "text-anchor": "middle", class: "donut-center-sub" }, "Total Spend"));
+
+  const legend = document.createElement("ul");
+  legend.className = "donut-legend";
+  for (const c of nonZero.slice(0, 10)) {
+    const li = document.createElement("li");
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = c.color || "#64748b";
+    const nm = document.createElement("span");
+    nm.className = "legend-name";
+    nm.textContent = c.name;
+    const val = document.createElement("span");
+    val.className = "num muted";
+    val.textContent = `${Number(c.share_pct || 0).toFixed(1)}%`;
+    li.append(sw, nm, val);
+    legend.append(li);
+  }
+
+  wrap.append(svg, legend);
+  container.append(wrap);
+}
+
+function topRoundedRectPath(x, y, w, h, r) {
+  const rad = Math.max(0, Math.min(r, w / 2, h));
+  if (rad <= 0.2) {
+    return `M${x},${y}h${w}v${h}h${-w}Z`;
+  }
+  return (
+    `M${x},${y + rad}`
+    + `a${rad},${rad} 0 0 1 ${rad},${-rad}`
+    + `h${w - 2 * rad}`
+    + `a${rad},${rad} 0 0 1 ${rad},${rad}`
+    + `v${h - rad}`
+    + `h${-w}`
+    + `Z`
+  );
+}
+
+function niceAxisScale(rawMax, tickCount = 4) {
+  const safeMax = Math.max(100, rawMax);
+  const roughStep = safeMax / tickCount;
+  const mag = 10 ** Math.floor(Math.log10(roughStep));
+  const norm = roughStep / mag;
+  let niceNorm = 1;
+  if (norm <= 1) niceNorm = 1;
+  else if (norm <= 1.5) niceNorm = 1.5;
+  else if (norm <= 2) niceNorm = 2;
+  else if (norm <= 2.5) niceNorm = 2.5;
+  else if (norm <= 5) niceNorm = 5;
+  else niceNorm = 10;
+  const step = niceNorm * mag;
+  const top = Math.ceil(safeMax / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= top + step * 0.001; v += step) {
+    ticks.push(Math.round(v));
+  }
+  return { maxV: top, ticks };
+}
+
+function formatAxisUsd(v) {
+  if (v === 0) return "$0";
+  if (v >= 1000) {
+    const k = v / 1000;
+    return `$${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return `$${Math.round(v)}`;
+}
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function formatShortMonth(ym, showYear = false) {
+  if (!ym || ym.length < 7) return ym || "";
+  const y = ym.slice(2, 4);
+  const m = Number(ym.slice(5, 7));
+  const name = SHORT_MONTHS[m - 1] || ym.slice(5, 7);
+  return showYear ? `${name} '${y}` : name;
+}
+
+export function renderMonthlyTrendChart(
+  container,
+  monthlySeries,
+  mode = "baseline",
+  { llcLabel = "LLC", selectedMonth = "", onSelectMonth = null } = {},
+) {
+  container.replaceChildren();
+  if (!monthlySeries || !monthlySeries.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Monthly spending bars will appear once transactions are imported.";
+    container.append(p);
+    return;
+  }
+
+  const w = 740;
+  const h = 232;
+  const padL = 56;
+  const padR = 16;
+  const padT = 26;
+  const padB = 34;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const rawMax = Math.max(400, ...monthlySeries.map((m) => Math.max(0, Number(m.total_usd || 0)))) * 1.06;
+  const { maxV, ticks } = niceAxisScale(rawMax, 4);
+  const avgVal = monthlySeries.reduce((acc, m) => acc + Math.max(0, Number(m.total_usd || 0)), 0) / monthlySeries.length;
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${w} ${h}`,
+    class: `trend-svg${selectedMonth ? " has-selection" : ""}`,
+    role: "img",
+    "aria-label": "Monthly spending stacked bar chart — click any month bar to inspect top categories",
+  });
+
+  // Soft vertical gradients for polished bars
+  const defs = svgEl("defs");
+  const addGrad = (id, color, botOpacity) => {
+    const lg = svgEl("linearGradient", { id, x1: "0", y1: "0", x2: "0", y2: "1" });
+    lg.append(svgEl("stop", { offset: "0%", "stop-color": color, "stop-opacity": "1" }));
+    lg.append(svgEl("stop", { offset: "100%", "stop-color": color, "stop-opacity": String(botOpacity) }));
+    defs.append(lg);
+  };
+  addGrad("trend-grad-primary", "var(--accent)", 0.8);
+  addGrad("trend-grad-llc", "var(--llc)", 0.84);
+  addGrad("trend-grad-oneoff", "var(--warm)", 0.84);
+  svg.append(defs);
+
+  // Clean round gridlines
+  for (const v of ticks) {
+    const frac = maxV > 0 ? v / maxV : 0;
+    const y = padT + plotH * (1 - frac);
+    svg.append(
+      svgEl("line", {
+        x1: padL,
+        x2: w - padR,
+        y1: y,
+        y2: y,
+        stroke: "var(--border)",
+        "stroke-opacity": v === 0 ? "0.9" : "0.55",
+        "stroke-dasharray": v === 0 ? "none" : "2 4",
+      }),
+    );
+    svg.append(
+      svgEl(
+        "text",
+        { x: padL - 10, y: y + 3.5, "text-anchor": "end", class: "axis-text" },
+        formatAxisUsd(v),
+      ),
+    );
+  }
+
+  // Subtle monthly average reference line
+  if (monthlySeries.length >= 2 && avgVal > 0 && avgVal < maxV * 0.96) {
+    const avgY = padT + plotH * (1 - avgVal / maxV);
+    svg.append(
+      svgEl("line", {
+        x1: padL,
+        x2: w - padR,
+        y1: avgY,
+        y2: avgY,
+        class: "trend-avg-line",
+      }),
+    );
+    svg.append(
+      svgEl(
+        "text",
+        { x: w - padR - 2, y: avgY - 5, "text-anchor": "end", class: "trend-avg-label" },
+        `Avg ${formatAxisUsd(avgVal)}/mo`,
+      ),
+    );
+  }
+
+  const count = monthlySeries.length;
+  const slotW = plotW / count;
+  const barW = Math.max(12, Math.min(34, slotW * 0.52));
+  const multiYear = new Set(monthlySeries.map((m) => m.month.slice(0, 4))).size > 1;
+
+  monthlySeries.forEach((m, idx) => {
+    const slotX = padL + idx * slotW;
+    const x = slotX + (slotW - barW) / 2;
+    const primaryVal = Math.max(0, Number(mode === "entity" ? m.personal_usd : m.baseline_usd) || 0);
+    const secondVal = Math.max(0, Number(mode === "entity" ? m.llc_usd : m.one_off_usd) || 0);
+    const h1 = (primaryVal / maxV) * plotH;
+    const h2 = (secondVal / maxV) * plotH;
+    const y1 = padT + plotH - h1;
+    const y2 = y1 - h2;
+    const topY = h2 > 0 ? y2 : y1;
+
+    const fill1 = "url(#trend-grad-primary)";
+    const fill2 = mode === "entity" ? "url(#trend-grad-llc)" : "url(#trend-grad-oneoff)";
+    const label1 = mode === "entity" ? "Personal" : "Baseline";
+    const label2 = mode === "entity" ? llcLabel : "One-off";
+    const isSelected = Boolean(selectedMonth) && m.month === selectedMonth;
+    const prevYr = idx > 0 ? monthlySeries[idx - 1].month.slice(0, 4) : "";
+    const curYr = m.month.slice(0, 4);
+    const showYr = idx === 0 || (multiYear && curYr !== prevYr);
+
+    const grp = svgEl("g", {
+      class: `trend-bar-group${isSelected ? " is-selected" : ""}`,
+      role: "button",
+      tabindex: "0",
+      "aria-pressed": String(isSelected),
+      "aria-label": `${m.month}: ${fmtUsd(m.total_usd)} total spend. Click to view top categories.`,
+    });
+    grp.append(
+      svgEl(
+        "title",
+        {},
+        `${m.month} · Total ${fmtUsd(m.total_usd)} (${label1} ${fmtUsd(primaryVal)}, ${label2} ${fmtUsd(secondVal)}) — click for top categories`,
+      ),
+    );
+
+    // Subtle column hitbox & soft highlight
+    grp.append(
+      svgEl("rect", {
+        x: slotX + 3,
+        y: padT - 14,
+        width: Math.max(8, slotW - 6),
+        height: plotH + 38,
+        rx: 8,
+        class: "trend-slot-bg",
+      }),
+    );
+
+    // Unified stacked silhouette: flat bottom on axis, flush seam, rounded top corners ONLY
+    const topRadius = 4;
+    if (h1 > 0 && h2 > 0) {
+      // Bottom segment: crisp square top & bottom so it joins seamlessly with top cap
+      grp.append(
+        svgEl("rect", {
+          x,
+          y: y1,
+          width: barW,
+          height: h1,
+          fill: fill1,
+          class: "trend-bar-rect",
+        }),
+      );
+      // Top cap: flat bottom flush against primary bar, rounded top corners only (no lozenge!)
+      grp.append(
+        svgEl("path", {
+          d: topRoundedRectPath(x, y2, barW, h2, topRadius),
+          fill: fill2,
+          class: "trend-bar-rect",
+        }),
+      );
+      // Crisp 1px surface hairline seam between segments
+      if (h1 >= 3 && h2 >= 3) {
+        grp.append(
+          svgEl("line", {
+            x1: x,
+            x2: x + barW,
+            y1,
+            y2: y1,
+            stroke: "var(--surface)",
+            "stroke-width": "1.2",
+            "stroke-opacity": "0.85",
+            class: "trend-bar-rect",
+          }),
+        );
+      }
+    } else if (h1 > 0) {
+      grp.append(
+        svgEl("path", {
+          d: topRoundedRectPath(x, y1, barW, h1, topRadius),
+          fill: fill1,
+          class: "trend-bar-rect",
+        }),
+      );
+    } else if (h2 > 0) {
+      grp.append(
+        svgEl("path", {
+          d: topRoundedRectPath(x, y2, barW, h2, topRadius),
+          fill: fill2,
+          class: "trend-bar-rect",
+        }),
+      );
+    }
+
+    // Hover / selected total readout right above the bar
+    if (m.total_usd > 0) {
+      grp.append(
+        svgEl(
+          "text",
+          {
+            x: x + barW / 2,
+            y: Math.max(12, topY - 7),
+            "text-anchor": "middle",
+            class: "trend-bar-val",
+          },
+          formatAxisUsd(m.total_usd),
+        ),
+      );
+    }
+
+    const showLabel = count <= 14 || idx % 2 === 0 || idx === count - 1 || isSelected;
+    if (showLabel) {
+      grp.append(
+        svgEl(
+          "text",
+          {
+            x: x + barW / 2,
+            y: h - 10,
+            "text-anchor": "middle",
+            class: `axis-text${isSelected ? " is-selected" : ""}`,
+          },
+          formatShortMonth(m.month, showYr),
+        ),
+      );
+    }
+
+    if (isSelected) {
+      grp.append(
+        svgEl("rect", {
+          x: x + barW / 2 - 10,
+          y: h - 4,
+          width: 20,
+          height: 2.5,
+          rx: 1.25,
+          fill: "var(--accent)",
+        }),
+      );
+    }
+
+    if (onSelectMonth) {
+      grp.addEventListener("click", () => onSelectMonth(m.month));
+      grp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelectMonth(m.month);
+        }
+      });
+    }
+
+    svg.append(grp);
+  });
+
+  // Compact legend
+  const legend = document.createElement("div");
+  legend.className = "row-inline muted";
+  legend.style.fontSize = "0.78rem";
+  legend.style.marginTop = "0.45rem";
+  const items = mode === "entity"
+    ? [["var(--accent)", "Personal"], ["var(--llc)", llcLabel]]
+    : [["var(--accent)", "Baseline Spend"], ["var(--warm)", "One-offs"]];
+  for (const [col, txt] of items) {
+    const sp = document.createElement("span");
+    sp.className = "row-inline";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = col;
+    sp.append(sw, document.createTextNode(txt));
+    legend.append(sp);
+  }
+
+  container.append(svg, legend);
+}
