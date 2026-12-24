@@ -1,0 +1,19 @@
+# Copy to /etc/systemd/system/portfolio-planner.service and replace YOUR_USER / /path/to/portfolio-planner
+[Unit]
+Description=Portfolio Planner Asset Allocation Web App
+After=network-online.target docker.service study-sandbox-firewall.service
+Requires=docker.service study-sandbox-firewall.service
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_GROUP
+WorkingDirectory=/path/to/portfolio-planner
+RuntimeDirectory=portfolio-planner
+Environment=PORTFOLIO_ACTIVITY_FILE=/run/portfolio-planner/last-active
+ExecStart=/path/to/portfolio-planner/.venv/bin/python -m app.run_server
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

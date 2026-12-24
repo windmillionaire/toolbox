@@ -1,0 +1,980 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Portfolio Planner</title>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">P</span>
+        <span>Portfolio Planner</span>
+      </div>
+      <p class="muted">
+        Private asset allocation, tax-aware rebalancing, and What-If sizing workbench.
+        Sign in with an allowlisted Google account to open your isolated workspace.
+      </p>
+      <div id="google-signin-slot" class="auth-btn-slot"></div>
+      <div id="dev-login-wrap" hidden>
+        <button id="dev-login-btn" type="button" class="btn btn-primary" style="width:100%">
+          Sign in (Local Dev Bypass)
+        </button>
+      </div>
+      <p id="auth-error" class="text-danger" hidden></p>
+    </div>
+  </section>
+
+  <!-- Main Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="icon-btn suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="Switch app"
+          title="Switch Personal Suite app"
+          hidden
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div class="suite-popover-header">Personal Suite</div>
+          <ul id="suite-app-list" class="suite-app-list"></ul>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+        </nav>
+
+        <div class="brand-title">
+          <span class="brand-mark">P</span>
+          <span>Portfolio Planner</span>
+        </div>
+        <span id="topbar-total" class="pill num strong">—</span>
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
+          AI Advisor
+        </button>
+      </div>
+
+      <div class="topbar-right topbar-controls">
+        <div class="segmented" role="group" aria-label="Pricing mode">
+          <button id="mode-statement-btn" type="button" aria-pressed="true">Statement</button>
+          <button id="mode-live-btn" type="button" aria-pressed="false">Live Prices</button>
+        </div>
+        <button id="refresh-prices-btn" type="button" class="btn btn-sm">Refresh Prices</button>
+        <button
+          id="shortcuts-btn"
+          type="button"
+          class="icon-btn shortcuts-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
+            <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus Holdings search</dd></div>
+            <div class="shortcut-row"><dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Switch primary tabs</dd></div>
+            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle this cheatsheet</dd></div>
+            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / popover</dd></div>
+          </dl>
+        </div>
+        <span id="user-pill" class="pill muted"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="sample-banner" class="sample-banner" hidden>
+      <div class="row-inline">
+        <strong>Sample Portfolio Active</strong>
+        <span class="muted">You're viewing demo accounts. Clear sample data whenever you're ready to import your real statements.</span>
+      </div>
+      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+    </div>
+
+    <div id="workspace-layout" class="workspace-layout">
+      <!-- Collapsible & Resizable Left AI Advisor Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane" aria-label="AI Portfolio Advisor">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong style="font-size:0.95rem;">AI Portfolio Advisor</strong>
+            <div id="advisor-model-subtitle" class="muted" style="font-size:0.76rem;">Sandboxed agy · Live context</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New Thread</button>
+            <button type="button" id="chat-close-btn" class="btn btn-icon icon-btn" title="Close AI Advisor panel" aria-label="Close AI Advisor panel">✕</button>
+          </div>
+        </div>
+
+        <div class="advisor-thread-bar">
+          <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-ghost btn-sm text-danger" title="Delete current thread" aria-label="Delete current thread" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div class="advisor-prompts">
+          <button type="button" class="btn btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves.">Explain drift</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves.">Raise cash</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="I have idle cash to deploy — review my uninvested cash across Taxable, Roth/HSA, and IRA/401(k) accounts against my Cash target, and suggest the cleanest tax-aware buys to close my underweight target sleeves.">Deploy cash</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are.">Review bonds</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules.">Formalize plan</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?">Review What-If</button>
+        </div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off">
+          <div id="advisor-attachments" class="advisor-attachments" hidden></div>
+          <label for="advisor-input" class="visually-hidden">Message to AI Advisor</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            rows="2"
+            placeholder="Ask about drift, paste Schwab bond-finder tables or screenshots (Ctrl/Cmd+V), or attach notes..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <input id="advisor-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.md,.txt,.pdf,.csv" multiple hidden>
+          <div class="row-between">
+            <div class="row-inline">
+              <button type="button" id="chat-attach-btn" class="btn btn-sm" title="Attach image or notes (or paste screenshot)">+ Attach Image/Note</button>
+              <span id="advisor-status" class="muted" style="font-size:0.78rem;">Ready</span>
+            </div>
+            <div class="row-inline">
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Advisor panel"
+        aria-valuemin="340"
+        aria-valuemax="900"
+        aria-valuenow="520"
+        tabindex="0"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
+      ></div>
+
+      <main id="workspace-main" class="workspace-main main-pane">
+        <nav class="tabs-bar" role="tablist" aria-label="Portfolio sections">
+          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-selected="true">
+            Overview
+          </button>
+          <button type="button" role="tab" id="tab-holdings" data-tab="holdings" aria-selected="false">
+            Holdings &amp; Import
+            <span id="badge-imports" class="tab-badge" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-targets" data-tab="targets" aria-selected="false">
+            Targets &amp; Policy
+          </button>
+          <button type="button" role="tab" id="tab-rebalance" data-tab="rebalance" aria-selected="false">
+            Rebalance To-Do
+            <span id="badge-rebalance-todo" class="tab-badge num" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-whatif" data-tab="whatif" aria-selected="false">
+            What-If / Flyer Lab
+          </button>
+        </nav>
+
+        <!-- TAB 1: OVERVIEW -->
+        <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel-body">
+          <div id="empty-onboarding-card" class="card" hidden>
+            <h2>Welcome to Portfolio Planner</h2>
+            <p class="muted">
+              Drop in your latest broker CSV/PDF statement, add accounts manually, or load a realistic sample
+              portfolio to try out drift bands, tax-aware rebalancing, and the MU flyer sizing lab right away.
+            </p>
+            <div class="row-inline">
+              <button type="button" class="btn btn-primary" data-jump-tab="holdings">Upload Statement</button>
+              <button type="button" id="open-add-account-empty" class="btn">Add Account Manually</button>
+              <button type="button" id="seed-demo-btn" class="btn">Load Sample Portfolio</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="overview-kpis"></div>
+          <div id="overview-runway-card" class="card" hidden></div>
+          <div id="overview-legacy-card" class="card" hidden></div>
+          <div id="overview-callouts" class="callout-list"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Target vs. Actual Allocation</h2>
+                <p class="muted" id="overview-pricing-caption">Statement-verified balances</p>
+              </div>
+              <div class="row-inline">
+                <a class="btn btn-sm" href="/api/export?format=csv" download>Export CSV</a>
+                <a class="btn btn-sm" href="/api/export?format=json" download>Export JSON</a>
+                <button type="button" id="print-overview-btn" class="btn btn-sm">Print</button>
+                <button type="button" class="btn btn-sm" data-jump-tab="targets">Edit Targets</button>
+                <button type="button" class="btn btn-primary btn-sm" data-jump-tab="rebalance">Open Action To-Do</button>
+              </div>
+            </div>
+            <div id="overview-alloc-bars"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h3>Current Allocation Mix</h3>
+              <div id="overview-donut"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3>Tax-Bucket Placement</h3>
+                <div class="segmented" role="group" aria-label="Tax-bucket placement view">
+                  <button id="tax-view-summary-btn" type="button" aria-pressed="true">Summary</button>
+                  <button id="tax-view-matrix-btn" type="button" aria-pressed="false">
+                    Location Matrix
+                    <span id="tax-misplaced-badge" class="tab-badge num" hidden>0</span>
+                  </button>
+                </div>
+              </div>
+              <div id="overview-tax-buckets"></div>
+              <div id="overview-idle-cash" hidden></div>
+              <div id="overview-asset-location" hidden></div>
+            </div>
+          </div>
+
+          <div id="overview-tax-opportunities" class="card" hidden></div>
+          <div id="overview-fixed-income-card" class="card" hidden></div>
+
+          <div class="card">
+            <h3>Policy Guardrails</h3>
+            <div id="overview-guardrails" class="grid-3"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h3>Portfolio Snapshot History</h3>
+              <div id="overview-timeline"></div>
+            </div>
+            <div class="card">
+              <h3>Look-Through Sector Exposure</h3>
+              <div id="overview-sectors"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: HOLDINGS & IMPORT -->
+        <section id="panel-holdings" role="tabpanel" aria-labelledby="tab-holdings" class="panel-body" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Drop Statement to Import</h2>
+                <p class="muted">
+                  Brokerage CSVs parse 100% locally without AI. Digital PDFs extract text locally and mask SSNs
+                  &amp; full account numbers (keeping last 4 digits) before sandboxed AI extraction.
+                </p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="reset-all-data-btn" class="btn btn-danger btn-sm" hidden>Reset All Data</button>
+                <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">+ Add Account</button>
+              </div>
+            </div>
+
+            <div id="statement-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload brokerage statements">
+              <strong>Drop brokerage CSV(s), quarterly PDF statement(s), or screenshots here</strong>
+              <span class="muted">Supports Schwab All-Accounts CSV export, Fidelity, Vanguard, E*TRADE, multi-file PDFs, and PNG/JPG/HEIC</span>
+              <input id="statement-file-input" type="file" accept=".csv,.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif" multiple hidden>
+              <button type="button" id="choose-file-btn" class="btn btn-sm">Choose File(s)</button>
+            </div>
+
+            <label class="row-inline" style="font-size:0.86rem; cursor:pointer;">
+              <input type="checkbox" id="delete-raw-default" checked>
+              <span>Delete raw statement file from disk automatically after confirming import (keep structured holdings only)</span>
+            </label>
+
+            <div id="quick-paste-box" class="quick-paste-box">
+              <div class="quick-paste-head">
+                <div>
+                  <strong>Quick Paste Rows or Screenshot</strong>
+                  <span class="muted" style="font-size:0.82rem;">Paste brokerage HTML tables, TSV/CSV, lines like <code>VTI 120 $34,200</code> / <code>MSFT 50 shares cost $15,000</code>, or press <kbd>Ctrl/⌘+V</kbd> with a screenshot.</span>
+                </div>
+                <select id="quick-paste-account" aria-label="Target account for quick paste" style="width:auto; max-width:260px;">
+                  <option value="__new__">+ New Account (Quick Paste)</option>
+                </select>
+              </div>
+              <textarea
+                id="quick-paste-input"
+                rows="3"
+                placeholder="Paste holdings rows here (HTML table, TSV/CSV, or lines like 'VTI 120 $34,200') — or press Ctrl/⌘+V with a brokerage screenshot..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+              <div class="row-between">
+                <span id="quick-paste-preview" class="muted" style="font-size:0.82rem;">Paste rows or a screenshot to stage into Review &amp; Confirm.</span>
+                <div class="row-inline">
+                  <input id="quick-paste-shot-input" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif" hidden>
+                  <button type="button" id="quick-paste-shot-btn" class="btn btn-sm">Upload Screenshot</button>
+                  <button type="button" id="quick-paste-stage-btn" class="btn btn-primary btn-sm" disabled>Stage Pasted Rows</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="staged-imports-section" hidden></div>
+
+          <div id="holdings-toolbar" class="card holdings-toolbar" hidden>
+            <div class="row-between">
+              <div class="row-inline">
+                <div class="segmented" role="group" aria-label="Holdings view mode">
+                  <button id="holdings-view-account-btn" type="button" aria-pressed="true">By Account</button>
+                  <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false">Consolidated</button>
+                </div>
+                <span id="holdings-filter-summary" class="muted" style="font-size:0.82rem;"></span>
+              </div>
+              <button type="button" id="holdings-filter-clear" class="btn btn-ghost btn-sm" hidden>Clear Filters</button>
+            </div>
+            <div class="holdings-toolbar-grid">
+              <div class="field">
+                <label for="holdings-search">Search Holdings <span class="muted">(press /)</span></label>
+                <input
+                  id="holdings-search"
+                  type="search"
+                  placeholder="Filter by ticker, security, account, or bucket..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+              <div class="field">
+                <label for="holdings-bucket-filter">Bucket</label>
+                <select id="holdings-bucket-filter">
+                  <option value="">All Buckets</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="holdings-tax-filter">Tax Bucket</label>
+                <select id="holdings-tax-filter">
+                  <option value="">All Tax Buckets</option>
+                  <option value="taxable">Taxable</option>
+                  <option value="tax_deferred">Tax-Deferred (IRA / 401k)</option>
+                  <option value="tax_free">Tax-Free (Roth / HSA)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="holdings-flag-filter">Filter</label>
+                <select id="holdings-flag-filter">
+                  <option value="">All Holdings</option>
+                  <option value="loss">Unrealized Loss (&lt;$0)</option>
+                  <option value="core">Core Only</option>
+                  <option value="legacy">Legacy / Attrition-Only</option>
+                  <option value="daf">DAF Priority</option>
+                  <option value="short_term">Short-Term Lots (&lt;1 yr)</option>
+                  <option value="cash">Cash / Money Market</option>
+                  <option value="unclassified">Unclassified</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="holdings-sort">Sort By</label>
+                <select id="holdings-sort">
+                  <option value="value_desc">Value (High → Low)</option>
+                  <option value="value_asc">Value (Low → High)</option>
+                  <option value="gain_desc">Unrealized G/L (High → Low)</option>
+                  <option value="gain_asc">Unrealized G/L (Low → High)</option>
+                  <option value="ticker_asc">Ticker (A → Z)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="accounts-list" style="display:flex; flex-direction:column; gap:1rem;"></div>
+        </section>
+
+        <!-- TAB 3: TARGETS & POLICY -->
+        <section id="panel-targets" role="tabpanel" aria-labelledby="tab-targets" class="panel-body" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Target Asset-Class Buckets</h2>
+                <p class="muted">
+                  Flat or nested buckets. Mark your speculative/individual-stock sleeve so What-If sizing checks against it.
+                </p>
+              </div>
+              <div class="row-inline">
+                <span id="targets-sum-pill" class="pill num">Sum: 100.0%</span>
+                <span id="dirty-targets-pill" class="pill pill-warm" hidden>Unsaved</span>
+                <button type="button" id="ask-ai-targets-btn" class="btn btn-sm">Draft Plan in AI Chat</button>
+                <button type="button" id="add-bucket-btn" class="btn btn-sm">+ Add Bucket</button>
+                <button type="button" id="save-targets-btn" class="btn btn-primary btn-sm">Save Targets</button>
+              </div>
+            </div>
+            <div id="targets-editor-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Policy Guardrails, Tax Assumptions &amp; Cadence</h2>
+                <p class="muted">
+                  Taxable lots default to Long-Term (LTCG); flag individual holdings as short-term in Holdings &amp; Import when needed.
+                </p>
+              </div>
+              <div class="row-inline">
+                <span id="dirty-policy-pill" class="pill pill-warm" hidden>Unsaved</span>
+                <button type="button" id="save-policy-btn" class="btn btn-primary btn-sm">Save Policy</button>
+              </div>
+            </div>
+            <form id="policy-form" class="form-grid" autocomplete="off">
+              <div class="field">
+                <label for="pol-drift-abs">Absolute Drift Band (±%)</label>
+                <input id="pol-drift-abs" type="number" step="0.5" min="0.5" max="25" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-drift-rel">Relative Drift Band (±%)</label>
+                <input id="pol-drift-rel" type="number" step="1" min="5" max="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-max-flyer">Max Flyers Sleeve (%)</label>
+                <input id="pol-max-flyer" type="number" step="0.5" min="0" max="50" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-max-single">Max Single Stock (%)</label>
+                <input id="pol-max-single" type="number" step="0.25" min="0.25" max="30" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-max-sector">Max Sector Exposure (%)</label>
+                <input id="pol-max-sector" type="number" step="1" min="5" max="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-ltcg">Default LTCG Tax Rate (%)</label>
+                <input id="pol-ltcg" type="number" step="0.5" min="0" max="40" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-stcg">Short-Term Override Rate (%)</label>
+                <input id="pol-stcg" type="number" step="1" min="0" max="55" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-min-trade">Min Trade Threshold ($)</label>
+                <input id="pol-min-trade" type="number" step="50" min="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="pol-cadence">Review Cadence</label>
+                <select id="pol-cadence">
+                  <option value="quarterly">Quarterly</option>
+                  <option value="semi_annual">Semi-Annual</option>
+                  <option value="annual">Annual</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pol-legacy-mode">Legacy / Attrition Holdings</label>
+                <select id="pol-legacy-mode">
+                  <option value="carve_out">Carve-Out (Rebalance Core independently)</option>
+                  <option value="include_no_sell">Count &amp; Dilute (Include in Total, Never Auto-Sell)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pol-whatif-basis">What-If / Flyer Sizing Basis</label>
+                <select id="pol-whatif-basis">
+                  <option value="core">Manageable Core (ex-Legacy)</option>
+                  <option value="total">Total Net Worth (incl. Legacy)</option>
+                </select>
+              </div>
+            </form>
+            <div class="field">
+              <label for="pol-ips">Investment Policy Statement (IPS) Notes</label>
+              <textarea id="pol-ips" placeholder="e.g., Rebalance quarterly using new cash first; keep flyers under 5% total and individual names under 2.5%; hold bonds in 401(k)/IRA." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+            </div>
+
+            <div id="review-cadence-bar" class="review-cadence-bar">
+              <div class="row-inline">
+                <span id="review-status-pill" class="pill">Cadence</span>
+                <span id="review-status-text" class="muted" style="font-size:0.85rem;"></span>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="mark-reviewed-btn" class="btn btn-sm">Mark Reviewed Today</button>
+                <a id="download-ics-link" class="btn btn-sm" href="/api/reminders/calendar.ics" download="portfolio-review-reminder.ics">Download .ics Reminder</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" id="outside-balance-card">
+            <div class="card-header">
+              <div>
+                <h2>Life Context &amp; Outside Balance Sheet (Optional)</h2>
+                <p class="muted">
+                  Excluded from brokerage allocation &amp; drift math — shared with the AI Advisor for safe spending rates, fixed-income runway, and real-estate exposure context.
+                </p>
+              </div>
+              <div class="row-inline">
+                <span id="outside-equity-pill" class="pill num">Outside Equity: $0</span>
+                <span id="dirty-context-pill" class="pill pill-warm" hidden>Unsaved</span>
+                <button type="button" id="add-outside-asset-btn" class="btn btn-sm">+ Add Real Estate / Asset</button>
+                <button type="button" id="save-context-btn" class="btn btn-primary btn-sm">Save Context</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="ctx-age">Current Age</label>
+                <input id="ctx-age" type="number" min="18" max="110" step="1" placeholder="e.g. 50" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="ctx-spending">Target Annual Spending ($/yr)</label>
+                <input id="ctx-spending" type="number" min="0" step="5000" placeholder="Optional — for safe withdrawal &amp; runway math" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="ctx-income">Other Annual Income ($/yr)</label>
+                <input id="ctx-income" type="number" min="0" step="1000" placeholder="e.g. rent, consulting, pension (0 if none)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+            </div>
+
+            <div id="outside-assets-wrap"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: REBALANCE TO-DO -->
+        <section id="panel-rebalance" role="tabpanel" aria-labelledby="tab-rebalance" class="panel-body" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Execution To-Do Checklists</h2>
+                <p class="muted">Build and refine trades with the AI Advisor, What-If Lab, or + Add Trade. Check off trades as you execute at your broker and optionally apply them as an interim snapshot.</p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="plan-with-ai-btn" class="btn btn-primary btn-sm">Plan Trades with AI Advisor</button>
+                <button type="button" id="new-empty-plan-btn" class="btn btn-sm">+ New Checklist</button>
+                <button type="button" id="print-rebalance-btn" class="btn btn-sm">Print Checklist</button>
+              </div>
+            </div>
+
+            <div class="row-between" style="padding-top:0.25rem;">
+              <select id="saved-plan-select" style="width:auto; min-width:220px; max-width:100%;" aria-label="Select saved rebalance checklist"></select>
+              <div class="row-inline">
+                <button type="button" id="add-trade-btn" class="btn btn-sm" hidden>+ Add Trade</button>
+                <button type="button" id="apply-interim-btn" class="btn btn-primary btn-sm" hidden>Apply Completed as Interim Snapshot</button>
+                <button type="button" id="delete-plan-btn" class="btn btn-danger btn-sm" hidden>Delete Plan</button>
+              </div>
+            </div>
+
+            <div id="active-plan-checklist"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: WHAT-IF / FLYER LAB -->
+        <section id="panel-whatif" role="tabpanel" aria-labelledby="tab-whatif" class="panel-body" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>What-If / Flyer Sizing Lab</h2>
+                <p class="muted">
+                  Size a speculative position (e.g. MU), check hidden ETF/sector overlap, test volatility &amp; drawdowns, and send live state to AI Advisor.
+                </p>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="whatif-discuss-btn" class="btn btn-sm">Discuss in AI Advisor</button>
+                <button type="button" id="whatif-save-btn" class="btn btn-sm">Save Scenario</button>
+                <button type="button" id="whatif-promote-btn" class="btn btn-primary btn-sm">Add to Action To-Do List</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="wif-ticker">Ticker Symbol</label>
+                <input id="wif-ticker" type="text" value="MU" placeholder="e.g. MU, NVDA, AVGO" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="wif-funding">Funding Source</label>
+                <select id="wif-funding">
+                  <option value="new_cash">New Cash</option>
+                  <option value="account_cash">Existing Account Cash</option>
+                  <option value="trim_holding">Trim Existing Holding</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="wif-account">Target Account</label>
+                <select id="wif-account"></select>
+              </div>
+              <div class="field" id="wif-trim-wrap" hidden>
+                <label for="wif-trim-holding">Holding to Trim</label>
+                <select id="wif-trim-holding"></select>
+              </div>
+              <div class="field">
+                <label for="wif-sizing-mode">Sizing Basis</label>
+                <select id="wif-sizing-mode">
+                  <option value="pct_portfolio">% of Total Portfolio</option>
+                  <option value="pct_flyer_sleeve">% of Flyer Sleeve Cap</option>
+                  <option value="usd">Exact Dollar Amount ($)</option>
+                </select>
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <button type="button" id="wif-analyze-btn" class="btn btn-primary">Analyze Ticker</button>
+              </div>
+            </div>
+
+            <div class="card" style="background:var(--surface-2); box-shadow:none; padding:0.85rem;">
+              <div class="row-between">
+                <label for="wif-slider" class="strong">Position Size: <span id="wif-slider-readout" class="num">1.5%</span></label>
+                <div class="row-inline">
+                  <button type="button" class="btn btn-sm" data-wif-preset="0.5">0.5% Starter</button>
+                  <button type="button" class="btn btn-sm" data-wif-preset="1.0">1.0% Small</button>
+                  <button type="button" class="btn btn-sm" data-wif-preset="policy">Policy Max</button>
+                  <button type="button" class="btn btn-sm" data-wif-preset="3.5">3.5% Bold</button>
+                </div>
+              </div>
+              <input id="wif-slider" type="range" min="0.25" max="10" step="0.25" value="1.5">
+              <div class="row-inline">
+                <input id="wif-size-input" type="number" step="0.25" min="0" value="1.5" style="max-width:160px;" aria-label="Exact position size value" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <span id="wif-funding-note" class="muted" style="font-size:0.85rem;"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="whatif-results-area" style="display:flex; flex-direction:column; gap:1rem;"></div>
+
+          <div class="card" id="whatif-saved-card" hidden>
+            <div class="card-header">
+              <div>
+                <h3>Saved Scenarios Comparison</h3>
+                <p class="muted" style="font-size:0.82rem;">Compare sizing, overlap, volatility impact, -50% drawdown stress, and guardrail status side-by-side.</p>
+              </div>
+              <button type="button" id="whatif-compare-advisor-btn" class="btn btn-sm" hidden>Compare Saved in Advisor →</button>
+            </div>
+            <div id="whatif-saved-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="advisor-scrim" class="drawer-scrim" hidden></div>
+  </div>
+
+  <!-- Native Modal Dialog: Add / Edit Account -->
+  <dialog id="account-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <div class="dialog-head">
+      <h1 id="account-dialog-title">Add Account</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="account-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="account-form" autocomplete="off">
+      <div class="dialog-body">
+        <input type="hidden" id="acc-edit-id">
+        <div class="field">
+          <label for="acc-name">Account Name</label>
+          <input id="acc-name" type="text" required placeholder="e.g. Fidelity Roth IRA" autofocus autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="acc-institution">Institution / Broker</label>
+            <input id="acc-institution" type="text" placeholder="e.g. Fidelity, Vanguard, Schwab" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="acc-mask">Last 4 Digits (Optional)</label>
+            <input id="acc-mask" type="text" maxlength="12" placeholder="e.g. 4821" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="acc-type">Account Type</label>
+            <select id="acc-type">
+              <option value="taxable_brokerage">Taxable Brokerage</option>
+              <option value="roth_ira">Roth IRA</option>
+              <option value="traditional_ira">Traditional / Rollover IRA</option>
+              <option value="401k">401(k)</option>
+              <option value="403b">403(b)</option>
+              <option value="hsa">HSA</option>
+              <option value="529">529 Plan</option>
+              <option value="hysa_cash">HYSA / Cash / T-Bills</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="acc-tax-bucket">Tax Bucket</label>
+            <select id="acc-tax-bucket">
+              <option value="taxable">Taxable</option>
+              <option value="tax_deferred">Tax-Deferred (IRA / 401k)</option>
+              <option value="tax_free">Tax-Free (Roth / HSA)</option>
+            </select>
+          </div>
+        </div>
+        <label class="row-inline" style="cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" id="acc-auto-rebalancing">
+          <span>Auto-rebalancing / managed account (include in allocation totals, exclude from manual Buy/Sell trades)</span>
+        </label>
+        <div class="field">
+          <label for="acc-notes">Notes</label>
+          <input id="acc-notes" type="text" placeholder="Optional notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn" data-close-dialog="account-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Add / Edit Holding -->
+  <dialog id="holding-dialog" closedby="any" aria-labelledby="holding-dialog-title">
+    <div class="dialog-head">
+      <h1 id="holding-dialog-title">Add Holding</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="holding-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="holding-form" autocomplete="off">
+      <div class="dialog-body">
+        <input type="hidden" id="hld-edit-id">
+        <input type="hidden" id="hld-account-id">
+        <input type="hidden" id="hld-snapshot-id">
+        <div id="hld-quick-zone" class="dialog-paste-bar">
+          <div class="dialog-paste-copy">
+            <strong>Quick Paste / Screenshot Prefill</strong>
+            <span id="hld-quick-status" class="muted" style="font-size:0.8rem;">Press <kbd>Ctrl/⌘+V</kbd> or drop a brokerage screenshot, or paste a holding line into Ticker.</span>
+          </div>
+          <div class="row-inline">
+            <input id="hld-shot-input" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif" hidden>
+            <button type="button" id="hld-shot-btn" class="btn btn-sm">Extract Screenshot</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="hld-ticker">Ticker (optional for cash)</label>
+            <div class="input-with-btn">
+              <input id="hld-ticker" type="text" placeholder="e.g. VTI" autofocus autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <button type="button" id="hld-lookup-btn" class="btn btn-sm" title="Look up security name and latest delayed quote">Lookup</button>
+            </div>
+            <span id="hld-lookup-status" class="field-hint muted"></span>
+          </div>
+          <div class="field">
+            <label for="hld-name">Security Name</label>
+            <input id="hld-name" type="text" required placeholder="e.g. Vanguard Total Stock Market ETF" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="hld-shares">Shares</label>
+            <input id="hld-shares" type="number" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="hld-price">Price ($)</label>
+            <input id="hld-price" type="number" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="hld-value">Market Value ($)</label>
+            <input id="hld-value" type="number" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="hld-basis">Total Cost Basis ($)</label>
+            <input id="hld-basis" type="number" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="hld-rebalance-policy">Rebalance Treatment</label>
+            <select id="hld-rebalance-policy">
+              <option value="normal">Normal (Core Rebalanceable)</option>
+              <option value="attrition_only">Legacy / Attrition-Only (Do Not Auto-Sell)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row-inline">
+          <label class="row-inline" style="cursor:pointer;">
+            <input type="checkbox" id="hld-daf-priority">
+            <span>Prefer for DAF Gifting / Cash Attrition</span>
+          </label>
+          <label class="row-inline" style="cursor:pointer;">
+            <input type="checkbox" id="hld-is-cash">
+            <span>Cash / Money Market</span>
+          </label>
+          <label class="row-inline" style="cursor:pointer;">
+            <input type="checkbox" id="hld-short-term">
+            <span>Has short-term lots (&lt; 1 yr)</span>
+          </label>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn" data-close-dialog="holding-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Holding</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Look-Through Classification Editor -->
+  <dialog id="classify-dialog" closedby="any" aria-labelledby="classify-dialog-title">
+    <div class="dialog-head">
+      <h1 id="classify-dialog-title">Edit Look-Through Asset Classification</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="classify-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="classify-form" autocomplete="off">
+      <div class="dialog-body">
+        <input type="hidden" id="cls-symbol-key">
+        <div class="form-grid">
+          <div class="field">
+            <label for="cls-display-name">Security</label>
+            <input id="cls-display-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="cls-asset-kind">Asset Kind</label>
+            <select id="cls-asset-kind">
+              <option value="etf">ETF</option>
+              <option value="mutual_fund">Mutual Fund</option>
+              <option value="target_date">Target-Date / Balanced Fund</option>
+              <option value="stock">Individual Stock</option>
+              <option value="bond">Bond / Fixed Income</option>
+              <option value="cash">Cash / Money Market</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cls-sector">Sector (optional)</label>
+            <input id="cls-sector" type="text" placeholder="e.g. Technology" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="row-between">
+          <div class="row-inline">
+            <strong>Target Bucket Look-Through Splits</strong>
+            <span id="cls-sum-pill" class="pill num">Sum: 100.0% ✓</span>
+          </div>
+          <div class="row-inline">
+            <button type="button" id="cls-normalize-btn" class="btn btn-sm">Normalize to 100%</button>
+            <button type="button" id="cls-add-split-btn" class="btn btn-sm">+ Add Split</button>
+          </div>
+        </div>
+        <div id="cls-splits-rows" style="display:flex; flex-direction:column; gap:0.5rem;"></div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn" data-close-dialog="classify-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Classification</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Add / Edit Manual Rebalance Trade -->
+  <dialog id="trade-dialog" closedby="any" aria-labelledby="trade-dialog-title">
+    <div class="dialog-head">
+      <h1 id="trade-dialog-title">Add Trade to Checklist</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="trade-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="trade-form" autocomplete="off">
+      <div class="dialog-body">
+        <input type="hidden" id="trd-edit-id">
+        <div class="form-grid">
+          <div class="field">
+            <label for="trd-account">Account</label>
+            <select id="trd-account"></select>
+          </div>
+          <div class="field">
+            <label for="trd-action">Action</label>
+            <select id="trd-action">
+              <option value="buy">Buy</option>
+              <option value="sell">Sell</option>
+              <option value="donate_daf">Donate to DAF</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="trd-ticker">Ticker / CUSIP</label>
+            <input id="trd-ticker" type="text" required placeholder="e.g. VXUS, VGIT" autofocus autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="trd-amount">Amount ($)</label>
+            <input id="trd-amount" type="number" step="0.01" min="0.01" required placeholder="e.g. 5000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="trd-bucket">Target Bucket (optional)</label>
+            <input id="trd-bucket" type="text" placeholder="e.g. International Equity" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="trd-rationale">Rationale</label>
+          <input id="trd-rationale" type="text" placeholder="e.g. Rebalance underweight international sleeve" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="trd-tax-note">Tax Note (optional)</label>
+          <input id="trd-tax-note" type="text" placeholder="e.g. Tax-free inside Roth IRA" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="trd-notes">Execution Notes (optional)</label>
+          <input id="trd-notes" type="text" placeholder="Order #, limit price..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn" data-close-dialog="trade-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Trade</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Account Snapshot History -->
+  <dialog id="snapshots-dialog" class="dialog-wide" closedby="any" aria-labelledby="snapshots-dialog-title">
+    <div class="dialog-head">
+      <h1 id="snapshots-dialog-title">Account Snapshot History</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="snapshots-dialog" aria-label="Close">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p id="snapshots-dialog-sub" class="muted" style="font-size:0.86rem;"></p>
+      <div id="snapshots-history-wrap"></div>
+      <div id="snapshots-diff-wrap" hidden></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" data-close-dialog="snapshots-dialog">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Shared Native Confirmation Dialog (§5.3) -->
+  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" autocomplete="off" class="suite-dialog-form">
+      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
+      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
+      <div class="suite-dialog-actions">
+        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
+        <button id="confirm-dialog-ok" type="submit" value="confirm" class="btn btn-primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Shared Native Prompt Dialog (replaces window.prompt) -->
+  <dialog id="prompt-dialog" class="suite-dialog" closedby="any" aria-labelledby="prompt-dialog-title">
+    <form method="dialog" autocomplete="off" class="suite-dialog-form">
+      <h1 id="prompt-dialog-title" class="suite-dialog-title">Enter value</h1>
+      <div class="field" style="margin-bottom:1rem;">
+        <label id="prompt-dialog-label" for="prompt-dialog-input">Name</label>
+        <input
+          id="prompt-dialog-input"
+          type="text"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+      </div>
+      <div class="suite-dialog-actions">
+        <button id="prompt-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost">Cancel</button>
+        <button id="prompt-dialog-ok" type="submit" value="confirm" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 5-Second Undo Toast Region (§5.4) -->
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
+  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
+  <script type="module" src="/static/app.js?v=7"></script>
+</body>
+</html>
