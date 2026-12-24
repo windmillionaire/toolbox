@@ -4,7 +4,7 @@ import {
   appleMapsDirectionsUrl,
   googleMapsDirectionsUrl,
   googleMapsSearchUrl,
-} from "/static/travel_utils.js?v=5";
+} from "/static/travel_utils.js?v=6";
 
 let activeMap = null;
 

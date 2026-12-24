@@ -1,11 +1,15 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=5";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=5";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=6";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=6";
 import {
   appleMapsDirectionsUrl,
   flashCopyButtonState,
   flashTemporaryLabel,
+  formatBadgeTitleCase,
+  formatBookingStatusLabel,
+  formatCategoryLabel,
+  formatTimeSlotLabel,
   googleMapsDirectionsUrl,
-} from "/static/travel_utils.js?v=5";
+} from "/static/travel_utils.js?v=6";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -570,8 +574,9 @@ export function renderStageBoard(container, state, callbacks) {
       const appleUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
         ? appleMapsDirectionsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
         : "";
+      const statusTone = dec.booking_status === "booked" ? "ok" : (dec.booking_status === "to_book" ? "warm" : "accent");
       const meta = el("div", { className: "decision-meta" },
-        el("span", { className: `tag-chip ${dec.booking_status === "booked" ? "ok" : "warm"}`, textContent: dec.booking_status.replace("_", " ") }),
+        el("span", { className: `tag-chip ${statusTone}`, textContent: formatBookingStatusLabel(dec.booking_status) }),
         leg ? el("span", { className: "tag-chip", textContent: leg.name }) : null,
         dec.confirmation_code
           ? makeCopyTagButton({
@@ -766,7 +771,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
           el("div", { className: "meta-row", style: "align-items:center" },
             el("span", {
               className: `tag-chip num ${isComplete ? "ok" : ""}`,
-              textContent: `${doneItems}/${totalItems} checked (${pct}%)`,
+              textContent: `${doneItems}/${totalItems} Checked (${pct}%)`,
             }),
             totalItems > 0 && doneItems < totalItems
               ? el("span", { className: "muted-small num", textContent: `${totalItems - doneItems} remaining` })
@@ -776,7 +781,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             type: "button",
             className: `filter-pill ${checklistHideChecked ? "active" : ""}`,
             "aria-pressed": String(Boolean(checklistHideChecked)),
-            textContent: checklistHideChecked ? `Showing unchecked (${totalItems - doneItems})` : "Hide checked",
+            textContent: checklistHideChecked ? `Showing Unchecked (${totalItems - doneItems})` : "Hide Checked",
             onClick: () => callbacks.toggleChecklistHideChecked?.(),
           }),
         ),
@@ -908,7 +913,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
           el("article", { className: "sched-item-card" },
             el("div", { className: "sched-item-top" },
               el("div", { className: "meta-row", style: "align-items:center" },
-                el("span", { className: "tag-chip", textContent: blk.start_time || blk.time_slot }),
+                el("span", { className: "tag-chip num", textContent: blk.start_time || formatTimeSlotLabel(blk.time_slot || "anytime") }),
                 el("strong", { textContent: blk.title }),
                 linkedBlk
                   ? el("span", {
@@ -1016,24 +1021,24 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       // Template-specific rich details
       const chips = el("div", { className: "meta-row" });
       if (isDecided) chips.append(el("span", { className: "tag-chip ok", textContent: "✓ Selected Decision" }));
-      if (opt.suggested_days) chips.append(el("span", { className: "tag-chip", textContent: `${opt.suggested_days} days` }));
-      if (opt.total_days) chips.append(el("span", { className: "tag-chip", textContent: `${opt.total_days} days` }));
-      if (opt.pacing) chips.append(el("span", { className: "tag-chip", textContent: opt.pacing }));
+      if (opt.suggested_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.suggested_days} Days` }));
+      if (opt.total_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.total_days} Days` }));
+      if (opt.pacing) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.pacing) }));
       if (opt.weather_summary) chips.append(el("span", { className: "tag-chip", textContent: `☀ ${opt.weather_summary}` }));
       if (opt.estimated_flight_time) chips.append(el("span", { className: "tag-chip", textContent: `✈ ${opt.estimated_flight_time}` }));
-      if (opt.mode) chips.append(el("span", { className: "tag-chip", textContent: opt.mode }));
+      if (opt.mode) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.mode) }));
       if (opt.depart_time || opt.arrive_time) {
-        chips.append(el("span", { className: "tag-chip", textContent: `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim() }));
+        chips.append(el("span", { className: "tag-chip num", textContent: `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim() }));
       }
-      if (opt.duration) chips.append(el("span", { className: "tag-chip", textContent: opt.duration }));
-      if (opt.stops) chips.append(el("span", { className: "tag-chip", textContent: opt.stops }));
-      if (opt.total_estimate) chips.append(el("span", { className: "tag-chip", textContent: `Total ~${formatMoney(opt.total_estimate, opt.currency)}` }));
+      if (opt.duration) chips.append(el("span", { className: "tag-chip num", textContent: opt.duration }));
+      if (opt.stops) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.stops) }));
+      if (opt.total_estimate) chips.append(el("span", { className: "tag-chip num", textContent: `Total ~${formatMoney(opt.total_estimate, opt.currency)}` }));
       if (opt.cancellation_policy) chips.append(el("span", { className: "tag-chip", textContent: opt.cancellation_policy }));
-      if (opt.category) chips.append(el("span", { className: "tag-chip", textContent: opt.category }));
-      if (opt.best_time && opt.best_time !== "anytime") chips.append(el("span", { className: "tag-chip", textContent: `Best: ${opt.best_time}` }));
-      if (opt.reservation_needed) chips.append(el("span", { className: "tag-chip warm", textContent: "Reservation recommended" }));
+      if (opt.category) chips.append(el("span", { className: "tag-chip", textContent: formatCategoryLabel(opt.category) }));
+      if (opt.best_time && opt.best_time !== "anytime") chips.append(el("span", { className: "tag-chip", textContent: `Best: ${formatTimeSlotLabel(opt.best_time)}` }));
+      if (opt.reservation_needed) chips.append(el("span", { className: "tag-chip warm", textContent: "Reservation Recommended" }));
       for (const bf of (opt.best_for || []).slice(0, 4)) {
-        chips.append(el("span", { className: "tag-chip", textContent: bf }));
+        chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(bf) }));
       }
       if (chips.childElementCount) card.append(chips);
 
@@ -1227,7 +1232,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         if (item.start_time) {
           whenParts.push(item.end_time ? `${item.start_time}–${item.end_time}` : item.start_time);
         } else if (item.time_slot && item.time_slot !== "anytime") {
-          whenParts.push(item.time_slot);
+          whenParts.push(formatTimeSlotLabel(item.time_slot));
         }
 
         const itemLabel = item.title || opt.name || opt.title || "Item";

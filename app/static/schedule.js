@@ -6,16 +6,19 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=5";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=5";
+} from "/static/dates.js?v=6";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=6";
 import {
   appleMapsDirectionsUrl,
   dayColor,
+  formatBookingStatusLabel,
+  formatCategoryLabel,
   formatDistanceKm,
+  formatTimeSlotLabel,
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=5";
+} from "/static/travel_utils.js?v=6";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -25,7 +28,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=5";
+} from "/static/boards.js?v=6";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -623,7 +626,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   const statusClass = isBooked ? "ok" : (item.booking_status === "to_book" ? "warm" : "");
   const timeText = item.start_time
     ? (item.end_time ? `${item.start_time}–${item.end_time}` : item.start_time)
-    : (item.time_slot || "anytime");
+    : formatTimeSlotLabel(item.time_slot || "anytime");
 
   const askSlot = el("div", { className: "quick-ask-slot" });
   const toggleItemAsk = () => {
@@ -660,7 +663,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
         dndContext ? el("span", { className: "drag-handle", "aria-hidden": "true", title: "Drag to reorder or move to another day", textContent: "⠿" }) : null,
         el("span", { className: "tag-chip num", textContent: timeText }),
         el("strong", { textContent: item.title }),
-        el("span", { className: `tag-chip ${statusClass}`, textContent: item.booking_status.replace("_", " ") }),
+        el("span", { className: `tag-chip ${statusClass}`, textContent: formatBookingStatusLabel(item.booking_status) }),
         item.confirmation_code
           ? makeCopyTagButton({
               value: item.confirmation_code,
@@ -956,8 +959,12 @@ export function renderScheduleStage(container, state, callbacks) {
     if (totals.total > 0) {
       costChips.push(
         el("span", {
-          className: "tag-chip",
-          textContent: `Est. ${formatMoney(totals.total, cur)} (Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0})`,
+          className: "tag-chip num",
+          textContent: `Est. ${formatMoney(totals.total, cur)}`,
+        }),
+        el("span", {
+          className: "muted-small num",
+          textContent: `Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`,
         }),
       );
     }
@@ -968,7 +975,7 @@ export function renderScheduleStage(container, state, callbacks) {
       el("div", {},
         el("h2", { textContent: "4. Day-by-Day Schedule & Reservations" }),
         el("div", { className: "muted-small", textContent: "Every day reflects where you're staying and locked transit. Explore freely, save ideas, and cache /plan offline." }),
-        costChips.length ? el("div", { className: "meta-row", style: "margin-top:0.4rem" }, ...costChips) : null,
+        costChips.length ? el("div", { className: "meta-row", style: "margin-top:0.4rem;align-items:center" }, ...costChips) : null,
       ),
       el("div", { className: "stage-header-actions" },
         el("button", {
@@ -1071,7 +1078,7 @@ export function renderScheduleStage(container, state, callbacks) {
       el("button", {
         type: "button",
         className: "readiness-pill warm",
-        textContent: "📅 Set trip dates",
+        textContent: "📅 Set Trip Dates",
         onClick: () => {
           const inp = container.querySelector('input[aria-label="Set trip start date"]');
           if (inp) inp.focus();
@@ -1090,8 +1097,8 @@ export function renderScheduleStage(container, state, callbacks) {
           ? `Missing stays: ${missingStayLegs.map((l) => l.name).join(", ")}`
           : "All trip stops have a locked stay",
         textContent: missingStayLegs.length
-          ? `🏨 ${missingStayLegs.length} stop${missingStayLegs.length === 1 ? "" : "s"} missing stay`
-          : `🏨 Stays locked (${legs.length}/${legs.length})`,
+          ? `🏨 ${missingStayLegs.length} Stop${missingStayLegs.length === 1 ? "" : "s"} Missing Stay`
+          : `🏨 Stays Locked (${legs.length}/${legs.length})`,
         onClick: () => callbacks.goToStage?.("accommodations"),
       }),
     );
@@ -1104,7 +1111,7 @@ export function renderScheduleStage(container, state, callbacks) {
       title: totalToBook
         ? `${toBookDecs.length} decision(s) + ${toBookSched.length} schedule item(s) marked to book`
         : "Nothing marked To Book",
-      textContent: totalToBook ? `📋 ${totalToBook} to book` : "✓ 0 to book",
+      textContent: totalToBook ? `📋 ${totalToBook} To Book` : "✓ 0 To Book",
       onClick: () => {
         if (toBookSched.length > 0) {
           const anyOnTimeline = toBookSched.some((it) => it.day_date || it.day_index !== null);
@@ -1126,7 +1133,7 @@ export function renderScheduleStage(container, state, callbacks) {
         type: "button",
         className: "readiness-pill num warm",
         title: "Booked items without a confirmation code yet — click to add",
-        textContent: `🔑 ${totalMissingConf} booked missing ref`,
+        textContent: `🔑 ${totalMissingConf} Missing Ref`,
         onClick: () => {
           if (missingConfSched.length > 0) {
             callbacks.openScheduleDialog(missingConfSched[0]);
@@ -1392,8 +1399,8 @@ export function renderScheduleStage(container, state, callbacks) {
               el("span", { className: "map-day-dot", style: `background:${activeSum.color}`, "aria-hidden": "true" }),
               el("strong", { textContent: dayHeading }),
               activeSum.coordStops.length >= 2 && activeSum.totalKm > 0
-                ? el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} pinned stops · ${formatDistanceKm(activeSum.totalKm)} straight-line` })
-                : el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} pinned stop${activeSum.coordStops.length === 1 ? "" : "s"}` }),
+                ? el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} Pinned Stops · ${formatDistanceKm(activeSum.totalKm)}` })
+                : el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} Pinned Stop${activeSum.coordStops.length === 1 ? "" : "s"}` }),
             ),
             activeSum.routeUrl
               ? el("a", {
@@ -1502,19 +1509,24 @@ export function renderScheduleStage(container, state, callbacks) {
         return;
       }
       const bits = [];
-      if (parsed.day_date) bits.push(formatPlainDate(parsed.day_date));
-      else if (parsed.day_index !== null) bits.push(`Day ${parsed.day_index}`);
-      else bits.push("Ideas Pool");
-      if (parsed.start_time) bits.push(parsed.end_time ? `${parsed.start_time}–${parsed.end_time}` : parsed.start_time);
-      else if (parsed.time_slot && parsed.time_slot !== "anytime") bits.push(parsed.time_slot);
-      bits.push(parsed.category);
-      if (parsed.booking_status !== "idea") bits.push(parsed.booking_status.replace("_", " "));
-      if (parsed.confirmation_code) bits.push(`Conf: ${parsed.confirmation_code}`);
-      if (parsed.estimated_cost !== null) bits.push(formatMoney(parsed.estimated_cost, parsed.currency));
+      if (parsed.day_date) bits.push({ text: formatPlainDate(parsed.day_date), cls: "num" });
+      else if (parsed.day_index !== null) bits.push({ text: `Day ${parsed.day_index}`, cls: "num" });
+      else bits.push({ text: "Ideas Pool", cls: "" });
+      if (parsed.start_time) bits.push({ text: parsed.end_time ? `${parsed.start_time}–${parsed.end_time}` : parsed.start_time, cls: "num" });
+      else if (parsed.time_slot && parsed.time_slot !== "anytime") bits.push({ text: formatTimeSlotLabel(parsed.time_slot), cls: "" });
+      bits.push({ text: formatCategoryLabel(parsed.category), cls: "" });
+      if (parsed.booking_status !== "idea") {
+        bits.push({
+          text: formatBookingStatusLabel(parsed.booking_status),
+          cls: parsed.booking_status === "booked" ? "ok" : "warm",
+        });
+      }
+      if (parsed.confirmation_code) bits.push({ text: `Conf: ${parsed.confirmation_code}`, cls: "" });
+      if (parsed.estimated_cost !== null) bits.push({ text: formatMoney(parsed.estimated_cost, parsed.currency), cls: "num" });
 
       quickPreview.append(el("strong", { textContent: parsed.title }));
       for (const b of bits) {
-        quickPreview.append(el("span", { className: "tag-chip", textContent: b }));
+        quickPreview.append(el("span", { className: `tag-chip ${b.cls}`.trim(), textContent: b.text }));
       }
       quickPreview.hidden = false;
     };
@@ -1754,10 +1766,10 @@ export function renderScheduleStage(container, state, callbacks) {
           el("strong", { textContent: dayTitle }),
           el("span", { className: "tag-chip ok", textContent: locBadge }),
           dayAnalysis.conflictCount > 0
-            ? el("span", { className: "tag-chip danger num", textContent: `⚠ ${dayAnalysis.conflictCount} conflict${dayAnalysis.conflictCount === 1 ? "" : "s"}` })
+            ? el("span", { className: "tag-chip danger num", textContent: `⚠ ${dayAnalysis.conflictCount} Conflict${dayAnalysis.conflictCount === 1 ? "" : "s"}` })
             : null,
           dayAnalysis.gapCount > 0
-            ? el("span", { className: "tag-chip warm num", textContent: `⏱ ${dayAnalysis.gapCount} tight gap${dayAnalysis.gapCount === 1 ? "" : "s"}` })
+            ? el("span", { className: "tag-chip warm num", textContent: `⏱ ${dayAnalysis.gapCount} Tight Gap${dayAnalysis.gapCount === 1 ? "" : "s"}` })
             : null,
         ),
         el("div", { className: "option-actions" },

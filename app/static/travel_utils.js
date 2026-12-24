@@ -6,7 +6,59 @@
  * - Plain-text / Markdown itinerary digest generator
  */
 
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=5";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=6";
+
+// ── Editorial Badge Label Formatters (Consistent Title Case) ────────────
+
+const BOOKING_STATUS_LABELS = Object.freeze({
+  booked: "Booked",
+  to_book: "To Book",
+  decided: "Decided",
+  idea: "Idea",
+});
+
+const CATEGORY_LABELS = Object.freeze({
+  sight: "Sight",
+  food: "Food",
+  coffee: "Coffee",
+  experience: "Experience",
+  day_trip: "Day Trip",
+  nightlife: "Nightlife",
+  shopping: "Shopping",
+  transit: "Transit",
+});
+
+const TIME_SLOT_LABELS = Object.freeze({
+  morning: "Morning",
+  afternoon: "Afternoon",
+  evening: "Evening",
+  dinner: "Dinner",
+  anytime: "Anytime",
+});
+
+export function formatBadgeTitleCase(raw = "") {
+  const s = String(raw || "").trim().replaceAll("_", " ");
+  if (!s) return "";
+  return s.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+export function formatBookingStatusLabel(status = "") {
+  const key = String(status || "").trim().toLowerCase();
+  if (!key) return "";
+  return BOOKING_STATUS_LABELS[key] || formatBadgeTitleCase(key);
+}
+
+export function formatCategoryLabel(category = "") {
+  const key = String(category || "").trim().toLowerCase();
+  if (!key) return "";
+  return CATEGORY_LABELS[key] || formatBadgeTitleCase(key);
+}
+
+export function formatTimeSlotLabel(slot = "") {
+  const key = String(slot || "").trim().toLowerCase();
+  if (!key) return "";
+  return TIME_SLOT_LABELS[key] || formatBadgeTitleCase(key);
+}
 
 // ── Clipboard Copy (with legacy fallback & focus restoration) ────────────
 

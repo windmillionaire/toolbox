@@ -1785,8 +1785,16 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v5
+    # Verify static cache-busters & sw.js v6
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v5" in sw_text
-    assert "/static/travel_utils.js?v=5" in sw_text
-    assert "?v=4" not in sw_text
+    assert "travel-plan-shell-v6" in sw_text
+    assert "/static/travel_utils.js?v=6" in sw_text
+    assert "?v=5" not in sw_text
+    index_html = alice.get("/").text
+    assert "/static/styles.css?v=6" in index_html
+    assert "/static/app.js?v=6" in index_html
+    assert "?v=5" not in index_html
+    plan_html = alice.get("/plan").text
+    assert "/static/plan.css?v=6" in plan_html
+    assert "/static/plan.js?v=6" in plan_html
+    assert "?v=5" not in plan_html

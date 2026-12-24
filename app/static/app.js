@@ -1,15 +1,15 @@
-import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=5";
-import { renderMarkdown } from "/static/markdown.js?v=5";
-import { invalidateMapSize } from "/static/map_view.js?v=5";
-import { renderStageBoard } from "/static/boards.js?v=5";
-import { renderScheduleStage } from "/static/schedule.js?v=5";
+import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=6";
+import { renderMarkdown } from "/static/markdown.js?v=6";
+import { invalidateMapSize } from "/static/map_view.js?v=6";
+import { renderStageBoard } from "/static/boards.js?v=6";
+import { renderScheduleStage } from "/static/schedule.js?v=6";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=5";
+} from "/static/travel_utils.js?v=6";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -690,7 +690,7 @@ function renderMemberQuota() {
 
   if (topbarText) {
     topbarQuotaPill.textContent = topbarText;
-    topbarQuotaPill.className = `tag-chip num ${tone === "danger" ? "warm" : tone}`.trim();
+    topbarQuotaPill.className = `tag-chip num ${tone}`.trim();
     topbarQuotaPill.title = detailText;
     topbarQuotaPill.hidden = false;
   } else {
@@ -1228,8 +1228,8 @@ function renderPendingUpdates() {
       actions.append(approveBtn, dismissBtn);
     } else {
       const pill = document.createElement("span");
-      pill.className = "tag-chip";
-      pill.textContent = "Waiting for admin approval";
+      pill.className = "tag-chip warm";
+      pill.textContent = "Pending Admin Approval";
       actions.append(pill);
     }
     head.append(titleWrap, actions);
@@ -1461,7 +1461,7 @@ function renderUploads() {
     const offlineBtn = document.createElement("button");
     offlineBtn.type = "button";
     offlineBtn.className = `upload-offline-btn ${u.offline_include ? "is-saved" : ""}`;
-    offlineBtn.textContent = u.offline_include ? "Saved offline ✓" : "Save offline";
+    offlineBtn.textContent = u.offline_include ? "Saved Offline ✓" : "Save Offline";
     offlineBtn.setAttribute("aria-pressed", String(Boolean(u.offline_include)));
     offlineBtn.title = u.offline_include
       ? "Included in offline /plan cache (click to remove)"

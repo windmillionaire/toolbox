@@ -7,19 +7,21 @@ import {
   formatShortDuration,
   getTripTimingStatus,
   parseTimeMinutes,
-} from "/static/dates.js?v=5";
+} from "/static/dates.js?v=6";
 import {
   appleMapsDirectionsUrl,
   buildItineraryDigest,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
+  formatBookingStatusLabel,
   formatDistanceKm,
+  formatTimeSlotLabel,
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
   googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=5";
+} from "/static/travel_utils.js?v=6";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
@@ -165,7 +167,7 @@ function findNextUpItem(day, nowMins) {
   for (const entry of timed) {
     if (entry.startMins >= nowMins) {
       const delta = entry.startMins - nowMins;
-      const badge = delta <= 360 ? `Next up · in ${formatShortDuration(delta)}` : "Next up";
+      const badge = delta <= 360 ? `Next Up · in ${formatShortDuration(delta)}` : "Next Up";
       return { item: entry.item, status: "upcoming", badge };
     }
   }
@@ -261,7 +263,7 @@ function setStatus(mode, syncedAt = "") {
     wakeLink.hidden = true;
   } else if (mode === "cached") {
     badgeEl.classList.add("cached");
-    badgeEl.textContent = syncedAt ? `Offline copy · ${formatRelativeTime(syncedAt)}` : "Offline copy";
+    badgeEl.textContent = syncedAt ? `Offline Copy · ${formatRelativeTime(syncedAt)}` : "Offline Copy";
     if (BOOT.wakeOrigin) {
       wakeLink.href = `${BOOT.wakeOrigin}/?next=travel`;
       wakeLink.hidden = false;
@@ -491,7 +493,7 @@ function renderTripIndex(trips, isOffline) {
         : null,
       t.syncedAt
         ? el("span", { className: "chip booked", textContent: `Cached ${formatRelativeTime(t.syncedAt)}` })
-        : el("span", { className: "chip", textContent: "Tap to open & cache" }),
+        : el("span", { className: "chip", textContent: "Tap to Open & Cache" }),
     );
 
     grid.append(
@@ -542,7 +544,7 @@ function renderTripDossier(plan) {
   if (dateSummary) heroChips.append(el("span", { className: "chip accent", textContent: dateSummary }));
   if (legs.length) heroChips.append(el("span", { className: "chip", textContent: legs.map((l) => l.name).join(" → ") }));
   if (trip.home_origin) heroChips.append(el("span", { className: "chip", textContent: `From ${trip.home_origin}` }));
-  if (days.length) heroChips.append(el("span", { className: "chip num", textContent: `${days.length} days` }));
+  if (days.length) heroChips.append(el("span", { className: "chip num", textContent: `${days.length} ${days.length === 1 ? "Day" : "Days"}` }));
   for (const [cur, totals] of Object.entries(cost_rollup || {})) {
     if (totals.total > 0) {
       heroChips.append(el("span", { className: "chip num", textContent: `Est. ${formatMoney(totals.total, cur)}` }));
@@ -715,7 +717,10 @@ function renderTripDossier(plan) {
           meta ? el("div", { className: "small-text num", textContent: meta }) : null,
           fl.summary ? el("p", { className: "small-text muted", textContent: fl.summary }) : null,
           el("div", { className: "meta-chips" },
-            el("span", { className: `chip ${fl.booking_status === "booked" ? "booked" : "to-book"}`, textContent: fl.booking_status.replace("_", " ") }),
+            el("span", {
+              className: `chip ${fl.booking_status === "booked" ? "booked" : (fl.booking_status === "to_book" ? "to-book" : "accent")}`,
+              textContent: formatBookingStatusLabel(fl.booking_status),
+            }),
             fl.confirmation_code
               ? makeCopyChip({
                   value: fl.confirmation_code,
@@ -755,7 +760,10 @@ function renderTripDossier(plan) {
           det.address ? makeCopyAddressButton(det.address, { label: "hotel address" }) : null,
           st.summary ? el("p", { className: "small-text muted", textContent: st.summary }) : null,
           el("div", { className: "meta-chips" },
-            el("span", { className: `chip ${st.booking_status === "booked" ? "booked" : "to-book"}`, textContent: st.booking_status.replace("_", " ") }),
+            el("span", {
+              className: `chip ${st.booking_status === "booked" ? "booked" : (st.booking_status === "to_book" ? "to-book" : "accent")}`,
+              textContent: formatBookingStatusLabel(st.booking_status),
+            }),
             st.confirmation_code
               ? makeCopyChip({
                   value: st.confirmation_code,
@@ -841,7 +849,7 @@ function renderTripDossier(plan) {
           const isNextItem = Boolean(isToday && nextUp?.item?.id === it.id);
           const timeLabel = it.start_time
             ? (it.end_time ? `${it.start_time}–${it.end_time}` : it.start_time)
-            : (it.time_slot || "anytime");
+            : formatTimeSlotLabel(it.time_slot || "anytime");
           const placeChips = buildPlaceLinkChips({
             name: it.location_name || it.title,
             address: it.address,
@@ -860,7 +868,10 @@ function renderTripDossier(plan) {
                   ? el("span", { className: "chip accent num", textContent: nextUp.badge })
                   : null,
                 it.booking_status && it.booking_status !== "idea"
-                  ? el("span", { className: `chip ${it.booking_status === "booked" ? "booked" : "to-book"}`, textContent: it.booking_status.replace("_", " ") })
+                  ? el("span", {
+                      className: `chip ${it.booking_status === "booked" ? "booked" : "to-book"}`,
+                      textContent: formatBookingStatusLabel(it.booking_status),
+                    })
                   : null,
                 it.confirmation_code
                   ? makeCopyChip({
@@ -961,7 +972,7 @@ function renderTripDossier(plan) {
       type: "button",
       className: "quick-nav-pill no-print",
       "aria-pressed": "false",
-      textContent: "Hide checked",
+      textContent: "Hide Checked",
       onClick: () => {
         hideChecked = !hideChecked;
         hideBtn.classList.toggle("active", hideChecked);
@@ -985,7 +996,7 @@ function renderTripDossier(plan) {
           if (item.checked) done += 1;
         }
       }
-      countPill.textContent = `${done}/${total} checked`;
+      countPill.textContent = `${done}/${total} Checked`;
       countPill.classList.toggle("booked", total > 0 && done === total);
       progressEl.max = Math.max(1, total);
       progressEl.value = done;
@@ -1126,7 +1137,7 @@ async function init() {
       const res = await fetch("/api/plan/index", { credentials: "same-origin" });
       const fromCache = res.headers.get("X-Travel-Offline-Cache") === "1";
       if (res.status === 401) {
-        setStatus("Sign in required");
+        setStatus("Sign In Required");
         rootEl.replaceChildren(
           el("section", { className: "card" },
             el("h2", { textContent: "Sign in to load your trips" }),
@@ -1151,7 +1162,7 @@ async function init() {
     const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}/plan`, { credentials: "same-origin" });
     const fromCache = res.headers.get("X-Travel-Offline-Cache") === "1";
     if (res.status === 401) {
-      setStatus("Sign in required");
+      setStatus("Sign In Required");
       rootEl.replaceChildren(
         el("section", { className: "card" },
           el("h2", { textContent: "Sign in required" }),
@@ -1176,7 +1187,7 @@ async function init() {
       }).catch(() => {});
     }
   } catch {
-    setStatus("Offline · No copy cached");
+    setStatus("Offline · Not Cached");
     rootEl.replaceChildren(
       el("section", { className: "card" },
         el("h2", { textContent: "Trip not cached on this device yet" }),
