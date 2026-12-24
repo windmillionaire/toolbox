@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v17 sync
-    assert '/static/styles.css?v=14"' in html
-    assert '/static/app.js?v=12"' in html
+    # Cache busting & SW v18 sync
+    assert '/static/styles.css?v=15"' in html
+    assert '/static/app.js?v=13"' in html
     assert 'from "./charts.js?v=3"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v17"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v18"' in sw_js
     for asset in (
-        '"/static/styles.css?v=14"',
+        '"/static/styles.css?v=15"',
         '"/static/markdown.js?v=2"',
         '"/static/charts.js?v=3"',
-        '"/static/app.js?v=12"',
+        '"/static/app.js?v=13"',
     ):
         assert asset in sw_js
 
@@ -1660,6 +1660,87 @@ def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
     assert ".guardrail-progress::-webkit-progress-value" in css
     assert ".guardrail-progress::-moz-progress-bar" in css
     assert "::-webkit-progress-value,\n.guardrail-progress::-moz-progress-bar" not in css
+
+
+def test_meds_and_checkin_editorial_polish() -> None:
+    import re
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # Card & accessible check-in rating groups in index.html
+    assert 'id="meds-checkin-card"' in html
+    for field in ("energy", "mood", "stress"):
+        assert f'aria-labelledby="checkin-{field}-label" data-checkin-field="{field}"' in html
+
+    # renderMedStacks uses compact .tl-type-badge schedule badges, single-line 1-med rows,
+    # rectangular toggle chips, and zero giant oval status pills or redundant "Every Friday" copy
+    ms_start = app_js.index("function renderMedStacks(")
+    ms_end = app_js.index("function renderCheckinPills(")
+    ms_body = app_js[ms_start:ms_end]
+    assert "createMedScheduleBadge(" in ms_body
+    assert "med-stack-single" in ms_body
+    assert "med-prn-row" in ms_body
+    assert "pill pill-ok" not in ms_body
+    assert "pill pill-warn" not in ms_body
+    assert "Every " not in ms_body
+    assert "Done this week" not in ms_body
+
+    # CSS contract: rectangular 6px chips, 6px check-in buttons, 44px coarse targets, dot status colors
+    chip_match = re.search(r"(?m)^\.med-chip\s*\{([^}]*)\}", css)
+    assert chip_match, ".med-chip rule missing in styles.css"
+    chip_block = chip_match.group(1)
+    assert "border-radius: 6px;" in chip_block
+    assert "border-radius: 999px;" not in chip_block
+    assert "padding: 0.25rem 0.6rem;" in chip_block
+    assert "font-size: 0.82rem;" in chip_block
+
+    rating_match = re.search(r"(?m)^\.rating-pills button\s*\{([^}]*)\}", css)
+    assert rating_match, ".rating-pills button rule missing in styles.css"
+    assert "border-radius: 6px;" in rating_match.group(1)
+    assert "border-radius: 50%;" not in rating_match.group(1)
+
+    assert '.tl-type-badge[data-med-status="taken"] .tl-type-dot' in css
+    assert '.tl-type-badge[data-med-status="due"] .tl-type-dot' in css
+    assert ".med-chip,\n  .med-action-btn {\n    min-block-size: 44px;\n  }" in css
+
+    # Execute actual JS helpers in Node to verify clean non-redundant labels & status text
+    helper_start = app_js.index("const MED_SCHEDULE_LABELS")
+    helper_end = app_js.index("async function copyTextSafe(")
+    helper_src = app_js[helper_start:helper_end]
+    node_check = (
+        helper_src
+        + "\n"
+        + """
+const assert = require("node:assert/strict");
+assert.equal(formatMedScheduleLabel("morning"), "Morning");
+assert.equal(formatMedScheduleLabel("evening"), "Evening");
+assert.equal(formatMedScheduleLabel("bedtime"), "Bedtime");
+assert.equal(formatMedScheduleLabel("with_meals"), "With Meals");
+assert.equal(formatMedScheduleLabel("weekly", "friday"), "Weekly · Fri");
+assert.equal(formatMedScheduleLabel("weekly", "Monday"), "Weekly · Mon");
+assert.equal(formatMedScheduleLabel("prn"), "As Needed");
+
+assert.equal(getMedScheduleStatus({ total_count: 1, taken_count: 1, due_today: true }), "taken");
+assert.equal(getMedScheduleStatus({ total_count: 1, taken_count: 0, due_today: true }), "due");
+assert.equal(getMedScheduleStatus({ total_count: 1, taken_count: 0, due_today: false, overdue: true }), "due");
+assert.equal(getMedScheduleStatus({ total_count: 1, taken_count: 0, due_today: false, overdue: false }), "upcoming");
+
+assert.equal(formatMedSingleStatus({ slot: "morning", total_count: 1, taken_count: 1, due_today: true }).text, "Taken");
+assert.equal(formatMedSingleStatus({ slot: "weekly", total_count: 1, taken_count: 0, due_today: false, overdue: false }).text, "");
+assert.equal(formatMedSingleStatus({ slot: "weekly", total_count: 1, taken_count: 0, due_today: true, overdue: false }).text, "Due today");
+assert.equal(formatMedSingleStatus({ slot: "weekly", total_count: 1, taken_count: 0, due_today: false, overdue: true }).text, "Overdue");
+
+assert.deepEqual(formatMedStackProgress({ slot: "morning", total_count: 2, taken_count: 1, due_today: true }), { text: "1 of 2 taken", tone: "muted" });
+assert.deepEqual(formatMedStackProgress({ slot: "morning", total_count: 2, taken_count: 2, due_today: true }), { text: "2 of 2 taken", tone: "ok" });
+assert.deepEqual(formatMedStackProgress({ slot: "weekly", total_count: 2, taken_count: 0, due_today: true }), { text: "0 of 2 taken · Due today", tone: "warm" });
+"""
+    )
+    res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node med helper check failed: {res.stderr}"
 
 
 

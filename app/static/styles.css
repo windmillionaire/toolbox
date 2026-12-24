@@ -1336,9 +1336,35 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   width: auto;
 }
 
-.checkin-grid {
+.checkin-section {
   display: grid;
   gap: 0.45rem;
+}
+
+.checkin-head {
+  gap: 0.35rem 0.6rem;
+}
+
+.checkin-heading {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.checkin-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+#checkin-status {
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.checkin-grid {
+  display: grid;
 }
 
 .checkin-row {
@@ -1346,20 +1372,68 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  padding-block: 0.34rem;
+}
+
+.checkin-row + .checkin-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
 
 .checkin-label {
-  font-size: 0.88rem;
+  font-size: 0.86rem;
   font-weight: 600;
+  color: var(--text);
 }
 
-.rating-pills, .filter-pills {
+.rating-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.rating-pills button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.9rem;
+  min-block-size: 1.8rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-box: trim-both cap alphabetic;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.rating-pills button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.rating-pills button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.filter-pills {
   display: flex;
   gap: 0.3rem;
   flex-wrap: wrap;
 }
 
-.rating-pills button, .filter-pills button {
+.filter-pills button {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -1376,15 +1450,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   text-box: trim-both cap alphabetic;
 }
 
-.rating-pills button {
-  width: 2rem;
-  height: 2rem;
-  aspect-ratio: 1;
-  padding: 0;
-  border-radius: 50%;
-  font-variant-numeric: tabular-nums;
-}
-
 @supports (text-box: trim-both cap alphabetic) {
   .btn { padding-block: 0.72rem; }
   .btn-sm { padding-block: 0.55rem; }
@@ -1395,7 +1460,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .tab-badge { padding-block: 0.26rem; }
 }
 
-.rating-pills button[aria-pressed="true"], .filter-pills button[aria-pressed="true"] {
+.filter-pills button[aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: transparent;
@@ -1557,6 +1622,20 @@ button.dot-day-btn:hover {
 
 .tl-type-badge[data-tl-type="symptom"] .tl-type-dot {
   background: var(--danger);
+}
+
+.tl-type-badge[data-med-status="taken"] .tl-type-dot {
+  background: var(--ok);
+}
+
+.tl-type-badge[data-med-status="due"] .tl-type-dot,
+.tl-type-badge[data-med-status="pending"] .tl-type-dot {
+  background: var(--warm);
+}
+
+.tl-type-badge[data-med-status="upcoming"] .tl-type-dot,
+.tl-type-badge[data-med-status="prn"] .tl-type-dot {
+  background: var(--muted);
 }
 
 @supports (text-box: trim-both cap alphabetic) {
@@ -2039,8 +2118,8 @@ thead th {
     min-height: 44px;
   }
   .rating-pills button {
-    width: 44px;
-    height: 44px;
+    min-inline-size: 44px;
+    min-block-size: 44px;
   }
 }
 
@@ -2433,64 +2512,176 @@ thead th {
 .guardrail-note-warm { color: var(--warm); }
 .guardrail-note-danger { color: var(--danger); }
 
-/* H5: Per-Med Toggle Chips & PRN Quick-Log */
+/* H5: Editorial Medication Rows, Per-Med Rectangular Chips & PRN Quick-Log */
 .med-stack-block {
   display: grid;
-  gap: 0.42rem;
-  padding: 0.55rem 0.65rem;
+  gap: 0.48rem;
+  padding: 0.62rem 0.78rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
 }
 
-.med-prn-block {
-  border-style: dashed;
+.med-stack-single {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.med-stack-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.med-row-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+  min-inline-size: 0;
+  flex: 1 1 180px;
+}
+
+.med-row-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
+
+.med-row-status,
+.med-stack-progress {
+  font-size: 0.79rem;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.med-row-status.is-ok,
+.med-stack-progress.is-ok {
+  color: var(--ok);
+}
+
+.med-row-status.is-warm,
+.med-stack-progress.is-warm {
+  color: var(--warm);
+}
+
+.med-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.med-action-btn {
+  border-radius: 6px;
+  padding: 0.22rem 0.54rem;
+  font-size: 0.79rem;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.med-action-mark {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.med-action-mark:hover:not(:disabled) {
+  filter: none;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.med-action-mark.is-due {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.med-action-mark.is-due:hover:not(:disabled) {
+  filter: none;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.med-action-undo {
+  color: var(--muted);
+}
+
+.med-action-undo:hover:not(:disabled) {
+  filter: none;
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .med-chip-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.38rem;
 }
 
 .med-chip {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.24rem 0.6rem;
-  border-radius: 999px;
+  gap: 0.34rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 .med-chip:hover:not(:disabled) {
   border-color: var(--accent);
+  background: var(--surface);
+}
+
+.med-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .med-chip.is-taken {
-  background: var(--ok-soft);
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--border));
+  color: var(--text);
+  font-weight: 500;
+}
+
+.med-chip-check {
   color: var(--ok);
-  font-weight: 600;
+  font-weight: 700;
 }
 
-.med-prn-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-}
-
-.med-prn-undo {
-  padding-inline: 0.42rem;
-  font-size: 0.76rem;
+@supports (text-box: trim-both cap alphabetic) {
+  .med-action-btn {
+    padding-block: 0.36rem;
+  }
+  .med-chip {
+    padding-block: 0.38rem;
+  }
+  .med-chip-label {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 /* H3: Labs Reference-Range Bar, Mini-Sparklines & Expandable History */
@@ -2705,10 +2896,13 @@ thead th {
 
 @media (pointer: coarse) {
   .frequent-chip,
-  .med-chip,
   .segmented-pills button,
   .lab-history-toggle {
     min-block-size: 36px;
+  }
+  .med-chip,
+  .med-action-btn {
+    min-block-size: 44px;
   }
 }
 
@@ -2717,6 +2911,11 @@ thead th {
     transition: none;
   }
   .guardrail-progress::-moz-progress-bar {
+    transition: none;
+  }
+  .med-chip,
+  .med-action-btn,
+  .rating-pills button {
     transition: none;
   }
 }

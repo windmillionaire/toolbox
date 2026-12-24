@@ -11,7 +11,7 @@
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=14">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -296,46 +296,51 @@
               <div id="daily-playbook-list" class="stack-sm"></div>
             </div>
 
-            <div class="card">
+            <div id="meds-checkin-card" class="card meds-checkin-card">
               <div class="row-between">
                 <h3>Medications &amp; Daily Check-In</h3>
                 <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="meds">Edit Meds</button>
               </div>
               <div id="med-stacks-list" class="stack-sm"></div>
               <hr class="divider">
-              <div class="row-between">
-                <span class="muted" style="font-size:0.8rem;">Optional 1–5 daily check-in — tap any rating anytime (feeds sleep &amp; habit correlations)</span>
-                <span id="checkin-status" class="text-ok" role="status" aria-live="polite" style="font-size:0.8rem;"></span>
-              </div>
-              <div class="checkin-grid">
-                <div class="checkin-row">
-                  <span class="checkin-label">Energy</span>
-                  <div class="rating-pills" data-checkin-field="energy">
-                    <button type="button" data-val="1">1</button>
-                    <button type="button" data-val="2">2</button>
-                    <button type="button" data-val="3">3</button>
-                    <button type="button" data-val="4">4</button>
-                    <button type="button" data-val="5">5</button>
+              <div class="checkin-section">
+                <div class="row-between checkin-head">
+                  <div class="row-inline">
+                    <span class="checkin-heading">Daily Check-In</span>
+                    <span class="checkin-hint">Optional 1–5 · feeds correlations</span>
                   </div>
+                  <span id="checkin-status" class="text-ok" role="status" aria-live="polite"></span>
                 </div>
-                <div class="checkin-row">
-                  <span class="checkin-label">Mood</span>
-                  <div class="rating-pills" data-checkin-field="mood">
-                    <button type="button" data-val="1">1</button>
-                    <button type="button" data-val="2">2</button>
-                    <button type="button" data-val="3">3</button>
-                    <button type="button" data-val="4">4</button>
-                    <button type="button" data-val="5">5</button>
+                <div class="checkin-grid">
+                  <div class="checkin-row">
+                    <span class="checkin-label" id="checkin-energy-label">Energy</span>
+                    <div class="rating-pills" role="group" aria-labelledby="checkin-energy-label" data-checkin-field="energy">
+                      <button type="button" data-val="1" aria-pressed="false">1</button>
+                      <button type="button" data-val="2" aria-pressed="false">2</button>
+                      <button type="button" data-val="3" aria-pressed="false">3</button>
+                      <button type="button" data-val="4" aria-pressed="false">4</button>
+                      <button type="button" data-val="5" aria-pressed="false">5</button>
+                    </div>
                   </div>
-                </div>
-                <div class="checkin-row">
-                  <span class="checkin-label">Stress</span>
-                  <div class="rating-pills" data-checkin-field="stress">
-                    <button type="button" data-val="1">1</button>
-                    <button type="button" data-val="2">2</button>
-                    <button type="button" data-val="3">3</button>
-                    <button type="button" data-val="4">4</button>
-                    <button type="button" data-val="5">5</button>
+                  <div class="checkin-row">
+                    <span class="checkin-label" id="checkin-mood-label">Mood</span>
+                    <div class="rating-pills" role="group" aria-labelledby="checkin-mood-label" data-checkin-field="mood">
+                      <button type="button" data-val="1" aria-pressed="false">1</button>
+                      <button type="button" data-val="2" aria-pressed="false">2</button>
+                      <button type="button" data-val="3" aria-pressed="false">3</button>
+                      <button type="button" data-val="4" aria-pressed="false">4</button>
+                      <button type="button" data-val="5" aria-pressed="false">5</button>
+                    </div>
+                  </div>
+                  <div class="checkin-row">
+                    <span class="checkin-label" id="checkin-stress-label">Stress</span>
+                    <div class="rating-pills" role="group" aria-labelledby="checkin-stress-label" data-checkin-field="stress">
+                      <button type="button" data-val="1" aria-pressed="false">1</button>
+                      <button type="button" data-val="2" aria-pressed="false">2</button>
+                      <button type="button" data-val="3" aria-pressed="false">3</button>
+                      <button type="button" data-val="4" aria-pressed="false">4</button>
+                      <button type="button" data-val="5" aria-pressed="false">5</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1049,6 +1054,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=12"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

@@ -234,6 +234,101 @@ function formatSleepSummary(v) {
   return bits.length ? bits.join(" · ") : "Incomplete sleep log — click Edit";
 }
 
+const MED_SCHEDULE_LABELS = Object.freeze({
+  morning: "Morning",
+  evening: "Evening",
+  bedtime: "Bedtime",
+  with_meals: "With Meals",
+  prn: "As Needed",
+});
+
+const MED_WEEKDAY_SHORT = Object.freeze({
+  monday: "Mon",
+  tuesday: "Tue",
+  wednesday: "Wed",
+  thursday: "Thu",
+  friday: "Fri",
+  saturday: "Sat",
+  sunday: "Sun",
+});
+
+function formatMedScheduleLabel(slot, scheduleDay = "") {
+  const key = String(slot || "").trim().toLowerCase();
+  if (key === "weekly") {
+    const dayKey = String(scheduleDay || "").trim().toLowerCase();
+    const shortDay = Object.hasOwn(MED_WEEKDAY_SHORT, dayKey)
+      ? MED_WEEKDAY_SHORT[dayKey]
+      : dayKey
+        ? dayKey.slice(0, 3).replace(/^\w/, (c) => c.toUpperCase())
+        : "";
+    return shortDay ? `Weekly · ${shortDay}` : "Weekly";
+  }
+  if (Object.hasOwn(MED_SCHEDULE_LABELS, key)) return MED_SCHEDULE_LABELS[key];
+  const clean = key.replaceAll("_", " ").trim();
+  if (!clean) return "Daily";
+  return clean.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function getMedScheduleStatus(st) {
+  const total = Number(st?.total_count || (st?.meds || []).length || 0);
+  const taken = Number(st?.taken_count || 0);
+  if (total > 0 && taken >= total) return "taken";
+  if (st?.overdue || st?.due_today) return "due";
+  return "upcoming";
+}
+
+function formatMedSingleStatus(st) {
+  const status = getMedScheduleStatus(st);
+  if (status === "taken") {
+    return {
+      text: "Taken",
+      tone: "ok",
+      title: st?.slot === "weekly" ? "Taken this week" : "Taken today",
+    };
+  }
+  if (st?.overdue) {
+    return { text: "Overdue", tone: "warm", title: "Weekly dose overdue" };
+  }
+  if (st?.due_today) {
+    return {
+      text: "Due today",
+      tone: st?.slot === "weekly" ? "warm" : "muted",
+      title: "",
+    };
+  }
+  return { text: "", tone: "muted", title: "" };
+}
+
+function formatMedStackProgress(st) {
+  const total = Number(st?.total_count || (st?.meds || []).length || 0);
+  const taken = Number(st?.taken_count || 0);
+  if (total > 0 && taken >= total) {
+    return { text: `${taken} of ${total} taken`, tone: "ok" };
+  }
+  const base = `${taken} of ${total} taken`;
+  if (st?.overdue) return { text: `${base} · Overdue`, tone: "warm" };
+  if (st?.slot === "weekly" && st?.due_today) return { text: `${base} · Due today`, tone: "warm" };
+  return { text: base, tone: "muted" };
+}
+
+function createMedScheduleBadge(slot, scheduleDay = "", status = "upcoming") {
+  const badge = document.createElement("span");
+  badge.className = "tl-type-badge med-schedule-badge";
+  badge.dataset.medSlot = String(slot || "").trim().toLowerCase() || "morning";
+  badge.dataset.medStatus = status || "upcoming";
+
+  const dot = document.createElement("span");
+  dot.className = "tl-type-dot";
+  dot.setAttribute("aria-hidden", "true");
+
+  const label = document.createElement("span");
+  label.className = "tl-type-label";
+  label.textContent = formatMedScheduleLabel(slot, scheduleDay);
+
+  badge.append(dot, label);
+  return badge;
+}
+
 async function copyTextSafe(text) {
   if (navigator.clipboard?.writeText) {
     try {
@@ -1952,52 +2047,97 @@ function renderMedStacks(stacks, prnMeds = []) {
     list.append(p);
     return;
   }
+
   for (const st of stacks || []) {
-    const block = document.createElement("div");
-    block.className = "med-stack-block";
+    const meds = Array.isArray(st.meds) ? st.meds : [];
+    if (!meds.length) continue;
 
-    const row = document.createElement("div");
-    row.className = "row-between";
-    const titleRow = document.createElement("div");
-    titleRow.className = "row-inline";
-    const label = document.createElement("strong");
-    label.textContent = st.label || `${st.slot.replace("_", " ").replace(/^\w/, (c) => c.toUpperCase())} Medications`;
-    titleRow.append(label);
-
+    const schedLabel = formatMedScheduleLabel(st.slot, st.schedule_day);
+    const status = getMedScheduleStatus(st);
     const allTaken = st.taken_count >= st.total_count && st.total_count > 0;
-    if (st.slot === "weekly") {
-      const badge = document.createElement("span");
-      if (allTaken) {
-        badge.className = "pill pill-ok";
-        badge.textContent = "Done this week";
-      } else if (st.due_today) {
-        badge.className = "pill pill-warn";
-        badge.textContent = "Due today";
-      } else if (st.overdue) {
-        badge.className = "pill pill-warn";
-        badge.textContent = "Overdue";
-      } else {
-        badge.className = "pill";
-        badge.textContent = `Every ${(st.schedule_day || "Fri").replace(/^\w/, (c) => c.toUpperCase())}`;
+
+    // 1-med stack: sleek single-line timeline-style row
+    if (meds.length === 1) {
+      const m = meds[0];
+      const medLabel = `${m.name}${m.dose ? ` ${m.dose}` : ""}`.trim();
+      const row = document.createElement("div");
+      row.className = "med-stack-block med-stack-single";
+      row.dataset.medStatus = status;
+
+      const main = document.createElement("div");
+      main.className = "med-row-main";
+      main.append(createMedScheduleBadge(st.slot, st.schedule_day, status));
+
+      const title = document.createElement("strong");
+      title.className = "med-row-title";
+      title.textContent = medLabel;
+      main.append(title);
+
+      const singleStatus = formatMedSingleStatus(st);
+      if (singleStatus.text) {
+        const statusEl = document.createElement("span");
+        statusEl.className = `med-row-status${singleStatus.tone !== "muted" ? ` is-${singleStatus.tone}` : ""}`;
+        statusEl.textContent = singleStatus.text;
+        if (singleStatus.title) statusEl.title = singleStatus.title;
+        main.append(statusEl);
       }
-      titleRow.append(badge);
+
+      const actions = document.createElement("div");
+      actions.className = "med-row-actions";
+      if (!m.taken) {
+        const markBtn = document.createElement("button");
+        markBtn.type = "button";
+        markBtn.className = `btn btn-sm med-action-btn med-action-mark${st.due_today || st.overdue ? " is-due" : ""}`;
+        markBtn.textContent = "Mark Taken";
+        markBtn.setAttribute("aria-label", `Mark Taken: ${medLabel}`);
+        markBtn.addEventListener("click", () => logSingleMedTaken(m, st.slot, markBtn));
+        actions.append(markBtn);
+      } else if (m.today_event_id) {
+        const undoBtn = document.createElement("button");
+        undoBtn.type = "button";
+        undoBtn.className = "btn btn-ghost btn-sm med-action-btn med-action-undo";
+        undoBtn.textContent = "Undo";
+        undoBtn.setAttribute("aria-label", `Undo ${medLabel}`);
+        undoBtn.title = `Undo ${medLabel}`;
+        undoBtn.addEventListener("click", () => undoSingleMedTaken(m, st.slot, m.today_event_id, undoBtn));
+        actions.append(undoBtn);
+      }
+
+      row.append(main, actions);
+      list.append(row);
+      continue;
     }
 
+    // Multi-med stack (2+ meds): editorial header + compact rectangular toggle chips
+    const block = document.createElement("div");
+    block.className = "med-stack-block";
+    block.dataset.medStatus = status;
+
+    const head = document.createElement("div");
+    head.className = "med-stack-head";
+
+    const main = document.createElement("div");
+    main.className = "med-row-main";
+    main.append(createMedScheduleBadge(st.slot, st.schedule_day, status));
+
+    const prog = formatMedStackProgress(st);
+    const progEl = document.createElement("span");
+    progEl.className = `med-stack-progress num${prog.tone !== "muted" ? ` is-${prog.tone}` : ""}`;
+    progEl.textContent = prog.text;
+    main.append(progEl);
+
     const actions = document.createElement("div");
-    actions.className = "row-inline";
+    actions.className = "med-row-actions";
     if (!allTaken) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = st.due_today || st.overdue ? "btn btn-primary btn-sm" : "btn btn-sm";
-      btn.textContent =
-        st.slot === "weekly"
-          ? "Mark Taken"
-          : st.taken_count > 0
-            ? `Mark Rest (${st.taken_count}/${st.total_count})`
-            : `Mark Taken (${st.taken_count}/${st.total_count})`;
+      btn.className = `btn btn-sm med-action-btn med-action-mark${st.due_today || st.overdue ? " is-due" : ""}`;
+      const btnText = st.taken_count > 0 ? "Mark Rest" : "Mark All";
+      btn.textContent = btnText;
+      btn.setAttribute("aria-label", `${btnText} ${schedLabel}`);
       btn.addEventListener("click", async () => {
         btn.disabled = true;
-        const alreadyIds = new Set((st.meds || []).map((m) => m.today_event_id).filter(Boolean));
+        const alreadyIds = new Set(meds.map((m) => m.today_event_id).filter(Boolean));
         try {
           const res = await apiJson("/api/meds/log-stack", {
             method: "POST",
@@ -2010,7 +2150,7 @@ function renderMedStacks(stacks, prnMeds = []) {
           });
           const createdIds = (res.events || []).map((ev) => ev.id).filter((id) => id && !alreadyIds.has(id));
           await loadAllData();
-          showToast(`Logged ${st.label || st.slot}`, {
+          showToast(`Logged ${schedLabel}`, {
             tone: "ok",
             durationMs: 5000,
             undoLabel: createdIds.length ? "Undo" : undefined,
@@ -2018,7 +2158,7 @@ function renderMedStacks(stacks, prnMeds = []) {
               ? async () => {
                   try {
                     await Promise.all(createdIds.map((eid) => apiJson(`/api/med-events/${eid}`, { method: "DELETE" })));
-                    showToast(`Undid ${st.label || st.slot}`, { tone: "info" });
+                    showToast(`Undid ${schedLabel}`, { tone: "info" });
                     await loadAllData();
                   } catch (err) {
                     showToast(`Could not undo stack: ${err.message}`, { tone: "danger" });
@@ -2033,24 +2173,41 @@ function renderMedStacks(stacks, prnMeds = []) {
       });
       actions.append(btn);
     } else {
-      const doneBadge = document.createElement("span");
-      doneBadge.className = "pill pill-ok num";
-      doneBadge.textContent = `✓ Taken (${st.taken_count}/${st.total_count})`;
-      actions.append(doneBadge);
-
-      const evIds = (st.meds || []).map((m) => m.today_event_id).filter(Boolean);
+      const evIds = meds.map((m) => m.today_event_id).filter(Boolean);
       if (evIds.length) {
         const undoAllBtn = document.createElement("button");
         undoAllBtn.type = "button";
-        undoAllBtn.className = "btn btn-ghost btn-sm";
+        undoAllBtn.className = "btn btn-ghost btn-sm med-action-btn med-action-undo";
         undoAllBtn.textContent = "Undo";
-        undoAllBtn.title = `Undo ${st.label || st.slot}`;
+        undoAllBtn.setAttribute("aria-label", `Undo ${schedLabel}`);
+        undoAllBtn.title = `Undo ${schedLabel}`;
         undoAllBtn.addEventListener("click", async () => {
           undoAllBtn.disabled = true;
           try {
             await Promise.all(evIds.map((eid) => apiJson(`/api/med-events/${eid}`, { method: "DELETE" })));
             await loadAllData();
-            showToast(`Unchecked ${st.label || st.slot}`, { tone: "info" });
+            showToast(`Unchecked ${schedLabel}`, {
+              tone: "info",
+              durationMs: 5000,
+              undoLabel: "Undo",
+              onUndo: async () => {
+                try {
+                  await apiJson("/api/meds/log-stack", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      schedule_slot: st.slot,
+                      schedule_day: st.schedule_day || "",
+                      local_date: localIsoDate(),
+                      taken_at: localIsoDatetime(),
+                    }),
+                  });
+                  showToast(`Restored ${schedLabel}`, { tone: "ok" });
+                  await loadAllData();
+                } catch (err) {
+                  showToast(`Could not restore stack: ${err.message}`, { tone: "danger" });
+                }
+              },
+            });
           } catch (err) {
             undoAllBtn.disabled = false;
             showToast(`Could not undo stack: ${err.message}`, { tone: "danger" });
@@ -2060,22 +2217,32 @@ function renderMedStacks(stacks, prnMeds = []) {
       }
     }
 
-    row.append(titleRow, actions);
-    block.append(row);
+    head.append(main, actions);
+    block.append(head);
 
-    // Per-med clickable toggle chips
+    // Per-med compact rectangular toggle chips
     const chips = document.createElement("div");
     chips.className = "med-chip-row";
-    for (const m of st.meds || []) {
+    for (const m of meds) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = `med-chip${m.taken ? " is-taken" : ""}`;
       chip.setAttribute("aria-pressed", String(Boolean(m.taken)));
-      chip.title = m.taken
-        ? `${m.name} marked taken — click to undo`
-        : `Click to mark ${m.name} taken`;
       const lbl = `${m.name}${m.dose ? ` ${m.dose}` : ""}`.trim();
-      chip.textContent = m.taken ? `✓ ${lbl}` : lbl;
+      chip.title = m.taken
+        ? `${lbl} marked taken — click to undo`
+        : `Click to mark ${lbl} taken`;
+      if (m.taken) {
+        const chk = document.createElement("span");
+        chk.className = "med-chip-check";
+        chk.setAttribute("aria-hidden", "true");
+        chk.textContent = "✓";
+        chip.append(chk);
+      }
+      const chipLabel = document.createElement("span");
+      chipLabel.className = "med-chip-label";
+      chipLabel.textContent = lbl;
+      chip.append(chipLabel);
       chip.addEventListener("click", () => {
         if (m.taken && m.today_event_id) {
           undoSingleMedTaken(m, st.slot, m.today_event_id, chip);
@@ -2089,49 +2256,63 @@ function renderMedStacks(stacks, prnMeds = []) {
     list.append(block);
   }
 
-  if (hasPrn) {
-    const prnBlock = document.createElement("div");
-    prnBlock.className = "med-stack-block med-prn-block";
-    const head = document.createElement("div");
-    head.className = "row-between";
+  // PRN ("As Needed") medications in matching compact timeline-row style
+  for (const pm of prnMeds || []) {
+    const lbl = `${pm.name}${pm.dose ? ` ${pm.dose}` : ""}`.trim();
+    const prnStatus = pm.today_count > 0 ? "taken" : "prn";
+    const row = document.createElement("div");
+    row.className = "med-stack-block med-stack-single med-prn-row";
+    row.dataset.medStatus = prnStatus;
+
+    const main = document.createElement("div");
+    main.className = "med-row-main";
+    main.append(createMedScheduleBadge("prn", "", prnStatus));
+
     const title = document.createElement("strong");
-    title.textContent = "As Needed (PRN)";
-    const hint = document.createElement("span");
-    hint.className = "muted";
-    hint.style.fontSize = "0.76rem";
-    hint.textContent = "1-tap log dose";
-    head.append(title, hint);
+    title.className = "med-row-title";
+    title.textContent = lbl;
+    main.append(title);
 
-    const chips = document.createElement("div");
-    chips.className = "med-chip-row";
-    for (const pm of prnMeds) {
-      const group = document.createElement("span");
-      group.className = "med-prn-group";
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `med-chip med-chip-prn${pm.today_count > 0 ? " is-taken" : ""}`;
-      const lbl = `${pm.name}${pm.dose ? ` ${pm.dose}` : ""}`.trim();
-      btn.textContent = pm.today_count > 0 ? `+ ${lbl} (${pm.today_count}×)` : `+ ${lbl}`;
-      btn.title = pm.latest_today_time
-        ? `Log another dose of ${lbl} (last today at ${pm.latest_today_time})`
-        : `Log PRN dose of ${lbl}`;
-      btn.addEventListener("click", () => logSingleMedTaken(pm, "prn", btn));
-      group.append(btn);
-
-      if (pm.today_count > 0 && pm.latest_today_event_id) {
-        const undoBtn = document.createElement("button");
-        undoBtn.type = "button";
-        undoBtn.className = "btn btn-ghost btn-sm med-prn-undo";
-        undoBtn.textContent = "Undo";
-        undoBtn.setAttribute("aria-label", `Undo latest ${pm.name} dose`);
-        undoBtn.addEventListener("click", () => undoSingleMedTaken(pm, "prn", pm.latest_today_event_id, undoBtn));
-        group.append(undoBtn);
+    if (pm.today_count > 0) {
+      const statusEl = document.createElement("span");
+      statusEl.className = "med-row-status is-ok num";
+      statusEl.textContent = `Logged ${pm.today_count}× today`;
+      if (pm.latest_today_time) {
+        statusEl.title = `Last logged today at ${pm.latest_today_time}`;
       }
-      chips.append(group);
+      main.append(statusEl);
     }
-    prnBlock.append(head, chips);
-    list.append(prnBlock);
+
+    const actions = document.createElement("div");
+    actions.className = "med-row-actions";
+
+    const logBtn = document.createElement("button");
+    logBtn.type = "button";
+    logBtn.className = "btn btn-sm med-action-btn med-action-mark";
+    logBtn.setAttribute("aria-label", `Log ${lbl}`);
+    logBtn.title = pm.latest_today_time
+      ? `Log another dose of ${lbl} (last today at ${pm.latest_today_time})`
+      : `Log dose of ${lbl}`;
+    const plus = document.createElement("span");
+    plus.setAttribute("aria-hidden", "true");
+    plus.textContent = "+ ";
+    logBtn.append(plus, document.createTextNode("Log"));
+    logBtn.addEventListener("click", () => logSingleMedTaken(pm, "prn", logBtn));
+    actions.append(logBtn);
+
+    if (pm.today_count > 0 && pm.latest_today_event_id) {
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "btn btn-ghost btn-sm med-action-btn med-action-undo";
+      undoBtn.textContent = "Undo";
+      undoBtn.setAttribute("aria-label", `Undo latest ${pm.name} dose`);
+      undoBtn.title = `Undo latest ${pm.name} dose`;
+      undoBtn.addEventListener("click", () => undoSingleMedTaken(pm, "prn", pm.latest_today_event_id, undoBtn));
+      actions.append(undoBtn);
+    }
+
+    row.append(main, actions);
+    list.append(row);
   }
 }
 
