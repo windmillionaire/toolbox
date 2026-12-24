@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=21";
-import { renderMarkdown } from "/static/markdown.js?v=21";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=22";
+import { renderMarkdown } from "/static/markdown.js?v=22";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=21";
+} from "/static/offline_queue.js?v=22";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -30,7 +30,9 @@ const state = {
   imports: [],
   transactions: [],
   txTotalCount: 0,
+  txSummary: null,
   selectedTxIds: new Set(),
+  pendingCsvRoutes: [],
   txSort: {
     by: "date",
     dir: "desc",
@@ -150,6 +152,8 @@ function syncEntityLabels() {
   if (accSub) accSub.textContent = `Default Personal vs. ${lbl} scope for each bank or card`;
   const catSub = $("categories-subtitle");
   if (catSub) catSub.textContent = `Editable broad buckets for Personal & ${lbl}`;
+  const runwayAskBtn = $("portfolio-runway-ask-btn");
+  if (runwayAskBtn) runwayAskBtn.textContent = `Ask Advisor: Runway & ${lbl} →`;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1470,6 +1474,7 @@ async function refreshTransactions({ preserveScroll = false, append = false } = 
   const fetched = res.transactions || [];
   state.transactions = append ? [...state.transactions, ...fetched] : fetched;
   state.txTotalCount = Number(res.total_count ?? state.transactions.length);
+  state.txSummary = res.summary || null;
   renderTransactionsTable();
   if ((preserveScroll || append) && wrapper) {
     wrapper.scrollTop = prevScroll;
@@ -1722,6 +1727,8 @@ function renderOverview() {
     }
   }
 
+  renderPortfolioRunwayStrip();
+
   const onSelectCategory = (catId) => {
     state.txFilters.category_id = catId;
     txCategoryFilterPicker?.setValue(catId);
@@ -1737,6 +1744,312 @@ function renderOverview() {
     lbl,
   );
   renderMonthlyTrendSection();
+  renderTopMerchants(ov, lbl);
+  renderRecurringCharges(ov, lbl);
+}
+
+function renderPortfolioRunwayStrip() {
+  const strip = $("portfolio-runway-strip");
+  const grid = $("portfolio-runway-grid");
+  if (!strip || !grid) return;
+
+  const p = state.portfolio;
+  const ov = state.overview;
+  const hasData = (ov?.total_all_transactions || 0) > 0;
+  const totInv = Number(p?.total_investable_usd || 0);
+  if (!p?.found || !hasData || totInv <= 0) {
+    strip.hidden = true;
+    grid.replaceChildren();
+    return;
+  }
+
+  strip.hidden = false;
+  const coreInv = Number(p.core_investable_usd || totInv);
+  const fiCash = Number(p.fixed_income_and_cash_usd || 0);
+  const life = p.life_context || {};
+  const otherInc = Number(life.other_annual_income_usd || 0);
+  const targetSpend = Number(life.annual_spending_usd || 0);
+
+  const activeM = Math.max(1, Number(ov.active_months || 1));
+  const pSplit = ov.entity_split?.personal || {};
+  const lSplit = ov.entity_split?.llc || {};
+  const k = ov.kpis || {};
+  const lbl = llcLabel();
+
+  const annPersonalBase = (Number(pSplit.baseline_usd || 0) / activeM) * 12;
+  const annLlcTotal = (Number(lSplit.total_usd || 0) / activeM) * 12;
+  const annCombinedBase = annPersonalBase + annLlcTotal;
+  const annActiveBase = Number(k.annualized_baseline_usd || 0);
+  const annActiveTotal = Number(k.annualized_total_usd || 0);
+
+  // Active view withdrawal rate & runway (mirrors app/prompts.py:131-166)
+  const netDrawActive = Math.max(0, annActiveBase - otherInc);
+  const netDrawExLlc = Math.max(0, annPersonalBase - otherInc);
+  const netDrawWithLlc = Math.max(0, annCombinedBase - otherInc);
+
+  const wrActiveTot = (netDrawActive / totInv) * 100;
+  const wrActiveCore = coreInv > 0 ? (netDrawActive / coreInv) * 100 : 0;
+  const wrExLlcTot = (netDrawExLlc / totInv) * 100;
+  const wrWithLlcTot = (netDrawWithLlc / totInv) * 100;
+
+  const runwayActiveYrs = (netDrawActive > 0 && fiCash > 0) ? (fiCash / netDrawActive) : null;
+  const runwayExLlcYrs = (netDrawExLlc > 0 && fiCash > 0) ? (fiCash / netDrawExLlc) : null;
+
+  const metaEl = $("portfolio-runway-meta");
+  if (metaEl) {
+    metaEl.textContent = `${fmtUsd(totInv)} investable · as of ${p.as_of_date || "latest"}`;
+  }
+  const samplePill = $("portfolio-runway-sample-pill");
+  if (samplePill) samplePill.hidden = !p.is_sample_portfolio;
+
+  const showLlcDelta = state.scope === "combined" && annLlcTotal > 0;
+  const wrTone = wrActiveTot > 5.0 ? "text-danger" : (wrActiveTot > 4.0 ? "text-warm" : "text-ok");
+
+  const stats = [
+    {
+      label: showLlcDelta
+        ? `Implied Withdrawal Rate (incl. ${lbl})`
+        : `Implied Withdrawal Rate (${scopeLabel(state.scope)})`,
+      value: `${wrActiveTot.toFixed(2)}%`,
+      valClass: wrTone,
+      sub: (() => {
+        const parts = [`${wrActiveCore.toFixed(2)}% of Core`];
+        if (showLlcDelta) {
+          parts.push(`ex-${lbl}: ${wrExLlcTot.toFixed(2)}%`);
+        } else if (state.scope === "personal" && annLlcTotal > 0) {
+          parts.push(`w/ ${lbl}: ${wrWithLlcTot.toFixed(2)}%`);
+        }
+        if (otherInc > 0) parts.push(`net of ${fmtUsd(otherInc)}/yr income`);
+        return parts.join(" · ");
+      })(),
+    },
+    {
+      label: "FI + Cash Runway",
+      value: runwayActiveYrs !== null
+        ? `${runwayActiveYrs.toFixed(1)} yrs`
+        : (netDrawActive <= 0 ? "Covered" : "—"),
+      valClass: runwayActiveYrs !== null && runwayActiveYrs >= 5 ? "text-ok" : "",
+      sub: (() => {
+        const parts = [`${fmtUsd(fiCash)} FI + cash sleeve`];
+        if (showLlcDelta && runwayExLlcYrs !== null) {
+          parts.push(`ex-${lbl}: ${runwayExLlcYrs.toFixed(1)} yrs`);
+        }
+        return parts.join(" · ");
+      })(),
+    },
+  ];
+
+  if (targetSpend > 0) {
+    const diff = annActiveBase - targetSpend;
+    const diffPct = (diff / targetSpend) * 100;
+    const over = diff > 0;
+    const sign = over ? "+" : "";
+    stats.push({
+      label: "vs. Portfolio Target Spend",
+      value: `${fmtUsd(diff, true)}/yr (${sign}${diffPct.toFixed(1)}%)`,
+      valClass: over ? (diffPct >= 10 ? "text-warm" : "") : "text-ok",
+      sub: (() => {
+        const parts = [`Pace ${fmtUsd(annActiveBase)}/yr vs ${fmtUsd(targetSpend)}/yr target`];
+        if (Number(k.one_off_spend_usd || 0) > 0) {
+          parts.push(`${fmtUsd(annActiveTotal)}/yr w/ one-offs`);
+        }
+        return parts.join(" · ");
+      })(),
+    });
+  } else {
+    stats.push({
+      label: "Annualized Net Draw",
+      value: `${fmtUsd(netDrawActive)}/yr`,
+      valClass: "",
+      sub: Number(k.one_off_spend_usd || 0) > 0
+        ? `Baseline pace (${fmtUsd(annActiveTotal)}/yr incl. one-offs)`
+        : `Annualized from ${ov.timeframe_label}`,
+    });
+  }
+
+  grid.replaceChildren();
+  for (const s of stats) {
+    const box = document.createElement("div");
+    box.className = "runway-stat";
+    const lab = document.createElement("div");
+    lab.className = "runway-label";
+    lab.textContent = s.label;
+    const val = document.createElement("div");
+    val.className = `runway-val num${s.valClass ? ` ${s.valClass}` : ""}`;
+    val.textContent = s.value;
+    const sub = document.createElement("div");
+    sub.className = "runway-sub num";
+    sub.textContent = s.sub;
+    box.append(lab, val, sub);
+    grid.append(box);
+  }
+}
+
+function renderTopMerchants(ov, lbl) {
+  const list = $("top-merchants-list");
+  const cap = $("top-merchants-caption");
+  if (!list) return;
+  list.replaceChildren();
+
+  const items = ov?.top_merchants || [];
+  if (cap) {
+    cap.textContent = items.length
+      ? `Top ${items.length} merchants in ${ov.timeframe_label} · Click any row for YTD & full history`
+      : "Highest spend in active window · Click any merchant for full history";
+  }
+
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No merchant spending in this timeframe yet.";
+    list.append(p);
+    return;
+  }
+
+  for (const m of items.slice(0, 12)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "merchant-row";
+    btn.title = `Inspect all transactions for ${m.merchant_name}`;
+    btn.addEventListener("click", () => {
+      openMerchantDrilldown({
+        merchant_key: m.merchant_key,
+        merchant_name: m.merchant_name,
+        entity_scope: m.entity_scope,
+      });
+    });
+
+    const main = document.createElement("div");
+    main.className = "merchant-row-main";
+    const titleRow = document.createElement("div");
+    titleRow.className = "merchant-row-title";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = m.merchant_name || m.merchant_key;
+    titleRow.append(nameEl);
+    if (m.entity_scope === "llc") {
+      const tag = document.createElement("span");
+      tag.className = "pill pill-llc";
+      tag.textContent = lbl;
+      titleRow.append(tag);
+    }
+
+    const avgUsd = m.tx_count > 0 ? Number(m.total_usd || 0) / m.tx_count : 0;
+    const sub = document.createElement("div");
+    sub.className = "merchant-row-sub num";
+    sub.textContent = `${m.category_name || "Uncategorized"} · ${m.tx_count} charge${m.tx_count === 1 ? "" : "s"} · avg ${fmtUsd(avgUsd)}`;
+    main.append(titleRow, sub);
+
+    const right = document.createElement("div");
+    right.className = "merchant-row-right num";
+    const amt = document.createElement("div");
+    amt.className = "merchant-row-amt";
+    amt.textContent = fmtUsd(m.total_usd);
+    right.append(amt);
+
+    btn.append(main, right);
+    list.append(btn);
+  }
+}
+
+function renderRecurringCharges(ov, lbl) {
+  const list = $("recurring-charges-list");
+  const pill = $("recurring-summary-pill");
+  const cap = $("recurring-caption");
+  if (!list) return;
+  list.replaceChildren();
+
+  const rec = ov?.recurring || { items: [], count: 0, monthly_run_rate_usd: 0, annual_run_rate_usd: 0, price_creep_count: 0 };
+  const items = rec.items || [];
+
+  if (pill) {
+    if (items.length > 0) {
+      pill.hidden = false;
+      pill.textContent = `${fmtUsd(rec.monthly_run_rate_usd)}/mo · ${fmtUsd(rec.annual_run_rate_usd)}/yr`;
+    } else {
+      pill.hidden = true;
+    }
+  }
+  if (cap) {
+    const creepPart = rec.price_creep_count > 0
+      ? ` · ${rec.price_creep_count} price hike${rec.price_creep_count === 1 ? "" : "s"} detected`
+      : "";
+    cap.textContent = items.length
+      ? `${rec.count} recurring bill${rec.count === 1 ? "" : "s"} detected from cadence${creepPart} · Click to drill in`
+      : "Monthly, quarterly, and annual charges appear automatically once 2+ cycles are imported.";
+  }
+
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No recurring subscriptions or fixed bills detected yet.";
+    list.append(p);
+    return;
+  }
+
+  const cadenceLabels = {
+    monthly: ["Monthly", "mo"],
+    quarterly: ["Quarterly", "qtr"],
+    annual: ["Annual", "yr"],
+  };
+
+  for (const item of items.slice(0, 15)) {
+    const [cadLabel, cadUnit] = cadenceLabels[item.cadence] || ["Recurring", "mo"];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "merchant-row recurring-row";
+    btn.title = `Inspect recurring history for ${item.merchant_name}`;
+    btn.addEventListener("click", () => {
+      openMerchantDrilldown({
+        merchant_key: item.merchant_key,
+        merchant_name: item.merchant_name,
+        entity_scope: item.entity_scope,
+        category_id: item.category_id,
+      });
+    });
+
+    const main = document.createElement("div");
+    main.className = "merchant-row-main";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "merchant-row-title";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = item.merchant_name || item.merchant_key;
+    const cadPill = document.createElement("span");
+    cadPill.className = "pill";
+    cadPill.textContent = cadLabel;
+    titleRow.append(nameEl, cadPill);
+    if (item.entity_scope === "llc") {
+      const tag = document.createElement("span");
+      tag.className = "pill pill-llc";
+      tag.textContent = lbl;
+      titleRow.append(tag);
+    }
+    if (item.price_creep) {
+      const creep = document.createElement("span");
+      creep.className = "pill pill-warm num";
+      creep.textContent = `+${fmtUsd(item.price_creep_monthly_usd)}/mo`;
+      creep.title = `Latest ${fmtExactUsd(item.latest_amount_usd)} vs prior median ${fmtExactUsd(item.median_amount_usd)} (+${Number(item.delta_pct || 0).toFixed(0)}%)`;
+      titleRow.append(creep);
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "merchant-row-sub num";
+    sub.textContent = `${item.category_name || "Uncategorized"} · Next est. ${item.next_expected_date} · ${item.occurrences} charges`;
+    main.append(titleRow, sub);
+
+    const right = document.createElement("div");
+    right.className = "merchant-row-right num";
+    const amt = document.createElement("div");
+    amt.className = "merchant-row-amt";
+    amt.textContent = `${fmtExactUsd(item.latest_amount_usd)}/${cadUnit}`;
+    const ann = document.createElement("div");
+    ann.className = "merchant-row-meta";
+    ann.textContent = `${fmtUsd(item.annual_equivalent_usd)}/yr`;
+    right.append(amt, ann);
+
+    btn.append(main, right);
+    list.append(btn);
+  }
 }
 
 function formatMonthLabel(ym) {
@@ -2187,14 +2500,176 @@ function renderTriageCard() {
   card.hidden = false;
   const uncatCnt = triage.uncategorized_total_count || 0;
   const opCnt = triage.opaque_pending_count || 0;
+  const dupItems = triage.duplicates || [];
+  const dupCnt = dupItems.length;
   aiHeaderBtn.hidden = uncatCnt === 0;
   $("run-ai-categorize-btn").hidden = uncatCnt === 0;
   $("dismiss-opaque-btn").hidden = opCnt === 0;
 
-  $("triage-summary-pill").textContent = `${uncatCnt} uncategorized · ${opCnt} opaque ≥ ${fmtUsd(triage.opaque_threshold_usd)}`;
+  const summaryParts = [];
+  if (uncatCnt > 0 || (opCnt === 0 && dupCnt === 0)) summaryParts.push(`${uncatCnt} uncategorized`);
+  if (opCnt > 0) summaryParts.push(`${opCnt} opaque ≥ ${fmtUsd(triage.opaque_threshold_usd)}`);
+  if (dupCnt > 0) summaryParts.push(`${dupCnt} duplicate${dupCnt === 1 ? "" : "s"}`);
+  $("triage-summary-pill").textContent = summaryParts.join(" · ");
   $("triage-body").hidden = !state.triageExpanded;
   $("toggle-triage-body-btn").textContent = state.triageExpanded ? "Collapse" : "Expand";
   $("toggle-triage-body-btn").setAttribute("aria-expanded", String(state.triageExpanded));
+
+  // S4: Manual-vs-CSV collisions & duplicate-charge alerts
+  const dupSection = $("triage-duplicates-section");
+  const dupList = $("triage-duplicates-list");
+  if (dupSection && dupList) {
+    dupList.replaceChildren();
+    dupSection.hidden = dupCnt === 0;
+    for (const dup of dupItems) {
+      const row = document.createElement("div");
+      row.className = "triage-dup-row";
+
+      const info = document.createElement("div");
+      info.className = "triage-dup-info";
+
+      const head = document.createElement("div");
+      head.className = "row-inline";
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = dup.merchant_name || "Duplicate candidate";
+      const badge = document.createElement("span");
+      badge.className = `pill ${dup.kind === "manual_vs_csv" ? "pill-warm" : "pill-danger"}`;
+      badge.textContent = dup.kind === "manual_vs_csv" ? "Manual vs CSV" : "Double Charge";
+      const amtBadge = document.createElement("span");
+      amtBadge.className = "num strong";
+      amtBadge.textContent = fmtExactUsd(dup.amount_usd);
+      head.append(titleEl, badge, amtBadge);
+
+      const pairBox = document.createElement("div");
+      pairBox.className = "triage-dup-pair";
+      const addSide = (tagText, txObj) => {
+        if (!txObj) return;
+        const side = document.createElement("div");
+        side.className = "triage-dup-side";
+        const tg = document.createElement("span");
+        tg.className = "triage-dup-tag";
+        tg.textContent = tagText;
+        const det = document.createElement("span");
+        det.className = "tx-raw";
+        const memoSuffix = txObj.memo ? ` · Memo: "${txObj.memo}"` : "";
+        det.textContent = `${txObj.tx_date} · ${txObj.account_name || ""} · ${txObj.raw_description || txObj.merchant_name}${memoSuffix}`;
+        side.append(tg, det);
+        pairBox.append(side);
+      };
+
+      if (dup.kind === "manual_vs_csv") {
+        addSide("Manual", dup.manual_tx);
+        addSide("Imported", dup.imported_tx);
+      } else {
+        addSide("Charge 1", dup.first_tx);
+        addSide("Charge 2", dup.second_tx);
+      }
+      info.append(head, pairBox);
+
+      const actions = document.createElement("div");
+      actions.className = "triage-dup-actions";
+
+      if (dup.kind === "manual_vs_csv" && dup.manual_tx && dup.imported_tx) {
+        const mergeBtn = document.createElement("button");
+        mergeBtn.type = "button";
+        mergeBtn.className = "btn btn-primary btn-sm";
+        mergeBtn.textContent = "Merge Memo & Remove Manual Dupe";
+        mergeBtn.addEventListener("click", async () => {
+          const mTx = dup.manual_tx;
+          const iTx = dup.imported_tx;
+          const prevImported = {
+            memo: iTx.memo || "",
+            category_id: iTx.category_id || null,
+            is_one_off: Boolean(iTx.is_one_off),
+            triage_reviewed: Boolean(iTx.triage_reviewed),
+          };
+          const mMemo = (mTx.memo || "").trim();
+          const iMemo = (iTx.memo || "").trim();
+          let mergedMemo = iMemo;
+          if (mMemo && !iMemo.toLowerCase().includes(mMemo.toLowerCase())) {
+            mergedMemo = iMemo ? `${iMemo} · ${mMemo}` : mMemo;
+          }
+          const patch = {
+            memo: mergedMemo,
+            triage_reviewed: true,
+          };
+          if (!iTx.category_id && mTx.category_id) patch.category_id = mTx.category_id;
+          if (mTx.is_one_off && !iTx.is_one_off) patch.is_one_off = true;
+          try {
+            await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: patch });
+            await api(`/api/transactions/${mTx.id}`, { method: "DELETE" });
+            await refreshAll({ preserveTxScroll: true });
+            showToast("Merged note into imported row and removed manual duplicate.", {
+              tone: "ok",
+              onUndo: async () => {
+                await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: prevImported });
+                await api("/api/transactions", {
+                  method: "POST",
+                  body: {
+                    account_id: mTx.account_id,
+                    tx_date: mTx.tx_date,
+                    merchant_name: mTx.merchant_name,
+                    raw_description: mTx.raw_description || mTx.merchant_name,
+                    amount_usd: mTx.amount_usd,
+                    flow_kind: mTx.flow_kind || "expense",
+                    entity_scope: mTx.entity_scope || "personal",
+                    category_id: mTx.category_id || null,
+                    is_one_off: Boolean(mTx.is_one_off),
+                    memo: mTx.memo || "",
+                  },
+                });
+                await refreshAll({ preserveTxScroll: true });
+                showToast("Restored manual transaction.");
+              },
+            });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        });
+        actions.append(mergeBtn);
+      } else if (dup.kind === "double_charge" && dup.second_tx) {
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "btn btn-danger btn-sm";
+        removeBtn.textContent = "Remove Duplicate";
+        removeBtn.addEventListener("click", async () => {
+          const ok = await confirmAction({
+            title: "Remove duplicate charge?",
+            body: `Delete the second charge for ${dup.merchant_name} (${fmtExactUsd(dup.second_tx.amount_usd)} on ${dup.second_tx.tx_date})?`,
+            confirmLabel: "Delete Duplicate",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api(`/api/transactions/${dup.second_tx.id}`, { method: "DELETE" });
+            await refreshAll({ preserveTxScroll: true });
+            showToast("Removed duplicate transaction.", { tone: "ok" });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        });
+        actions.append(removeBtn);
+      }
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "btn btn-ghost btn-sm";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.addEventListener("click", async () => {
+        try {
+          await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: dup.tx_ids } });
+          await refreshAll({ preserveTxScroll: true });
+          showToast("Dismissed duplicate alert.");
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      });
+      actions.append(dismissBtn);
+
+      row.append(info, actions);
+      dupList.append(row);
+    }
+  }
 
   const list = $("triage-list");
   list.replaceChildren();
@@ -2419,6 +2894,31 @@ function syncTxBulkBar() {
   if (bar) {
     bar.hidden = count === 0;
     $("tx-bulk-count").textContent = `${count} selected`;
+    const totalEl = $("tx-bulk-total");
+    if (totalEl) {
+      if (count > 0) {
+        let outflows = 0;
+        let inflows = 0;
+        for (const tx of state.transactions || []) {
+          if (!state.selectedTxIds.has(tx.id)) continue;
+          const amt = Number(tx.amount_usd || 0);
+          if (amt < 0) outflows += -amt;
+          else if (amt > 0) inflows += amt;
+        }
+        totalEl.hidden = false;
+        if (outflows > 0 && inflows === 0) {
+          totalEl.textContent = `${fmtExactUsd(outflows)} total`;
+        } else if (inflows > 0 && outflows === 0) {
+          totalEl.textContent = `+${fmtExactUsd(inflows)} inflow`;
+        } else {
+          const netSpend = outflows - inflows;
+          totalEl.textContent = `Net ${fmtExactUsd(netSpend)} (${fmtExactUsd(outflows)} out · +${fmtExactUsd(inflows)} in)`;
+        }
+      } else {
+        totalEl.hidden = true;
+        totalEl.textContent = "";
+      }
+    }
   }
   if (selectAll) {
     const visibleIds = (state.transactions || []).map((t) => t.id);
@@ -2477,6 +2977,41 @@ function renderTransactionsTable() {
   const queuedTxs = (state.pendingOfflineActions || []).filter((a) => a.kind === "create_transaction");
   const queuedSuffix = queuedTxs.length ? ` · +${queuedTxs.length} queued offline` : "";
   $("tx-count-caption").textContent = `${countStr} (${windowLabel})${sortSuffix}${smartSuffix}${queuedSuffix}`;
+
+  // S2: Live filtered ledger totals strip (accurate across all matched rows, beyond 500-row page cap)
+  const totalsStrip = $("tx-totals-strip");
+  if (totalsStrip) {
+    totalsStrip.replaceChildren();
+    const s = state.txSummary;
+    if (s && s.total_count > 0) {
+      totalsStrip.hidden = false;
+      const addChip = (label, value, extraClass = "") => {
+        const chip = document.createElement("span");
+        chip.className = `tx-total-chip${extraClass ? ` ${extraClass}` : ""}`;
+        const lab = document.createElement("span");
+        lab.className = "tx-total-chip-label";
+        lab.textContent = label;
+        const val = document.createElement("span");
+        val.textContent = value;
+        chip.append(lab, val);
+        totalsStrip.append(chip);
+      };
+      const fk = state.txFilters.flow_kind;
+      if (fk === "tax" || fk === "transfer" || fk === "income") {
+        if (s.outflows_usd > 0) addChip("Outflows", fmtExactUsd(s.outflows_usd));
+        if (s.inflows_usd > 0) addChip("Inflows", `+${fmtExactUsd(s.inflows_usd)}`, "tx-total-chip-inflow");
+        if (s.outflows_usd > 0 && s.inflows_usd > 0) {
+          addChip("Net", fmtExactUsd(s.net_cashflow_usd, true));
+        }
+      } else {
+        addChip("Net Spend", fmtExactUsd(s.net_spend_usd));
+        if (s.expense_count > 0) addChip("Avg", fmtExactUsd(s.avg_expense_usd));
+        if (s.inflows_usd > 0) addChip("Inflows", `+${fmtExactUsd(s.inflows_usd)}`, "tx-total-chip-inflow");
+      }
+    } else {
+      totalsStrip.hidden = true;
+    }
+  }
 
   const monthChip = $("tx-month-chip");
   if (monthChip) {
@@ -2620,10 +3155,12 @@ function renderTransactionsTable() {
 
     const mHead = document.createElement("div");
     mHead.className = "tx-merch-head";
-    const mTitle = document.createElement("span");
-    mTitle.className = "tx-merch-name";
+    const mTitle = document.createElement("button");
+    mTitle.type = "button";
+    mTitle.className = "tx-merch-name tx-merch-btn";
     mTitle.textContent = tx.merchant_name || tx.raw_description;
-    mTitle.title = tx.merchant_name || tx.raw_description;
+    mTitle.title = `Inspect full history for ${tx.merchant_name || tx.raw_description}`;
+    mTitle.addEventListener("click", () => openMerchantDrilldown(tx));
 
     const noteBtn = document.createElement("button");
     noteBtn.type = "button";
@@ -3605,6 +4142,7 @@ function renderPortfolioBridge() {
     div.className = "muted";
     div.textContent = "Portfolio Planner bridge is not configured on this server.";
     card.append(div);
+    renderPortfolioRunwayStrip();
     return;
   }
 
@@ -3616,6 +4154,7 @@ function renderPortfolioBridge() {
     div.className = "muted";
     div.textContent = p.reason || "No Portfolio Planner summary found for your email.";
     card.append(div);
+    renderPortfolioRunwayStrip();
     return;
   }
 
@@ -3638,53 +4177,430 @@ function renderPortfolioBridge() {
     box.append(line);
   }
   card.append(box);
+  renderPortfolioRunwayStrip();
 }
 
-// ── CSV Upload Handler ────────────────────────────────────────────────────────
+// ── CSV Upload Handler & Multi-Bank Auto-Account Detection (S5) ───────────────
 
-async function handleCsvUpload(files) {
-  const accountId = $("import-account-select").value;
-  if (!accountId) {
-    showToast("Add and select an account first.");
+const CSV_DIALECT_LABELS = {
+  chase_credit_card: "Chase Credit Card",
+  chase_checking: "Chase Checking",
+  schwab_checking: "Schwab Checking",
+  schwab_brokerage_cash: "Schwab Brokerage",
+  generic_csv: "Generic CSV",
+};
+
+function parseCsvLineQuick(line) {
+  const cells = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      cells.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur);
+  return cells;
+}
+
+function normCsvHeader(cell) {
+  return String(cell || "").replace(/^\ufeff/, "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function extractMaskDigits(str) {
+  const digits = String(str || "").replace(/\D/g, "");
+  return digits.length >= 4 ? digits.slice(-4) : "";
+}
+
+function textContainsMask(haystack, mask4) {
+  if (!mask4 || !haystack) return false;
+  const escaped = mask4.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Match 4-digit mask preceded by start, non-digit, or X/x/* mask prefix (e.g. Chase4120, XXXX3055, ...3055)
+  const rx = new RegExp(`(?:^|[^0-9]|[xX*]{2,}|chase)${escaped}(?:[^0-9]|$)`, "i");
+  return rx.test(haystack);
+}
+
+async function inspectCsvFileHeader(file) {
+  let snippet = "";
+  try {
+    snippet = await file.slice(0, 4096).text();
+  } catch {
+    snippet = "";
+  }
+  const lines = snippet.replace(/^\ufeff/, "").split(/\r?\n/).filter((l) => l.trim());
+  let headerIdx = -1;
+  let dialect = "";
+
+  const hasAll = (set, req) => req.every((c) => set.has(c));
+  const hasAny = (set, opts) => opts.some((c) => set.has(c));
+
+  for (let i = 0; i < Math.min(15, lines.length); i += 1) {
+    const cols = new Set(parseCsvLineQuick(lines[i]).map(normCsvHeader).filter(Boolean));
+    if (!cols.size) continue;
+    if (hasAll(cols, ["transaction date", "post date", "description", "amount"])) {
+      headerIdx = i;
+      dialect = "chase_credit_card";
+      break;
+    }
+    if (hasAll(cols, ["details", "posting date", "description", "amount"]) || hasAll(cols, ["posting date", "description", "debit", "credit"])) {
+      headerIdx = i;
+      dialect = "chase_checking";
+      break;
+    }
+    if (hasAll(cols, ["date", "description", "withdrawal", "deposit"])) {
+      headerIdx = i;
+      dialect = "schwab_checking";
+      break;
+    }
+    if (hasAll(cols, ["date", "action", "description", "amount"]) && (cols.has("symbol") || cols.has("fees & comm"))) {
+      headerIdx = i;
+      dialect = "schwab_brokerage_cash";
+      break;
+    }
+    const hasDate = hasAny(cols, ["date", "tx date", "transaction date", "posting date", "post date"]);
+    const hasDesc = hasAny(cols, ["description", "merchant", "payee", "name", "memo", "details"]);
+    const hasAmt = cols.has("amount") || hasAll(cols, ["debit", "credit"]) || hasAll(cols, ["withdrawal", "deposit"]);
+    if (hasDate && hasDesc && hasAmt) {
+      headerIdx = i;
+      dialect = "generic_csv";
+      break;
+    }
+  }
+
+  const preamble = headerIdx > 0 ? lines.slice(0, headerIdx).join(" ") : "";
+  return { file, name: file.name || "import.csv", dialect, preamble };
+}
+
+function isAccountCompatibleWithDialect(acc, dialect) {
+  if (!dialect || dialect === "generic_csv") return true;
+  const instLow = String(acc.institution || "").toLowerCase();
+  const nameLow = String(acc.name || "").toLowerCase();
+  const acctType = String(acc.account_type || "checking");
+  const isSchwab = instLow.includes("schwab") || nameLow.includes("schwab");
+  const isChase = instLow.includes("chase") || nameLow.includes("chase");
+
+  if (dialect === "chase_credit_card") return !isSchwab && acctType === "credit_card";
+  if (dialect === "chase_checking") return !isSchwab && acctType !== "credit_card";
+  if (dialect.startsWith("schwab_")) return !isChase && acctType !== "credit_card";
+  return true;
+}
+
+function matchAccountForCsv(info, accounts, fallbackAccountId) {
+  if (!accounts.length) {
+    return { accountId: "", confident: false, reason: "No accounts configured", compatibleCount: 0 };
+  }
+  const fnameLow = info.name.toLowerCase();
+  const searchText = `${info.name} ${info.preamble}`;
+  const compatible = accounts.filter((a) => isAccountCompatibleWithDialect(a, info.dialect));
+
+  if (!compatible.length) {
+    return {
+      accountId: fallbackAccountId || accounts[0].id,
+      confident: false,
+      reason: info.dialect ? `No matching ${CSV_DIALECT_LABELS[info.dialect] || info.dialect} account` : "Select account",
+      compatibleCount: 0,
+    };
+  }
+
+  const scored = compatible.map((acc) => {
+    let score = 10;
+    const reasons = [];
+    const instLow = String(acc.institution || "").toLowerCase();
+    const nameLow = String(acc.name || "").toLowerCase();
+    const mask4 = extractMaskDigits(acc.account_mask);
+
+    if (mask4 && textContainsMask(searchText, mask4)) {
+      score += 60;
+      reasons.push(`Matched ****${mask4}`);
+    }
+    if (info.dialect === "chase_credit_card" && (instLow.includes("chase") || nameLow.includes("chase"))) {
+      score += 18;
+    } else if (info.dialect === "chase_checking" && (instLow.includes("chase") || nameLow.includes("chase")) && acc.account_type === "checking") {
+      score += 18;
+    } else if (info.dialect === "schwab_checking" && (instLow.includes("schwab") || nameLow.includes("schwab")) && acc.account_type === "checking") {
+      score += 18;
+    } else if (info.dialect === "schwab_brokerage_cash") {
+      if (acc.account_type === "brokerage_cash") score += 28;
+      if (instLow.includes("schwab") || nameLow.includes("schwab")) score += 12;
+    }
+    if (/\b(llc|business|biz)\b/i.test(fnameLow) && acc.entity_scope === "llc") {
+      score += 14;
+      reasons.push("LLC filename");
+    } else if (/\bpersonal\b/i.test(fnameLow) && acc.entity_scope === "personal") {
+      score += 10;
+      reasons.push("Personal filename");
+    }
+    if (acc.id === fallbackAccountId) {
+      score += 2;
+    }
+    return { acc, score, maskMatched: reasons.some((r) => r.startsWith("Matched")), reason: reasons[0] || "" };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0];
+  const runnerUp = scored[1];
+  const uniqueCompatible = compatible.length === 1;
+  const clearLead = !runnerUp || (top.score - runnerUp.score >= 10);
+  const confident = Boolean(top.maskMatched || uniqueCompatible || (info.dialect === "generic_csv" && top.acc.id === fallbackAccountId) || clearLead);
+
+  let reason = top.reason;
+  if (!reason) {
+    if (uniqueCompatible && info.dialect && info.dialect !== "generic_csv") {
+      reason = `Auto-matched ${CSV_DIALECT_LABELS[info.dialect]}`;
+    } else if (info.dialect === "generic_csv") {
+      reason = "Using selected account";
+    } else if (!confident) {
+      reason = "Confirm target account";
+    } else {
+      reason = `Matched ${CSV_DIALECT_LABELS[info.dialect] || "CSV"}`;
+    }
+  }
+  return {
+    accountId: top.acc.id,
+    confident,
+    reason,
+    compatibleCount: compatible.length,
+  };
+}
+
+function renderCsvRoutingPanel() {
+  const panel = $("csv-routing-panel");
+  const list = $("csv-routing-list");
+  const titleEl = $("csv-routing-title");
+  const importBtn = $("csv-routing-import-btn");
+  if (!panel || !list) return;
+
+  const routes = state.pendingCsvRoutes || [];
+  if (!routes.length) {
+    panel.hidden = true;
+    list.replaceChildren();
     return;
   }
-  if (!files || !files.length) return;
-  const fd = new FormData();
-  fd.append("account_id", accountId);
-  for (const f of files) fd.append("files", f);
 
+  panel.hidden = false;
+  const uniqueAccounts = new Set(routes.map((r) => r.accountId).filter(Boolean));
+  if (titleEl) {
+    titleEl.textContent = `Route ${routes.length} CSV file${routes.length === 1 ? "" : "s"} across ${uniqueAccounts.size} account${uniqueAccounts.size === 1 ? "" : "s"}`;
+  }
+  if (importBtn) {
+    importBtn.textContent = `Import ${routes.length} File${routes.length === 1 ? "" : "s"}`;
+    importBtn.disabled = routes.some((r) => !r.accountId);
+  }
+
+  list.replaceChildren();
+  routes.forEach((route, idx) => {
+    const row = document.createElement("div");
+    row.className = "csv-routing-row";
+
+    const fBox = document.createElement("div");
+    fBox.className = "csv-routing-file";
+    const nameEl = document.createElement("div");
+    nameEl.className = "csv-routing-name";
+    nameEl.textContent = route.name;
+    nameEl.title = route.name;
+
+    const badges = document.createElement("div");
+    badges.className = "row-inline";
+    if (route.dialect) {
+      const dPill = document.createElement("span");
+      dPill.className = "pill";
+      dPill.textContent = CSV_DIALECT_LABELS[route.dialect] || route.dialect;
+      badges.append(dPill);
+    }
+    const rPill = document.createElement("span");
+    rPill.className = `pill ${route.confident ? "pill-ok" : "pill-warm"}`;
+    rPill.textContent = route.reason || "Select account";
+    badges.append(rPill);
+    fBox.append(nameEl, badges);
+
+    const ctrls = document.createElement("div");
+    ctrls.className = "csv-routing-controls";
+    const sel = document.createElement("select");
+    sel.className = "select-sm";
+    sel.setAttribute("aria-label", `Target account for ${route.name}`);
+    for (const acc of state.accounts) {
+      const maskPart = acc.account_mask ? ` ${acc.account_mask}` : "";
+      const opt = new Option(`${acc.name}${maskPart} (${scopeLabel(acc.entity_scope)})`, acc.id);
+      if (acc.id === route.accountId) opt.selected = true;
+      sel.append(opt);
+    }
+    sel.addEventListener("change", () => {
+      route.accountId = sel.value;
+      route.confident = isAccountCompatibleWithDialect(
+        state.accounts.find((a) => a.id === sel.value) || {},
+        route.dialect,
+      );
+      route.reason = route.confident ? "Selected manually" : "Format mismatch warning";
+      renderCsvRoutingPanel();
+    });
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-ghost btn-sm";
+    rmBtn.setAttribute("aria-label", `Remove ${route.name} from import queue`);
+    rmBtn.textContent = "✕";
+    rmBtn.addEventListener("click", () => {
+      state.pendingCsvRoutes.splice(idx, 1);
+      renderCsvRoutingPanel();
+    });
+
+    ctrls.append(sel, rmBtn);
+    row.append(fBox, ctrls);
+    list.append(row);
+  });
+}
+
+function renderImportSummaryBanner(summary, accountCount = 1) {
   const banner = $("import-result-banner");
+  if (!banner) return;
   banner.hidden = false;
-  banner.textContent = `Importing ${files.length} CSV file(s)...`;
+  banner.replaceChildren();
+  const strong = document.createElement("strong");
+  const acctPart = accountCount > 1 ? ` across ${accountCount} accounts` : "";
+  const xferPart = summary.matched_transfer_pairs > 0
+    ? ` · Auto-matched ${summary.matched_transfer_pairs} cross-account transfer pair(s)`
+    : "";
+  strong.textContent = `Imported ${summary.rows_inserted} new transactions${acctPart} (${summary.rows_duplicate} duplicates skipped, ${summary.rows_skipped} non-cash rows skipped)${xferPart}.`;
+  banner.append(strong);
+  if (summary.uncategorized_merchant_groups > 0) {
+    const row = document.createElement("div");
+    row.className = "row-inline";
+    const txt = document.createElement("span");
+    txt.textContent = `${summary.uncategorized_merchant_groups} unrecognized merchant group(s) ready for parallel Helium categorization.`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-sm";
+    btn.textContent = "Run AI Categorize Unknowns";
+    btn.addEventListener("click", () => launchInlineCategorizer({ autoStart: true }));
+    row.append(txt, btn);
+    banner.append(row);
+  }
+}
+
+async function uploadCsvBatchesByAccount(batches) {
+  const banner = $("import-result-banner");
+  const totalFiles = batches.reduce((acc, b) => acc + b.files.length, 0);
+  banner.hidden = false;
+  banner.textContent = `Importing ${totalFiles} CSV file(s) across ${batches.length} account(s)...`;
+
+  const agg = {
+    files_processed: 0,
+    rows_inserted: 0,
+    rows_duplicate: 0,
+    rows_skipped: 0,
+    matched_transfer_pairs: 0,
+    uncategorized_merchant_groups: 0,
+  };
+  const errors = [];
+
+  for (const batch of batches) {
+    const fd = new FormData();
+    fd.append("account_id", batch.accountId);
+    for (const f of batch.files) fd.append("files", f);
+    try {
+      const res = await api("/api/imports/csv", { method: "POST", body: fd });
+      const s = res.summary || {};
+      agg.files_processed += Number(s.files_processed || batch.files.length);
+      agg.rows_inserted += Number(s.rows_inserted || 0);
+      agg.rows_duplicate += Number(s.rows_duplicate || 0);
+      agg.rows_skipped += Number(s.rows_skipped || 0);
+      agg.matched_transfer_pairs += Number(s.matched_transfer_pairs || 0);
+      agg.uncategorized_merchant_groups = Number(s.uncategorized_merchant_groups || 0);
+    } catch (err) {
+      const acc = state.accounts.find((a) => a.id === batch.accountId);
+      errors.push(`${acc?.name || "Account"}: ${err.message}`);
+    }
+  }
+
+  if (errors.length && agg.files_processed === 0) {
+    banner.textContent = `Import error: ${errors.join(" | ")}`;
+    showToast(errors[0], { tone: "danger" });
+  } else {
+    renderImportSummaryBanner(agg, batches.length);
+    if (errors.length) {
+      const errNote = document.createElement("div");
+      errNote.className = "text-danger";
+      errNote.textContent = `Some files failed: ${errors.join(" | ")}`;
+      banner.append(errNote);
+    }
+    showToast(`Imported ${agg.rows_inserted} new transactions.`, { tone: errors.length ? "warm" : "ok" });
+    await refreshAll();
+  }
+}
+
+async function executeRoutedCsvImport() {
+  const routes = state.pendingCsvRoutes || [];
+  if (!routes.length) return;
+  const byAccount = new Map();
+  for (const r of routes) {
+    if (!r.accountId) continue;
+    if (!byAccount.has(r.accountId)) byAccount.set(r.accountId, []);
+    byAccount.get(r.accountId).push(r.file);
+  }
+  const batches = [...byAccount.entries()].map(([accountId, files]) => ({ accountId, files }));
+  state.pendingCsvRoutes = [];
+  renderCsvRoutingPanel();
+  await uploadCsvBatchesByAccount(batches);
+}
+
+async function handleCsvUpload(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (!state.accounts.length) {
+    showToast("Add an account first before importing CSVs.", { tone: "warm" });
+    $("csv-file-input").value = "";
+    return;
+  }
+
+  const acctSelect = $("import-account-select");
+  const currentAcctId = acctSelect.value || state.accounts[0]?.id || "";
 
   try {
-    const res = await api("/api/imports/csv", { method: "POST", body: fd });
-    const s = res.summary || {};
-    banner.replaceChildren();
-    const strong = document.createElement("strong");
-    const xferPart = s.matched_transfer_pairs > 0
-      ? ` · Auto-matched ${s.matched_transfer_pairs} cross-account transfer pair(s)`
-      : "";
-    strong.textContent = `Imported ${s.rows_inserted} new transactions (${s.rows_duplicate} duplicates skipped, ${s.rows_skipped} non-cash rows skipped)${xferPart}.`;
-    banner.append(strong);
-    if (s.uncategorized_merchant_groups > 0) {
-      const row = document.createElement("div");
-      row.className = "row-inline";
-      const txt = document.createElement("span");
-      txt.textContent = `${s.uncategorized_merchant_groups} unrecognized merchant group(s) ready for parallel Helium categorization.`;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-primary btn-sm";
-      btn.textContent = "Run AI Categorize Unknowns";
-      btn.addEventListener("click", () => launchInlineCategorizer({ autoStart: true }));
-      row.append(txt, btn);
-      banner.append(row);
+    const inspected = await Promise.all(files.map(inspectCsvFileHeader));
+    const routed = inspected.map((info) => {
+      const match = matchAccountForCsv(info, state.accounts, currentAcctId);
+      return { ...info, ...match };
+    });
+
+    const distinctTargets = new Set(routed.map((r) => r.accountId).filter(Boolean));
+    const allConfident = routed.every((r) => r.confident);
+
+    // Mixed multi-bank batch OR uncertain format/account conflict -> show 1-click routed mapping strip
+    if (distinctTargets.size > 1 || !allConfident) {
+      state.pendingCsvRoutes = routed;
+      renderCsvRoutingPanel();
+      showToast(
+        distinctTargets.size > 1
+          ? `Detected ${distinctTargets.size} accounts across ${files.length} files — click Import to upload.`
+          : "Confirm the target account below before importing.",
+        { tone: "ok" },
+      );
+      return;
     }
-    showToast(`Imported ${s.rows_inserted} new transactions.`);
-    await refreshAll();
-  } catch (err) {
-    banner.textContent = `Import error: ${err.message}`;
-    showToast(err.message);
+
+    // Unambiguous single-account match: auto-select dropdown if switched and upload directly
+    const targetId = [...distinctTargets][0] || currentAcctId;
+    if (targetId && targetId !== currentAcctId) {
+      acctSelect.value = targetId;
+      const targetAcc = state.accounts.find((a) => a.id === targetId);
+      if (targetAcc) {
+        showToast(`Auto-selected ${targetAcc.name} (${routed[0].reason || "matched CSV"}).`);
+      }
+    }
+    state.pendingCsvRoutes = [];
+    renderCsvRoutingPanel();
+    await uploadCsvBatchesByAccount([{ accountId: targetId, files }]);
   } finally {
     $("csv-file-input").value = "";
   }
@@ -4005,19 +4921,263 @@ async function applyCategorizeSuggestions() {
   }
 }
 
-// ── Modal: Inspect Exact Matching Rows for an AI Suggestion ──────────────────
+// ── Modal: Inspect Exact Matching Rows & Merchant Drill-Down (S1) ─────────────
 
 let inspectDirty = false;
+let inspectRuleSampleTx = null;
+
+function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
+  tbody.replaceChildren();
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "muted";
+    td.textContent = emptyText;
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+
+  for (const tx of rows) {
+    const tr = document.createElement("tr");
+
+    const tdDate = document.createElement("td");
+    tdDate.dataset.label = "Date";
+    tdDate.className = "num";
+    tdDate.textContent = tx.tx_date;
+
+    const tdAcct = document.createElement("td");
+    tdAcct.dataset.label = "Account";
+    tdAcct.textContent = tx.account_name;
+
+    const tdDesc = document.createElement("td");
+    tdDesc.dataset.label = "Description";
+    const dBox = document.createElement("div");
+    dBox.className = "tx-merchant-cell";
+    const rawSpan = document.createElement("span");
+    rawSpan.className = "tx-raw";
+    rawSpan.textContent = tx.raw_description;
+    const memoIn = disableAutofill(document.createElement("input"));
+    memoIn.className = "tx-memo-input";
+    memoIn.value = tx.memo || "";
+    memoIn.placeholder = "Add note...";
+    memoIn.setAttribute("aria-label", `Memo for ${tx.raw_description}`);
+    memoIn.addEventListener("change", async () => {
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: memoIn.value } });
+        inspectDirty = true;
+        statusEl.textContent = "Saved note.";
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    dBox.append(rawSpan, memoIn);
+    tdDesc.append(dBox);
+
+    const tdCat = document.createElement("td");
+    tdCat.dataset.label = "Category";
+    const picker = createCategoryPicker({
+      options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
+      value: tx.category_id || "",
+      ariaLabel: `Category for ${tx.raw_description}`,
+      onChange: async (newVal, _opt, changed) => {
+        if (!changed) return;
+        try {
+          await api(`/api/transactions/${tx.id}`, {
+            method: "PATCH",
+            body: { category_id: newVal || null },
+          });
+          inspectDirty = true;
+          statusEl.textContent = "Saved category.";
+        } catch (err) {
+          showToast(err.message);
+        }
+      },
+    });
+    tdCat.append(picker);
+
+    const tdFlow = document.createElement("td");
+    tdFlow.dataset.label = "Flow";
+    const fWrap = document.createElement("div");
+    fWrap.className = "row-inline";
+    const flowSel = document.createElement("select");
+    flowSel.className = "inline-select";
+    flowSel.setAttribute("aria-label", `Flow for ${tx.raw_description}`);
+    for (const [val, lbl] of [
+      ["expense", "Expense"],
+      ["tax", "Tax"],
+      ["transfer", "Transfer"],
+      ["income", "Income"],
+      ["refund", "Refund"],
+    ]) {
+      const opt = new Option(lbl, val);
+      if (tx.flow_kind === val) opt.selected = true;
+      flowSel.append(opt);
+    }
+    flowSel.addEventListener("change", async () => {
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: flowSel.value } });
+        inspectDirty = true;
+        statusEl.textContent = `Updated flow to ${flowSel.value}.`;
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    const oneOffBtn = document.createElement("button");
+    oneOffBtn.type = "button";
+    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
+    oneOffBtn.style.cursor = "pointer";
+    oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+    oneOffBtn.addEventListener("click", async () => {
+      tx.is_one_off = !tx.is_one_off;
+      oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
+      oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+      await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
+      inspectDirty = true;
+      statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
+    });
+
+    fWrap.append(flowSel, oneOffBtn);
+    tdFlow.append(fWrap);
+
+    const tdAmt = document.createElement("td");
+    tdAmt.dataset.label = "Amount";
+    tdAmt.className = `num strong ${tx.amount_usd > 0 ? "text-ok" : ""}`;
+    tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
+
+    tr.append(tdDate, tdAcct, tdDesc, tdCat, tdFlow, tdAmt);
+    tbody.append(tr);
+  }
+}
+
+async function openMerchantDrilldown(merchantRef) {
+  const dialog = $("inspect-rows-dialog");
+  const tbody = $("inspect-rows-tbody");
+  const statusEl = $("inspect-rows-status");
+  const statsEl = $("inspect-merchant-stats");
+  const ruleBtn = $("inspect-rows-rule-btn");
+  inspectDirty = false;
+  inspectRuleSampleTx = null;
+
+  const mkey = merchantRef.merchant_key || merchantRef.merchant_name || "";
+  const displayName = merchantRef.merchant_name || mkey || "Merchant";
+
+  $("inspect-rows-title").textContent = displayName;
+  $("inspect-rows-pill").textContent = "Loading…";
+  $("inspect-rows-sub").textContent = `All-time charge history for "${mkey}" — edits save immediately.`;
+  if (statsEl) {
+    statsEl.hidden = true;
+    statsEl.replaceChildren();
+  }
+  if (ruleBtn) ruleBtn.hidden = true;
+  statusEl.textContent = "Loading full merchant history...";
+  tbody.replaceChildren();
+  dialog.showModal();
+
+  try {
+    const params = new URLSearchParams({
+      scope: "combined",
+      merchant_key: mkey,
+      limit: "500",
+    });
+    const res = await api(`/api/transactions?${params.toString()}`);
+    const rows = res.transactions || [];
+    const totalCount = Number(res.total_count ?? rows.length);
+    const summary = res.summary || null;
+
+    const ov = state.overview || {};
+    const winFrom = ov.date_from || "";
+    const winTo = ov.date_to || "";
+    const anchorYear = (winTo || rows[0]?.tx_date || new Date().toISOString()).slice(0, 4);
+
+    const hasExpenseRows = summary
+      ? (summary.expense_count > 0 || rows.some((r) => r.flow_kind === "refund"))
+      : rows.some((r) => r.flow_kind === "expense" || r.flow_kind === "refund");
+
+    const spendVal = (r) => {
+      const fk = r.flow_kind || "expense";
+      const amt = Number(r.amount_usd || 0);
+      if (hasExpenseRows) {
+        return (fk === "expense" || fk === "refund") ? -amt : 0;
+      }
+      return Math.abs(amt);
+    };
+
+    const ytdTotal = rows
+      .filter((r) => String(r.tx_date || "").startsWith(anchorYear))
+      .reduce((acc, r) => acc + spendVal(r), 0);
+    const windowTotal = rows
+      .filter((r) => (!winFrom || r.tx_date >= winFrom) && (!winTo || r.tx_date <= winTo))
+      .reduce((acc, r) => acc + spendVal(r), 0);
+    const allTimeTotal = summary && hasExpenseRows
+      ? Number(summary.net_spend_usd || 0)
+      : rows.reduce((acc, r) => acc + spendVal(r), 0);
+    const avgTicket = summary && summary.expense_count > 0
+      ? Number(summary.avg_expense_usd || 0)
+      : (rows.length ? rows.reduce((acc, r) => acc + Math.abs(Number(r.amount_usd || 0)), 0) / rows.length : 0);
+
+    $("inspect-rows-pill").textContent = `${totalCount} tx · ${fmtUsd(allTimeTotal)} all-time`;
+
+    if (statsEl && rows.length) {
+      statsEl.hidden = false;
+      statsEl.replaceChildren();
+      const boxes = [
+        { label: `Active Window (${ov.timeframe_label || "Window"})`, value: fmtExactUsd(windowTotal) },
+        { label: `YTD ${anchorYear}`, value: fmtExactUsd(ytdTotal) },
+        { label: "All-Time Total", value: fmtExactUsd(allTimeTotal) },
+        { label: "Avg Ticket", value: fmtExactUsd(avgTicket) },
+      ];
+      for (const b of boxes) {
+        const div = document.createElement("div");
+        div.className = "inspect-stat-box";
+        const lab = document.createElement("div");
+        lab.className = "inspect-stat-label";
+        lab.textContent = b.label;
+        const val = document.createElement("div");
+        val.className = "inspect-stat-val num";
+        val.textContent = b.value;
+        div.append(lab, val);
+        statsEl.append(div);
+      }
+    }
+
+    inspectRuleSampleTx = rows[0] || {
+      merchant_key: mkey,
+      merchant_name: displayName,
+      entity_scope: merchantRef.entity_scope || "personal",
+      category_id: merchantRef.category_id || "",
+      flow_kind: merchantRef.flow_kind || "expense",
+    };
+    if (ruleBtn) ruleBtn.hidden = !mkey;
+
+    statusEl.textContent = rows.length
+      ? `Showing ${rows.length}${totalCount > rows.length ? ` of ${totalCount}` : ""} charges — edit any row inline or create a rule.`
+      : "No transactions found for this merchant.";
+    renderInspectDialogRows(rows, tbody, statusEl, "No transactions found for this merchant.");
+  } catch (err) {
+    statusEl.textContent = `Failed to load merchant history: ${err.message}`;
+  }
+}
 
 async function openInspectRowsDialog(suggestion) {
   const dialog = $("inspect-rows-dialog");
   const tbody = $("inspect-rows-tbody");
   const statusEl = $("inspect-rows-status");
+  const statsEl = $("inspect-merchant-stats");
+  const ruleBtn = $("inspect-rows-rule-btn");
   inspectDirty = false;
+  inspectRuleSampleTx = null;
 
   $("inspect-rows-title").textContent = suggestion.clean_name || suggestion.merchant_key;
   $("inspect-rows-pill").textContent = `${suggestion.tx_count} tx · ${fmtUsd(suggestion.total_usd)}`;
   $("inspect-rows-sub").textContent = `Exact uncategorized rows matching "${suggestion.merchant_key}" (${suggestion.entity_scope.toUpperCase()}) — changes save immediately.`;
+  if (statsEl) {
+    statsEl.hidden = true;
+    statsEl.replaceChildren();
+  }
+  if (ruleBtn) ruleBtn.hidden = true;
   statusEl.textContent = "Loading exact rows...";
   tbody.replaceChildren();
   dialog.showModal();
@@ -4034,129 +5194,7 @@ async function openInspectRowsDialog(suggestion) {
     const totalExact = rows.reduce((acc, r) => acc + Math.abs(Number(r.amount_usd || 0)), 0);
     $("inspect-rows-pill").textContent = `${rows.length} tx · ${fmtUsd(totalExact)}`;
     statusEl.textContent = rows.length ? "Edit any row individually below, or click Done to return." : "All rows in this group are already categorized!";
-
-    if (!rows.length) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 6;
-      td.className = "muted";
-      td.textContent = "No remaining uncategorized rows in this group.";
-      tr.append(td);
-      tbody.append(tr);
-      return;
-    }
-
-    for (const tx of rows) {
-      const tr = document.createElement("tr");
-
-      const tdDate = document.createElement("td");
-      tdDate.dataset.label = "Date";
-      tdDate.className = "num";
-      tdDate.textContent = tx.tx_date;
-
-      const tdAcct = document.createElement("td");
-      tdAcct.dataset.label = "Account";
-      tdAcct.textContent = tx.account_name;
-
-      const tdDesc = document.createElement("td");
-      tdDesc.dataset.label = "Description";
-      const dBox = document.createElement("div");
-      dBox.className = "tx-merchant-cell";
-      const rawSpan = document.createElement("span");
-      rawSpan.className = "tx-raw";
-      rawSpan.textContent = tx.raw_description;
-      const memoIn = disableAutofill(document.createElement("input"));
-      memoIn.className = "tx-memo-input";
-      memoIn.value = tx.memo || "";
-      memoIn.placeholder = "Add note...";
-      memoIn.setAttribute("aria-label", `Memo for ${tx.raw_description}`);
-      memoIn.addEventListener("change", async () => {
-        try {
-          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: memoIn.value } });
-          inspectDirty = true;
-          statusEl.textContent = "Saved note.";
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-      dBox.append(rawSpan, memoIn);
-      tdDesc.append(dBox);
-
-      const tdCat = document.createElement("td");
-      tdCat.dataset.label = "Category";
-      const picker = createCategoryPicker({
-        options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
-        value: tx.category_id || "",
-        ariaLabel: `Category for ${tx.raw_description}`,
-        onChange: async (newVal, _opt, changed) => {
-          if (!changed) return;
-          try {
-            await api(`/api/transactions/${tx.id}`, {
-              method: "PATCH",
-              body: { category_id: newVal || null },
-            });
-            inspectDirty = true;
-            statusEl.textContent = "Saved category.";
-          } catch (err) {
-            showToast(err.message);
-          }
-        },
-      });
-      tdCat.append(picker);
-
-      const tdFlow = document.createElement("td");
-      tdFlow.dataset.label = "Flow";
-      const fWrap = document.createElement("div");
-      fWrap.className = "row-inline";
-      const flowSel = document.createElement("select");
-      flowSel.className = "inline-select";
-      flowSel.setAttribute("aria-label", `Flow for ${tx.raw_description}`);
-      for (const [val, lbl] of [
-        ["expense", "Expense"],
-        ["tax", "Tax"],
-        ["transfer", "Transfer"],
-        ["income", "Income"],
-        ["refund", "Refund"],
-      ]) {
-        const opt = new Option(lbl, val);
-        if (tx.flow_kind === val) opt.selected = true;
-        flowSel.append(opt);
-      }
-      flowSel.addEventListener("change", async () => {
-        try {
-          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: flowSel.value } });
-          inspectDirty = true;
-          statusEl.textContent = `Updated flow to ${flowSel.value}.`;
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-
-      const oneOffBtn = document.createElement("button");
-      oneOffBtn.type = "button";
-      oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
-      oneOffBtn.style.cursor = "pointer";
-      oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-      oneOffBtn.addEventListener("click", async () => {
-        tx.is_one_off = !tx.is_one_off;
-        oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
-        oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
-        inspectDirty = true;
-        statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
-      });
-
-      fWrap.append(flowSel, oneOffBtn);
-      tdFlow.append(fWrap);
-
-      const tdAmt = document.createElement("td");
-      tdAmt.dataset.label = "Amount";
-      tdAmt.className = `num strong ${tx.amount_usd > 0 ? "text-ok" : ""}`;
-      tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
-
-      tr.append(tdDate, tdAcct, tdDesc, tdCat, tdFlow, tdAmt);
-      tbody.append(tr);
-    }
+    renderInspectDialogRows(rows, tbody, statusEl, "No remaining uncategorized rows in this group.");
   } catch (err) {
     statusEl.textContent = `Failed to load rows: ${err.message}`;
   }
@@ -5283,6 +6321,12 @@ function wireEvents() {
     openAdvisorWithPrefill(buildViewAdvisorPrompt("overview"));
   });
 
+  $("portfolio-runway-ask-btn")?.addEventListener("click", () => {
+    openAdvisorWithPrefill(
+      `Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT ${llcLabel()} spend.`,
+    );
+  });
+
   $("tx-ask-advisor-btn")?.addEventListener("click", () => {
     openAdvisorWithPrefill(buildViewAdvisorPrompt("transactions"));
   });
@@ -5737,6 +6781,11 @@ function wireEvents() {
     handleCsvUpload(e.dataTransfer.files);
   });
   fileIn.addEventListener("change", () => handleCsvUpload(fileIn.files));
+  $("csv-routing-cancel-btn")?.addEventListener("click", () => {
+    state.pendingCsvRoutes = [];
+    renderCsvRoutingPanel();
+  });
+  $("csv-routing-import-btn")?.addEventListener("click", executeRoutedCsvImport);
 
   // Quick account presets
   const PRESETS = {
@@ -5756,6 +6805,11 @@ function wireEvents() {
   });
 
   // Modals: Inspect Rows, Account, Category, Rule
+  $("inspect-rows-rule-btn")?.addEventListener("click", () => {
+    const sample = inspectRuleSampleTx;
+    $("inspect-rows-dialog").close();
+    if (sample) openRuleDialogFromTx(sample);
+  });
   $("inspect-rows-dialog").addEventListener("close", async () => {
     closeActivePicker({ restoreLabel: true });
     if (inspectDirty) {

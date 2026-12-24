@@ -752,7 +752,9 @@ class Database:
     def _hydrate_tx(d: dict[str, Any]) -> dict[str, Any]:
         d["is_one_off"] = bool(d.get("is_one_off"))
         d["is_opaque"] = bool(d.get("is_opaque"))
-        d["triage_reviewed"] = bool(d.get("triage_reviewed"))
+        raw_tr = d.get("triage_reviewed")
+        d["triage_dismissed"] = isinstance(raw_tr, int) and not isinstance(raw_tr, bool) and raw_tr >= 2
+        d["triage_reviewed"] = bool(raw_tr)
         d["manual_lock"] = bool(d.get("manual_lock"))
         return d
 
@@ -944,7 +946,7 @@ class Database:
             return f"t.flow_kind {d}, t.entity_scope ASC, t.tx_date DESC"
         return f"t.tx_date {d}, t.created_at {d}"
 
-    def count_transactions(
+    def summarize_transactions(
         self,
         user_id: str,
         *,
@@ -960,7 +962,7 @@ class Database:
         only_one_off: bool = False,
         min_amount: float | None = None,
         max_amount: float | None = None,
-    ) -> int:
+    ) -> dict[str, Any]:
         where, params = self._build_tx_filters(
             user_id,
             scope=scope,
@@ -979,7 +981,13 @@ class Database:
         with self._conn() as conn:
             row = conn.execute(
                 f"""
-                SELECT COUNT(*) AS cnt
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(CASE WHEN t.flow_kind IN ('expense', 'refund') THEN -t.amount_usd ELSE 0.0 END), 0.0) AS net_spend_usd,
+                       COALESCE(SUM(CASE WHEN t.amount_usd < 0 THEN -t.amount_usd ELSE 0.0 END), 0.0) AS outflows_usd,
+                       COALESCE(SUM(CASE WHEN t.amount_usd > 0 THEN t.amount_usd ELSE 0.0 END), 0.0) AS inflows_usd,
+                       COALESCE(AVG(CASE WHEN t.flow_kind = 'expense' AND t.amount_usd < 0 THEN -t.amount_usd END), 0.0) AS avg_expense_usd,
+                       COALESCE(SUM(CASE WHEN t.flow_kind = 'expense' AND t.amount_usd < 0 THEN 1 ELSE 0 END), 0) AS expense_count,
+                       COALESCE(SUM(t.amount_usd), 0.0) AS net_cashflow_usd
                 FROM transactions t
                 JOIN accounts a ON a.id = t.account_id
                 LEFT JOIN categories c ON c.id = t.category_id
@@ -987,7 +995,59 @@ class Database:
                 """,
                 params,
             ).fetchone()
-            return int(row["cnt"]) if row else 0
+            if not row:
+                return {
+                    "total_count": 0,
+                    "net_spend_usd": 0.0,
+                    "outflows_usd": 0.0,
+                    "inflows_usd": 0.0,
+                    "avg_expense_usd": 0.0,
+                    "expense_count": 0,
+                    "net_cashflow_usd": 0.0,
+                }
+            return {
+                "total_count": int(row["cnt"] or 0),
+                "net_spend_usd": round(float(row["net_spend_usd"] or 0.0), 2),
+                "outflows_usd": round(float(row["outflows_usd"] or 0.0), 2),
+                "inflows_usd": round(float(row["inflows_usd"] or 0.0), 2),
+                "avg_expense_usd": round(float(row["avg_expense_usd"] or 0.0), 2),
+                "expense_count": int(row["expense_count"] or 0),
+                "net_cashflow_usd": round(float(row["net_cashflow_usd"] or 0.0), 2),
+            }
+
+    def count_transactions(
+        self,
+        user_id: str,
+        *,
+        scope: str = "combined",
+        account_id: str = "",
+        category_id: str = "",
+        flow_kind: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        search: str = "",
+        merchant_key: str = "",
+        only_uncategorized: bool = False,
+        only_one_off: bool = False,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
+    ) -> int:
+        summary = self.summarize_transactions(
+            user_id,
+            scope=scope,
+            account_id=account_id,
+            category_id=category_id,
+            flow_kind=flow_kind,
+            date_from=date_from,
+            date_to=date_to,
+            search=search,
+            merchant_key=merchant_key,
+            only_uncategorized=only_uncategorized,
+            only_one_off=only_one_off,
+            min_amount=min_amount,
+            max_amount=max_amount,
+        )
+        return int(summary["total_count"])
 
     def list_transactions(
         self,
@@ -1272,12 +1332,12 @@ class Database:
             if tx_ids:
                 placeholders = ",".join("?" for _ in tx_ids)
                 cur = conn.execute(
-                    f"UPDATE transactions SET triage_reviewed = 1, updated_at = ? WHERE user_id = ? AND id IN ({placeholders})",
+                    f"UPDATE transactions SET triage_reviewed = 2, updated_at = ? WHERE user_id = ? AND id IN ({placeholders})",
                     [now, user_id, *tx_ids],
                 )
             else:
                 cur = conn.execute(
-                    "UPDATE transactions SET triage_reviewed = 1, updated_at = ? WHERE user_id = ? AND is_opaque = 1 AND triage_reviewed = 0",
+                    "UPDATE transactions SET triage_reviewed = 2, updated_at = ? WHERE user_id = ? AND is_opaque = 1 AND triage_reviewed = 0",
                     (now, user_id),
                 )
             return cur.rowcount

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import statistics
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -11,6 +12,16 @@ def _parse_iso(d: str) -> date | None:
         return date.fromisoformat(str(d)[:10])
     except ValueError:
         return None
+
+
+def _shift_month(ym: str, delta_months: int) -> str:
+    try:
+        y, m = int(ym[:4]), int(ym[5:7])
+    except (ValueError, IndexError):
+        return ""
+    total = (y * 12 + (m - 1)) + delta_months
+    ny, nm = divmod(total, 12)
+    return f"{ny:04d}-{nm + 1:02d}"
 
 
 def resolve_timeframe(
@@ -284,6 +295,291 @@ def find_cross_account_transfer_matches(
     return matches
 
 
+def _detect_recurring_charges(
+    *,
+    all_transactions: list[dict[str, Any]],
+    cat_by_id: dict[str, dict[str, Any]],
+    scope: str,
+    anchor: date,
+) -> dict[str, Any]:
+    """Detect recurring monthly, quarterly, and annual expenses plus price creep."""
+    groups: dict[tuple[str, str], list[tuple[date, float, dict[str, Any]]]] = defaultdict(list)
+    for t in all_transactions:
+        if scope in {"personal", "llc"} and t.get("entity_scope") != scope:
+            continue
+        if (t.get("flow_kind") or "expense") != "expense":
+            continue
+        if t.get("is_one_off"):
+            continue
+        amt = float(t.get("amount_usd") or 0.0)
+        if amt >= -0.99:
+            continue
+        mkey = str(t.get("merchant_key") or "").strip().upper()
+        if not mkey or mkey == "UNKNOWN":
+            continue
+        d = _parse_iso(t.get("tx_date", ""))
+        if d is None:
+            continue
+        escope = "llc" if t.get("entity_scope") == "llc" else "personal"
+        groups[(mkey, escope)].append((d, round(abs(amt), 2), t))
+
+    items: list[dict[str, Any]] = []
+    for (mkey, escope), entries in groups.items():
+        if len(entries) < 2:
+            continue
+        entries.sort(key=lambda e: e[0])
+        dates = [e[0] for e in entries]
+        amts = [e[1] for e in entries]
+        gaps = [(dates[i] - dates[i - 1]).days for i in range(1, len(dates))]
+        if not gaps:
+            continue
+        med_gap = float(statistics.median(gaps))
+
+        cadence = ""
+        monthly_factor = 1.0
+        annual_factor = 12.0
+        band_lo = 0
+        band_hi = 0
+        max_stale_days = 65
+        if 25 <= med_gap <= 35:
+            cadence = "monthly"
+            monthly_factor = 1.0
+            annual_factor = 12.0
+            band_lo, band_hi = 22, 38
+            max_stale_days = 65
+        elif 80 <= med_gap <= 100:
+            cadence = "quarterly"
+            monthly_factor = 1.0 / 3.0
+            annual_factor = 4.0
+            band_lo, band_hi = 72, 110
+            max_stale_days = 140
+        elif 350 <= med_gap <= 380:
+            cadence = "annual"
+            monthly_factor = 1.0 / 12.0
+            annual_factor = 1.0
+            band_lo, band_hi = 340, 390
+            max_stale_days = 420
+        else:
+            continue
+
+        # Must still be active relative to the dataset's latest date
+        last_date = dates[-1]
+        if (anchor - last_date).days > max_stale_days:
+            continue
+
+        # Gap regularity check
+        if len(gaps) == 1:
+            if cadence == "monthly":
+                if not (27 <= gaps[0] <= 33):
+                    continue
+                if max(amts) > 0 and abs(amts[1] - amts[0]) / max(amts) > 0.15:
+                    continue
+            else:
+                if max(amts) > 0 and abs(amts[1] - amts[0]) / max(amts) > 0.25:
+                    continue
+        else:
+            in_band = sum(1 for g in gaps if band_lo <= g <= band_hi)
+            if in_band / len(gaps) < 0.6:
+                continue
+            med_all = float(statistics.median(amts))
+            tol = max(5.0, med_all * 0.30)
+            stable = sum(1 for a in amts if abs(a - med_all) <= tol)
+            if stable / len(amts) < 0.65:
+                continue
+
+        latest_amt = round(amts[-1], 2)
+        prior_median = round(float(statistics.median(amts[:-1])), 2)
+        delta_usd = round(latest_amt - prior_median, 2)
+        delta_pct = round((delta_usd / prior_median) * 100.0, 1) if prior_median > 0 else 0.0
+        price_creep = delta_usd >= 1.0 and delta_pct >= 5.0
+        price_creep_monthly = round(delta_usd * monthly_factor, 2) if price_creep else 0.0
+
+        latest_tx = entries[-1][2]
+        cid = latest_tx.get("category_id")
+        c_meta = cat_by_id.get(cid) if cid else None
+        cat_name = (c_meta["name"] if c_meta else (latest_tx.get("category_name") or "Uncategorized"))
+        cat_color = (c_meta["color"] if c_meta else (latest_tx.get("category_color") or "#94a3b8"))
+
+        next_date = last_date + timedelta(days=max(1, int(round(med_gap))))
+        items.append(
+            {
+                "merchant_key": mkey,
+                "merchant_name": latest_tx.get("merchant_name") or latest_tx.get("raw_description") or mkey,
+                "category_id": cid,
+                "category_name": cat_name,
+                "category_color": cat_color,
+                "entity_scope": escope,
+                "cadence": cadence,
+                "median_gap_days": round(med_gap, 1),
+                "latest_amount_usd": latest_amt,
+                "median_amount_usd": prior_median,
+                "monthly_equivalent_usd": round(latest_amt * monthly_factor, 2),
+                "annual_equivalent_usd": round(latest_amt * annual_factor, 2),
+                "delta_usd": delta_usd,
+                "delta_pct": delta_pct,
+                "price_creep": price_creep,
+                "price_creep_monthly_usd": price_creep_monthly,
+                "occurrences": len(entries),
+                "last_date": last_date.isoformat(),
+                "next_expected_date": next_date.isoformat(),
+            }
+        )
+
+    items.sort(key=lambda x: (x["monthly_equivalent_usd"], x["latest_amount_usd"]), reverse=True)
+    return {
+        "items": items[:40],
+        "count": len(items),
+        "monthly_run_rate_usd": round(sum(x["monthly_equivalent_usd"] for x in items), 2),
+        "annual_run_rate_usd": round(sum(x["annual_equivalent_usd"] for x in items), 2),
+        "price_creep_count": sum(1 for x in items if x["price_creep"]),
+    }
+
+
+def _is_manual_tx(t: dict[str, Any]) -> bool:
+    if str(t.get("source_type") or "").upper() == "MANUAL":
+        return True
+    return str(t.get("tx_fingerprint") or "").startswith("manual:")
+
+
+def _is_dup_dismissed(t: dict[str, Any]) -> bool:
+    if "triage_dismissed" in t:
+        return bool(t.get("triage_dismissed"))
+    return bool(t.get("triage_reviewed"))
+
+
+def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Detect:
+      (a) Manual-vs-CSV collisions: MANUAL rows matching an imported row with equal ABS(amount_usd)
+          and same sign within ±5 days (excluding transfers).
+      (b) Double-charges: unreviewed same-(merchant_key, ABS(amount_usd)) expense pairs within <=3 days
+          not offset by a matching refund within 14 days.
+    """
+    parsed: list[tuple[dict[str, Any], date, float, int]] = []
+    for t in all_transactions:
+        d = _parse_iso(t.get("tx_date", ""))
+        if d is None:
+            continue
+        amt = round(float(t.get("amount_usd") or 0.0), 2)
+        if abs(amt) < 0.01:
+            continue
+        sign = 1 if amt > 0 else -1
+        parsed.append((t, d, round(abs(amt), 2), sign))
+
+    duplicates: list[dict[str, Any]] = []
+    paired_ids: set[str] = set()
+
+    # (a) Manual-vs-CSV collision detection
+    manual_rows = [item for item in parsed if _is_manual_tx(item[0]) and (item[0].get("flow_kind") or "expense") != "transfer"]
+    imported_rows = [item for item in parsed if not _is_manual_tx(item[0]) and (item[0].get("flow_kind") or "expense") != "transfer"]
+
+    imported_by_key: dict[tuple[float, int], list[tuple[dict[str, Any], date, float, int]]] = defaultdict(list)
+    for item in imported_rows:
+        imported_by_key[(item[2], item[3])].append(item)
+
+    manual_candidates: list[tuple[int, int, int, dict[str, Any], dict[str, Any]]] = []
+    for m_tx, m_d, amt, sign in manual_rows:
+        if m_tx.get("triage_dismissed"):
+            continue
+        m_key = str(m_tx.get("merchant_key") or "").strip().upper()
+        for i_tx, i_d, _, _ in imported_by_key.get((amt, sign), ()):
+            if _is_dup_dismissed(i_tx):
+                continue
+            day_diff = abs((i_d - m_d).days)
+            if day_diff > 5:
+                continue
+            same_acct = 0 if m_tx.get("account_id") == i_tx.get("account_id") else 1
+            i_key = str(i_tx.get("merchant_key") or "").strip().upper()
+            same_merch = 0 if (m_key and i_key and (m_key == i_key or m_key in i_key or i_key in m_key)) else 1
+            manual_candidates.append((same_acct, same_merch, day_diff, m_tx, i_tx))
+
+    manual_candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+    used_manual: set[str] = set()
+    used_imported: set[str] = set()
+    for _, _, day_diff, m_tx, i_tx in manual_candidates:
+        if m_tx["id"] in used_manual or i_tx["id"] in used_imported:
+            continue
+        used_manual.add(m_tx["id"])
+        used_imported.add(i_tx["id"])
+        paired_ids.add(m_tx["id"])
+        paired_ids.add(i_tx["id"])
+        duplicates.append(
+            {
+                "id": f"dup:manual:{m_tx['id']}:{i_tx['id']}",
+                "kind": "manual_vs_csv",
+                "amount_usd": round(abs(float(m_tx["amount_usd"])), 2),
+                "day_diff": day_diff,
+                "manual_tx": m_tx,
+                "imported_tx": i_tx,
+                "tx_ids": [m_tx["id"], i_tx["id"]],
+                "merchant_name": i_tx.get("merchant_name") or m_tx.get("merchant_name") or "",
+                "reason": f"Manual entry ({m_tx['tx_date']}) matches imported row ({i_tx['tx_date']})",
+            }
+        )
+
+    # (b) Same-merchant / same-amount double-charge detection within <=3 days (not offset by refund)
+    refunds_by_key: dict[tuple[str, float], list[tuple[str, date]]] = defaultdict(list)
+    expenses_by_key: dict[tuple[str, float], list[tuple[dict[str, Any], date]]] = defaultdict(list)
+
+    for t, d, amt, sign in parsed:
+        mkey = str(t.get("merchant_key") or "").strip().upper()
+        if not mkey or mkey == "UNKNOWN" or t.get("is_opaque"):
+            continue
+        fk = t.get("flow_kind") or "expense"
+        if fk == "refund" or (sign > 0 and fk in {"expense", "refund"}):
+            refunds_by_key[(mkey, amt)].append((t["id"], d))
+        elif fk == "expense" and sign < 0 and amt >= 1.0 and t["id"] not in paired_ids:
+            expenses_by_key[(mkey, amt)].append((t, d))
+
+    used_refund_ids: set[str] = set()
+    for (mkey, amt), rows in expenses_by_key.items():
+        if len(rows) < 2:
+            continue
+        rows.sort(key=lambda r: (r[1], r[0]["id"]))
+        i = 0
+        while i < len(rows) - 1:
+            tx_a, d_a = rows[i]
+            tx_b, d_b = rows[i + 1]
+            day_diff = (d_b - d_a).days
+            if day_diff > 3:
+                i += 1
+                continue
+            # Skip if both rows are already dismissed / reviewed
+            if _is_dup_dismissed(tx_a) and _is_dup_dismissed(tx_b):
+                i += 1
+                continue
+            # Check if offset by a matching refund within [d_a, d_b + 14 days]
+            offset_ref_id = None
+            for ref_id, ref_d in refunds_by_key.get((mkey, amt), ()):
+                if ref_id in used_refund_ids:
+                    continue
+                if d_a <= ref_d <= d_b + timedelta(days=14):
+                    offset_ref_id = ref_id
+                    break
+            if offset_ref_id:
+                used_refund_ids.add(offset_ref_id)
+                i += 2
+                continue
+
+            duplicates.append(
+                {
+                    "id": f"dup:double:{tx_a['id']}:{tx_b['id']}",
+                    "kind": "double_charge",
+                    "amount_usd": amt,
+                    "day_diff": day_diff,
+                    "first_tx": tx_a,
+                    "second_tx": tx_b,
+                    "tx_ids": [tx_a["id"], tx_b["id"]],
+                    "merchant_name": tx_a.get("merchant_name") or tx_b.get("merchant_name") or mkey,
+                    "reason": f"Possible double-charge ({tx_a['tx_date']} & {tx_b['tx_date']})",
+                }
+            )
+            i += 2
+
+    duplicates.sort(key=lambda x: (0 if x["kind"] == "manual_vs_csv" else 1, -x["amount_usd"], x["day_diff"]))
+    return duplicates
+
+
 def compute_overview(
     *,
     all_transactions: list[dict[str, Any]],
@@ -468,24 +764,48 @@ def compute_overview(
     income_usd = round(income_usd, 2)
     uncategorized_usd = round(uncategorized_usd, 2)
 
-    # Category list sorted by total spend descending
-    cat_list = []
-    for item in cat_agg.values():
-        item["baseline_usd"] = round(item["baseline_usd"], 2)
-        item["one_off_usd"] = round(item["one_off_usd"], 2)
-        item["total_usd"] = round(item["total_usd"], 2)
-        item["share_pct"] = round((item["total_usd"] / total_spend_usd * 100.0), 1) if total_spend_usd > 0 else 0.0
-        cat_list.append(item)
-    cat_list.sort(key=lambda x: x["total_usd"], reverse=True)
+    # Full-history per-month category spend (scoped only, not window-clipped) for prior 3M drift baseline
+    all_monthly_cat_spend: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    all_active_months_set: set[str] = set()
+    for t in all_transactions:
+        if scope in {"personal", "llc"} and t.get("entity_scope") != scope:
+            continue
+        fk = t.get("flow_kind") or "expense"
+        if fk not in {"expense", "refund"}:
+            continue
+        ym = str(t.get("tx_date") or "")[:7]
+        if len(ym) != 7:
+            continue
+        cid = t.get("category_id") or "__uncategorized__"
+        all_monthly_cat_spend[ym][cid] += -float(t.get("amount_usd") or 0.0)
+        all_active_months_set.add(ym)
+
+    def _compute_drift(cid: str, recent_yms: list[str], prior_anchor_ym: str) -> tuple[float | None, float | None, float | None]:
+        if not recent_yms or not prior_anchor_ym:
+            return None, None, None
+        prev_3 = [_shift_month(prior_anchor_ym, -k) for k in (1, 2, 3)]
+        valid_prior = [m for m in prev_3 if m and m in all_active_months_set]
+        if len(valid_prior) < 2:
+            return None, None, None
+        recent_avg = sum(all_monthly_cat_spend[m].get(cid, 0.0) for m in recent_yms) / len(recent_yms)
+        prior_avg = sum(all_monthly_cat_spend[m].get(cid, 0.0) for m in valid_prior) / len(valid_prior)
+        prior_r = round(prior_avg, 2)
+        recent_r = round(recent_avg, 2)
+        if prior_avg < 25.0:
+            return prior_r, recent_r, None
+        delta_pct = round(((recent_avg - prior_avg) / prior_avg) * 100.0, 1)
+        return prior_r, recent_r, delta_pct
 
     # Monthly series sorted chronologically
+    sorted_window_yms = sorted(monthly_agg.keys())
     monthly_series = []
-    for ym in sorted(monthly_agg.keys()):
+    for ym in sorted_window_yms:
         m = monthly_agg[ym]
         m_total = round(m["total_usd"], 2)
         m_cats = []
         for item in monthly_cat_agg.get(ym, {}).values():
             c_tot = round(item["total_usd"], 2)
+            base_3m, rec_pace, d_pct = _compute_drift(item["category_id"], [ym], ym)
             m_cats.append(
                 {
                     **item,
@@ -493,6 +813,9 @@ def compute_overview(
                     "one_off_usd": round(item["one_off_usd"], 2),
                     "total_usd": c_tot,
                     "share_pct": round((c_tot / m_total * 100.0), 1) if m_total > 0 else 0.0,
+                    "baseline_3m_avg_usd": base_3m,
+                    "recent_pace_usd": rec_pace,
+                    "delta_pct": d_pct,
                 }
             )
         m_cats.sort(key=lambda x: x["total_usd"], reverse=True)
@@ -509,6 +832,27 @@ def compute_overview(
                 "top_categories": m_cats,
             }
         )
+
+    # Category list sorted by total spend descending (with rolling 3M drift vs prior 3 months)
+    if len(sorted_window_yms) <= 3:
+        cat_recent_yms = sorted_window_yms
+    else:
+        recent_count = min(3, len(sorted_window_yms) - 3)
+        cat_recent_yms = sorted_window_yms[-recent_count:]
+    cat_prior_anchor = cat_recent_yms[0] if cat_recent_yms else ""
+
+    cat_list = []
+    for item in cat_agg.values():
+        item["baseline_usd"] = round(item["baseline_usd"], 2)
+        item["one_off_usd"] = round(item["one_off_usd"], 2)
+        item["total_usd"] = round(item["total_usd"], 2)
+        item["share_pct"] = round((item["total_usd"] / total_spend_usd * 100.0), 1) if total_spend_usd > 0 else 0.0
+        base_3m, rec_pace, d_pct = _compute_drift(item["category_id"], cat_recent_yms, cat_prior_anchor)
+        item["baseline_3m_avg_usd"] = base_3m
+        item["recent_pace_usd"] = rec_pace
+        item["delta_pct"] = d_pct
+        cat_list.append(item)
+    cat_list.sort(key=lambda x: x["total_usd"], reverse=True)
 
     active_months = max(1, len(monthly_series))
     monthly_baseline_avg = round(baseline_usd / active_months, 2) if scoped_txs else 0.0
@@ -543,6 +887,17 @@ def compute_overview(
             triage_items.append({**t, "triage_reason": reason})
 
     triage_items.sort(key=lambda x: (abs(float(x.get("amount_usd") or 0.0)), x.get("tx_date", "")), reverse=True)
+    duplicate_items = _detect_duplicate_candidates(all_transactions)
+
+    anchor_date = _parse_iso(max(all_dates)) if all_dates else date.today()
+    if anchor_date is None:
+        anchor_date = date.today()
+    recurring_summary = _detect_recurring_charges(
+        all_transactions=all_transactions,
+        cat_by_id=cat_by_id,
+        scope=scope,
+        anchor=anchor_date,
+    )
 
     transfer_flows = _compute_deduped_transfer_flows(in_window_all)
     available_years = sorted({int(d[:4]) for d in all_dates if len(d) >= 4}, reverse=True)
@@ -580,12 +935,15 @@ def compute_overview(
         "categories": cat_list,
         "monthly_trend": monthly_series,
         "top_merchants": top_merchants,
+        "recurring": recurring_summary,
         "triage": {
             "opaque_threshold_usd": opaque_thresh,
             "uncategorized_total_count": global_uncategorized,
             "opaque_pending_count": global_opaque_pending,
-            "total_count": len(triage_items),
+            "duplicate_count": len(duplicate_items),
+            "total_count": len(triage_items) + len(duplicate_items),
             "items": triage_items[:500],
+            "duplicates": duplicate_items[:100],
         },
         "available_years": available_years,
         "available_months": available_months,

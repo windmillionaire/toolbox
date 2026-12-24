@@ -9,7 +9,7 @@
   <title>Spending Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=21">
+  <link rel="stylesheet" href="/static/styles.css?v=22">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -241,6 +241,20 @@
 
           <div class="kpi-grid" id="overview-kpis"></div>
 
+          <div id="portfolio-runway-strip" class="card portfolio-runway-card" hidden>
+            <div class="portfolio-runway-head">
+              <div class="row-inline">
+                <h2>Portfolio Planner Pacing</h2>
+                <span id="portfolio-runway-meta" class="pill muted num"></span>
+                <span id="portfolio-runway-sample-pill" class="pill pill-warm" hidden>Sample Portfolio</span>
+              </div>
+              <div class="row-inline">
+                <button type="button" id="portfolio-runway-ask-btn" class="btn btn-sm">Ask Advisor: Runway &amp; LLC →</button>
+              </div>
+            </div>
+            <div id="portfolio-runway-grid" class="runway-grid"></div>
+          </div>
+
           <div id="entity-split-card" class="card" hidden>
             <div class="card-header">
               <div>
@@ -287,6 +301,31 @@
             <div id="monthly-trend-container"></div>
             <div id="monthly-drilldown" class="month-drilldown" hidden></div>
           </div>
+
+          <div id="overview-merchants-grid" class="two-col-grid">
+            <div id="top-merchants-card" class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Top Merchants</h2>
+                  <p id="top-merchants-caption" class="muted">Highest spend in active window · Click any merchant for full history</p>
+                </div>
+              </div>
+              <div id="top-merchants-list" class="merchant-list"></div>
+            </div>
+
+            <div id="recurring-charges-card" class="card">
+              <div class="card-header">
+                <div>
+                  <div class="row-inline">
+                    <h2>Recurring &amp; Fixed Bills</h2>
+                    <span id="recurring-summary-pill" class="pill pill-accent num" hidden></span>
+                  </div>
+                  <p id="recurring-caption" class="muted">Detected from cadence · Click any item to inspect history</p>
+                </div>
+              </div>
+              <div id="recurring-charges-list" class="merchant-list"></div>
+            </div>
+          </div>
         </section>
 
         <!-- TAB 2: TRANSACTIONS -->
@@ -294,9 +333,12 @@
           <!-- Filter Bar & Ledger -->
           <div class="card">
             <div class="card-header">
-              <div>
+              <div class="tx-header-meta">
                 <h2>Transactions</h2>
-                <p class="muted" id="tx-count-caption">—</p>
+                <div class="tx-caption-row">
+                  <p class="muted" id="tx-count-caption">—</p>
+                  <div id="tx-totals-strip" class="tx-totals-strip num" hidden></div>
+                </div>
               </div>
               <div class="row-inline">
                 <button type="button" id="open-add-tx-btn" class="btn btn-primary btn-sm">+ Add Transaction</button>
@@ -334,7 +376,10 @@
             </div>
 
             <div id="tx-bulk-bar" class="tx-bulk-bar" hidden>
-              <strong id="tx-bulk-count" class="num">0 selected</strong>
+              <div class="row-inline">
+                <strong id="tx-bulk-count" class="num">0 selected</strong>
+                <span id="tx-bulk-total" class="pill pill-accent num" hidden></span>
+              </div>
               <div class="row-inline">
                 <div id="tx-bulk-cat-slot" class="tx-cat-filter-slot"></div>
                 <button type="button" id="tx-bulk-apply-cat-btn" class="btn btn-primary btn-sm">Set Category</button>
@@ -415,9 +460,22 @@
               </label>
               <div id="csv-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV files here or click to browse">
                 <strong>Drop Chase / Schwab CSV file(s) here</strong>
-                <span class="muted">Multiple quarterly or monthly CSV chunks allowed · Click to browse</span>
+                <span class="muted">Auto-detects accounts by last-4 mask &amp; headers · Multi-bank batches supported · Click to browse</span>
                 <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
               </div>
+            </div>
+            <div id="csv-routing-panel" class="csv-routing-panel" hidden>
+              <div class="row-between">
+                <div>
+                  <strong id="csv-routing-title">Multi-Account CSV Routing</strong>
+                  <p id="csv-routing-sub" class="muted" style="font-size:0.8rem;">Verify each file's detected target account, then import all in one click.</p>
+                </div>
+                <div class="row-inline">
+                  <button type="button" id="csv-routing-cancel-btn" class="btn btn-ghost btn-sm">Cancel</button>
+                  <button type="button" id="csv-routing-import-btn" class="btn btn-primary btn-sm">Import Mapped Files</button>
+                </div>
+              </div>
+              <div id="csv-routing-list" class="csv-routing-list"></div>
             </div>
             <div id="import-result-banner" class="callout" hidden></div>
           </div>
@@ -496,6 +554,13 @@
               </div>
             </div>
             <div id="triage-body">
+              <div id="triage-duplicates-section" class="triage-dup-section" hidden>
+                <div class="triage-dup-heading">
+                  <strong id="triage-dup-title">Potential Duplicates &amp; Manual Collisions</strong>
+                  <span class="muted" style="font-size:0.78rem;">Merge manual notes into imported rows or dismiss verified charges.</span>
+                </div>
+                <div id="triage-duplicates-list" class="triage-list"></div>
+              </div>
               <div id="triage-list" class="triage-list"></div>
               <div id="triage-load-more-bar" class="pager-bar" style="margin-top:0.55rem;" hidden>
                 <span id="triage-load-more-info" class="muted num"></span>
@@ -700,6 +765,7 @@
         </div>
         <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
+      <div id="inspect-merchant-stats" class="inspect-stats-strip" hidden></div>
       <div tabindex="0" role="region" aria-label="Exact matching transactions" class="table-wrapper cat-review-wrapper">
         <table class="tx-table">
           <thead>
@@ -717,6 +783,7 @@
       </div>
       <div class="dialog-foot">
         <span id="inspect-rows-status" class="muted" style="margin-right:auto;font-size:0.82rem;"></span>
+        <button type="button" id="inspect-rows-rule-btn" class="btn btn-sm" hidden>+ Rule</button>
         <button type="button" class="btn btn-primary dialog-close-btn">Done</button>
       </div>
     </div>
@@ -987,6 +1054,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=21"></script>
+  <script type="module" src="/static/app.js?v=22"></script>
 </body>
 </html>

@@ -89,12 +89,12 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v21" in sw_text
-    assert "spending-tracker-data-v21" in sw_text
+    assert "spending-tracker-shell-v22" in sw_text
+    assert "spending-tracker-data-v22" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
-    assert "/static/offline_queue.js?v=21" in sw_text
+    assert "/static/offline_queue.js?v=22" in sw_text
 
     r_manifest = client.get("/manifest.json")
     assert r_manifest.status_code == 200
@@ -229,7 +229,7 @@ def test_extract_receipt_with_mocked_extractor_and_normalizer(tmp_path: Path) ->
     assert norm_edge["entity_scope"] == "llc"
 
 
-def test_stage3_frontend_contracts_and_v21_assets() -> None:
+def test_stage3_frontend_contracts_and_v22_assets() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
@@ -237,19 +237,33 @@ def test_stage3_frontend_contracts_and_v21_assets() -> None:
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=21 with zero stale ?v=20 or ?v=19
-    for stale in ("?v=19", "?v=20"):
+    # Cache-bust bumped cleanly to ?v=22 with zero stale ?v=21, ?v=20, or ?v=19
+    for stale in ("?v=19", "?v=20", "?v=21"):
         assert stale not in html
         assert stale not in js
         assert stale not in sw
-    assert "/static/styles.css?v=21" in html
-    assert "/static/app.js?v=21" in html
+    assert "/static/styles.css?v=22" in html
+    assert "/static/app.js?v=22" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html
     assert 'id="offline-queue-banner"' in html
     assert 'id="overview-ask-advisor-btn"' in html
     assert 'id="tx-ask-advisor-btn"' in html
+
+    # S1-S7 key DOM hooks
+    for dom_id in (
+        'id="top-merchants-list"',
+        'id="recurring-charges-list"',
+        'id="tx-totals-strip"',
+        'id="tx-bulk-total"',
+        'id="csv-routing-panel"',
+        'id="triage-duplicates-list"',
+        'id="portfolio-runway-strip"',
+        'id="inspect-merchant-stats"',
+        'id="inspect-rows-rule-btn"',
+    ):
+        assert dom_id in html
 
     # Settings Categories grid + Accounts / Rules non-wrapping action rows
     assert "repeat(auto-fill, minmax(min(340px, 100%), 1fr))" in css

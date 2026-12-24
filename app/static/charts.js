@@ -54,19 +54,11 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
   list.className = "cat-bars";
 
   for (const c of visible) {
-    const row = document.createElement("div");
+    const row = document.createElement("button");
+    row.type = "button";
     row.className = "cat-bar-row";
-    row.tabIndex = 0;
-    row.setAttribute("role", "button");
     row.title = `Filter transactions in ${c.name}`;
-    const activate = () => onSelectCategory?.(c.category_id);
-    row.addEventListener("click", activate);
-    row.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        activate();
-      }
-    });
+    row.addEventListener("click", () => onSelectCategory?.(c.category_id));
 
     const head = document.createElement("div");
     head.className = "cat-bar-head";
@@ -84,6 +76,22 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
       tag.className = "pill pill-llc";
       tag.textContent = llcLabel;
       left.append(tag);
+    }
+    if (c.delta_pct !== null && c.delta_pct !== undefined && Number.isFinite(Number(c.delta_pct))) {
+      const pct = Math.round(Number(c.delta_pct));
+      if (Math.abs(pct) >= 10) {
+        const isUp = pct > 0;
+        const drift = document.createElement("span");
+        drift.className = `pill pill-drift ${isUp ? "pill-drift-up" : "pill-drift-down"} num`;
+        drift.textContent = `${isUp ? "+" : ""}${pct}% vs 3M avg`;
+        if (c.baseline_3m_avg_usd !== null && c.baseline_3m_avg_usd !== undefined) {
+          const paceStr = c.recent_pace_usd !== null && c.recent_pace_usd !== undefined
+            ? `${fmtUsd(c.recent_pace_usd)}/mo`
+            : fmtUsd(c.total_usd);
+          drift.title = `${paceStr} vs ${fmtUsd(c.baseline_3m_avg_usd)}/mo prior 3M avg`;
+        }
+        left.append(drift);
+      }
     }
 
     const right = document.createElement("div");
@@ -330,6 +338,10 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
     }
     if (cat.tx_count) {
       metaParts.push(`${cat.tx_count} tx${cat.tx_count === 1 ? "" : "s"}`);
+    }
+    if (cat.delta_pct !== null && cat.delta_pct !== undefined && Math.abs(Math.round(Number(cat.delta_pct))) >= 10) {
+      const dp = Math.round(Number(cat.delta_pct));
+      metaParts.push(`${dp > 0 ? "+" : ""}${dp}% vs 3M avg`);
     }
     const metaLine = document.createElement("div");
     metaLine.className = "donut-tip-meta muted";

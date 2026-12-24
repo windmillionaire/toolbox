@@ -944,8 +944,13 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             limit=limit,
             offset=offset,
         )
-        total_count = db.count_transactions(user["id"], **filter_kwargs)
-        return {"transactions": rows, "count": len(rows), "total_count": total_count}
+        summary = db.summarize_transactions(user["id"], **filter_kwargs)
+        return {
+            "transactions": rows,
+            "count": len(rows),
+            "total_count": summary["total_count"],
+            "summary": summary,
+        }
 
     @app.post("/api/transactions")
     def create_transaction(

@@ -671,7 +671,8 @@ kbd {
 input,
 select,
 textarea {
-  font: inherit;
+  font-family: inherit;
+  line-height: inherit;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -689,7 +690,12 @@ button:focus-visible {
 
 .select-sm {
   padding: 0.3rem 0.5rem;
-  font-size: 0.82rem;
+}
+
+@media (pointer: fine) {
+  .select-sm {
+    font-size: 0.82rem;
+  }
 }
 
 .pill,
@@ -870,8 +876,13 @@ button.pill {
 .advisor-thread-bar select {
   flex: 1;
   min-width: 0;
-  font-size: 0.82rem;
   padding: 0.26rem 0.45rem;
+}
+
+@media (pointer: fine) {
+  .advisor-thread-bar select {
+    font-size: 0.82rem;
+  }
 }
 
 .advisor-messages {
@@ -1218,6 +1229,11 @@ button.pill {
   container: main-pane / inline-size;
 }
 
+.workspace-main > *,
+.main-pane > * {
+  flex-shrink: 0;
+}
+
 .tabs-bar {
   position: sticky;
   top: 0;
@@ -1376,6 +1392,12 @@ button.pill {
 }
 
 .cat-bar-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   display: grid;
   gap: 0.25rem;
   padding: 0.35rem 0.45rem;
@@ -1385,6 +1407,30 @@ button.pill {
 
 .cat-bar-row:hover {
   background: var(--surface-2);
+}
+
+.pill-drift {
+  font-size: 0.72rem;
+  padding: 0.14rem 0.48rem;
+  white-space: nowrap;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .pill-drift {
+    padding: 0.24rem 0.48rem;
+  }
+}
+
+.pill-drift-up {
+  background: var(--warm-soft);
+  color: var(--warm);
+  border-color: color-mix(in srgb, var(--warm) 42%, var(--border));
+}
+
+.pill-drift-down {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 42%, var(--border));
 }
 
 .cat-bar-head {
@@ -1679,22 +1725,342 @@ button.pill {
 
 .merchant-list {
   display: grid;
-  gap: 0.4rem;
+  gap: 0.42rem;
 }
 
 .merchant-row {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.5rem 0.65rem;
+  padding: 0.52rem 0.68rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.merchant-row:hover {
+.merchant-row:hover,
+.merchant-row:focus-visible {
   background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.merchant-row-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 0.14rem;
+}
+
+.merchant-row-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.merchant-row-sub {
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.merchant-row-right {
+  flex-shrink: 0;
+  text-align: right;
+  display: grid;
+  gap: 0.08rem;
+  justify-items: end;
+}
+
+.merchant-row-amt {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.merchant-row-meta {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+/* ── S7: Portfolio Planner Pacing Strip ─────────────────────────────────── */
+
+.portfolio-runway-card {
+  padding: 0.95rem 1.15rem;
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  background: color-mix(in srgb, var(--ok) 4%, var(--surface));
+  gap: 0.7rem;
+}
+
+.portfolio-runway-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.portfolio-runway-head h2 {
+  font-size: 0.96rem;
+}
+
+.runway-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 0.7rem;
+}
+
+.runway-stat {
+  padding: 0.68rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: grid;
+  gap: 0.16rem;
+}
+
+.runway-label {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.runway-val {
+  font-size: 1.24rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.runway-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── S1: Merchant Drill-Down Stats & Clickable Ledger Name ──────────────── */
+
+.tx-merch-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  padding: 0;
+  margin: 0;
+  min-block-size: 24px;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.tx-merch-btn:hover,
+.tx-merch-btn:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inspect-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.6rem;
+}
+
+.inspect-stat-box {
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: grid;
+  gap: 0.1rem;
+}
+
+.inspect-stat-label {
+  font-size: 0.73rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.inspect-stat-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+/* ── S2: Transactions Header Totals Strip ───────────────────────────────── */
+
+.tx-header-meta {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.tx-caption-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+}
+
+.tx-totals-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tx-total-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.tx-total-chip-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tx-total-chip-inflow {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+/* ── S4: Triage Duplicate Alerts ────────────────────────────────────────── */
+
+.triage-dup-section {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.triage-dup-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.triage-dup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.62rem 0.78rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  font-size: 0.84rem;
+}
+
+.triage-dup-info {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.triage-dup-pair {
+  display: grid;
+  gap: 0.16rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 0.77rem;
+}
+
+.triage-dup-side {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.triage-dup-tag {
+  font-weight: 700;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.triage-dup-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* ── S5: Multi-Bank CSV Routing Strip ───────────────────────────────────── */
+
+.csv-routing-panel {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--accent-soft);
+}
+
+.csv-routing-list {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.csv-routing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.68rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.84rem;
+}
+
+.csv-routing-file {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 0.16rem;
+}
+
+.csv-routing-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csv-routing-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 /* ── Quick Triage ────────────────────────────────────────────────────────── */
@@ -1887,15 +2253,22 @@ tbody tr:hover {
 
 .tx-memo-input {
   padding: 0.2rem 0.42rem;
-  font-size: 0.78rem;
   width: 100%;
   min-width: 130px;
 }
 
 .inline-select {
   padding: 0.24rem 0.4rem;
-  font-size: 0.8rem;
   max-width: 175px;
+}
+
+@media (pointer: fine) {
+  .tx-memo-input {
+    font-size: 0.78rem;
+  }
+  .inline-select {
+    font-size: 0.8rem;
+  }
 }
 
 /* Compact Dense Transactions Ledger */
@@ -1978,7 +2351,6 @@ tbody tr:hover {
 .tx-table-compact .tx-memo-input {
   margin-top: 0.14rem;
   padding: 0.16rem 0.38rem;
-  font-size: 0.75rem;
   line-height: 1.25;
 }
 
@@ -1995,7 +2367,6 @@ tbody tr:hover {
 
 .tx-table-compact .cat-picker-input {
   padding: 0.24rem 1.45rem 0.24rem 1.25rem;
-  font-size: 0.79rem;
 }
 
 .tx-table-compact .tx-flow-row {
@@ -2007,8 +2378,19 @@ tbody tr:hover {
 
 .tx-table-compact .inline-select {
   padding: 0.18rem 0.32rem;
-  font-size: 0.77rem;
   max-width: 96px;
+}
+
+@media (pointer: fine) {
+  .tx-table-compact .tx-memo-input {
+    font-size: 0.75rem;
+  }
+  .tx-table-compact .cat-picker-input {
+    font-size: 0.79rem;
+  }
+  .tx-table-compact .inline-select {
+    font-size: 0.77rem;
+  }
 }
 
 .tx-table-compact .tx-flow-row .pill {
@@ -2585,9 +2967,14 @@ dialog::backdrop {
 .cat-picker-input {
   width: 100%;
   padding: 0.34rem 1.65rem 0.34rem 1.35rem;
-  font-size: 0.82rem;
   line-height: 1.3;
   text-overflow: ellipsis;
+}
+
+@media (pointer: fine) {
+  .cat-picker-input {
+    font-size: 0.82rem;
+  }
 }
 
 .ui-icon {
@@ -2893,7 +3280,8 @@ dialog::backdrop {
 @media (prefers-reduced-motion: reduce) {
   .autofilled-flash,
   .donut-slice,
-  .donut-legend-btn {
+  .donut-legend-btn,
+  .merchant-row {
     animation: none;
     transition: none;
   }
