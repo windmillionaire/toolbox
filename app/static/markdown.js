@@ -131,6 +131,7 @@ export function renderMarkdown(container, source) {
     const trimmed = line.trim();
 
     if (line.trimStart().startsWith("```")) {
+      const lang = line.trimStart().slice(3).trim().split(/\s+/)[0] || "";
       const codeLines = [];
       i += 1;
       while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
@@ -138,11 +139,25 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      const wrap = document.createElement("div");
+      wrap.className = "code-block-wrap";
+      const header = document.createElement("div");
+      header.className = "code-block-header";
+      const langSpan = document.createElement("span");
+      langSpan.className = "code-lang";
+      langSpan.textContent = lang || "code";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "code-copy-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.setAttribute("aria-label", lang ? `Copy ${lang} code` : "Copy code");
+      header.append(langSpan, copyBtn);
       const pre = document.createElement("pre");
       const code = document.createElement("code");
       code.textContent = codeLines.join("\n");
       pre.append(code);
-      container.append(pre);
+      wrap.append(header, pre);
+      container.append(wrap);
       continue;
     }
 
@@ -227,13 +242,14 @@ export function renderMarkdown(container, source) {
       const headers = parseRow(line);
       i += 2;
       const wrap = document.createElement("div");
-      wrap.className = "table-wrapper";
+      wrap.className = headers.length >= 4 ? "table-wrapper stackable" : "table-wrapper";
       wrap.tabIndex = 0;
       wrap.setAttribute("role", "region");
       wrap.setAttribute("aria-label", "Data table");
       const table = document.createElement("table");
       const thead = document.createElement("thead");
       const trH = document.createElement("tr");
+      const plainHeaders = headers.map((h) => h.replace(/[`*_~]/g, "").trim());
       for (const hText of headers) {
         const th = document.createElement("th");
         th.scope = "col";
@@ -245,11 +261,15 @@ export function renderMarkdown(container, source) {
       const tbody = document.createElement("tbody");
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
         const tr = document.createElement("tr");
-        for (const cell of parseRow(lines[i])) {
+        const cells = parseRow(lines[i]);
+        cells.forEach((cell, cIdx) => {
           const td = document.createElement("td");
+          if (plainHeaders[cIdx]) {
+            td.dataset.label = plainHeaders[cIdx];
+          }
           appendInline(td, cell);
           tr.append(td);
-        }
+        });
         tbody.append(tr);
         i += 1;
       }

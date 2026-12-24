@@ -675,6 +675,8 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>__TITLE__</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
@@ -699,10 +701,12 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       --accent-fg-dark: #0c1926;
       --success-light: #1b6e3c;
       --success-dark: #5fd08c;
-      --warning-light: #9a5b00;
-      --warning-dark: #f0b85b;
+      --warning-light: #9e5210;
+      --warning-dark: #f0a95e;
       --danger-light: #a62626;
       --danger-dark: #f08080;
+      --scrollbar-thumb-light: #747b86;
+      --scrollbar-thumb-dark: #7d8796;
 
       --bg: var(--bg-light);
       --surface: var(--surface-light);
@@ -715,7 +719,10 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       --success: var(--success-light);
       --warning: var(--warning-light);
       --danger: var(--danger-light);
+      --scrollbar-thumb: var(--scrollbar-thumb-light);
 
+      --radius: 12px;
+      --radius-sm: 8px;
       --target-size: 24px;
       --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -733,6 +740,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         --success: var(--success-dark);
         --warning: var(--warning-dark);
         --danger: var(--danger-dark);
+        --scrollbar-thumb: var(--scrollbar-thumb-dark);
       }
     }
     @supports (color: light-dark(white, black)) {
@@ -748,14 +756,16 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         --success: light-dark(var(--success-light), var(--success-dark));
         --warning: light-dark(var(--warning-light), var(--warning-dark));
         --danger: light-dark(var(--danger-light), var(--danger-dark));
+        --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
       }
     }
     @media (pointer: coarse) {
       :root { --target-size: 44px; }
     }
     html {
+      font-size: 100%;
       accent-color: var(--accent);
-      scrollbar-color: var(--muted) transparent;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
       scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
     }
     * { box-sizing: border-box; }
@@ -765,7 +775,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       background: var(--bg);
       color: var(--text);
       font-family: var(--font-sans);
-      font-size: 15px;
+      font-size: 0.9375rem;
       line-height: 1.55;
       overflow-wrap: break-word;
     }
@@ -835,13 +845,20 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       display: inline-flex;
       align-items: center;
       gap: 0.3rem;
-      padding: 0.16rem 0.55rem;
+      padding: 0.22rem 0.55rem;
       border-radius: 999px;
       font-size: 0.78rem;
       font-weight: 600;
+      line-height: 1.2;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
+    }
+    @supports (text-box: trim-both cap alphabetic) {
+      .badge {
+        padding: 0.34rem 0.55rem;
+        text-box: trim-both cap alphabetic;
+      }
     }
     .badge.accent {
       color: var(--accent);
@@ -1119,6 +1136,23 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       object-fit: cover;
       display: block;
     }
+    .photo-zoom-btn {
+      display: block;
+      padding: 0;
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      min-block-size: 0;
+      min-inline-size: 0;
+      width: 116px;
+      height: 88px;
+      overflow: hidden;
+      cursor: zoom-in;
+    }
+    .photo-zoom-btn:hover img {
+      opacity: 0.9;
+    }
     .photo-caption {
       font-size: 0.72rem;
       color: var(--muted);
@@ -1306,6 +1340,89 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       justify-content: flex-end;
       gap: 0.5rem;
     }
+    #photo-lightbox[open] {
+      width: min(92vw, 960px);
+      max-width: min(92vw, 960px);
+      padding: 0.9rem 1rem 1rem;
+    }
+    .lightbox-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.65rem;
+    }
+    .lightbox-head h1 {
+      margin: 0;
+      font-size: 0.96rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .lightbox-body {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.5rem;
+      overflow: auto;
+    }
+    .lightbox-body img {
+      display: block;
+      max-width: 100%;
+      max-height: 75dvh;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+    }
+    @media print {
+      :root {
+        --bg: #ffffff;
+        --surface: #ffffff;
+        --surface-2: #f5f5f5;
+        --border: #cccccc;
+        --text: #111111;
+        --muted: #444444;
+      }
+      body {
+        padding: 0;
+        background: #ffffff;
+        color: #111111;
+        font-size: 11pt;
+      }
+      .header-actions,
+      .submit-bar,
+      .photo-controls,
+      .photo-rm,
+      .q-footer,
+      dialog {
+        display: none !important;
+      }
+      .test-header,
+      .banner,
+      .q-card {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+      .answer-textarea {
+        min-block-size: 3.5rem;
+        border: 1px solid #999999;
+      }
+      .photo-thumb {
+        width: auto;
+        max-width: 240px;
+      }
+      .photo-zoom-btn,
+      .photo-thumb img {
+        width: auto;
+        height: auto;
+        max-height: 220px;
+        object-fit: contain;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1314,36 +1431,124 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
   <dialog id="confirm-submit-dialog" closedby="any" aria-labelledby="confirm-submit-title">
     <h1 id="confirm-submit-title">Submit incomplete test?</h1>
     <p id="confirm-submit-msg"></p>
-    <form method="dialog" class="dialog-actions">
+    <form method="dialog" autocomplete="off" class="dialog-actions">
       <button type="submit" value="cancel" class="ghost-btn" autofocus>Keep working</button>
       <button type="submit" value="submit" class="primary-btn">Submit anyway</button>
     </form>
+  </dialog>
+  <dialog id="photo-lightbox" closedby="any" aria-labelledby="photo-lightbox-title">
+    <div class="lightbox-head">
+      <h1 id="photo-lightbox-title">Photo preview</h1>
+      <form method="dialog" autocomplete="off">
+        <button type="submit" value="close" class="ghost-btn" autofocus>Close</button>
+      </form>
+    </div>
+    <div class="lightbox-body">
+      <img id="photo-lightbox-img" alt="">
+    </div>
   </dialog>
   <script>
     const DATA = JSON.parse(document.getElementById("practice-test-state").textContent || "{}");
     const root = document.getElementById("root");
     const confirmDialog = document.getElementById("confirm-submit-dialog");
     const confirmMsg = document.getElementById("confirm-submit-msg");
+    const photoLightbox = document.getElementById("photo-lightbox");
+    const photoLightboxTitle = document.getElementById("photo-lightbox-title");
+    const photoLightboxImg = document.getElementById("photo-lightbox-img");
     const SUPPORTS_FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
+    const NO_AUTOFILL_ATTRS = Object.freeze({
+      autocomplete: "off",
+      "data-1p-ignore": "true",
+      "data-lpignore": "true",
+      "data-bwignore": "true",
+      "data-form-type": "other",
+    });
+    function disableAutofill(el) {
+      if (!el) return el;
+      const tag = el.tagName?.toLowerCase();
+      if (tag === "form") {
+        el.setAttribute("autocomplete", "off");
+      } else if (tag === "input" || tag === "textarea") {
+        for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) {
+          el.setAttribute(k, v);
+        }
+      }
+      return el;
+    }
+    const DRAFT_STORAGE_KEY = `study.testDraft.${DATA.slug || "test"}`;
     const draft = {};
     const pendingFiles = {};
     let submitting = false;
+    let draftSaveTimer = null;
+
+    function loadLocalDraft() {
+      try {
+        const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveLocalDraft(answers) {
+      try {
+        const hasAny = Object.values(answers || {}).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
+        if (hasAny) {
+          window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(answers));
+        } else {
+          window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        }
+      } catch {
+        // Sandboxed opaque iframes disallow direct localStorage; parent window persists via postMessage.
+      }
+    }
+
+    function clearLocalDraft() {
+      try {
+        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch { /* ignore */ }
+    }
 
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       const outside = (e, dialog) => {
         const r = dialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       };
-      let pressedOutside = false;
-      confirmDialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, confirmDialog); });
-      confirmDialog.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e, confirmDialog)) confirmDialog.close(); });
+      for (const dlg of [confirmDialog, photoLightbox]) {
+        if (!dlg) continue;
+        let pressedOutside = false;
+        dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, dlg); });
+        dlg.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e, dlg)) dlg.close("");
+          pressedOutside = false;
+        });
+      }
     }
 
+    function openPhotoLightbox(src, title) {
+      if (!photoLightbox || !photoLightboxImg || !src) return;
+      photoLightboxTitle.textContent = title || "Photo preview";
+      photoLightboxImg.src = src;
+      photoLightboxImg.alt = title || "Uploaded work photo";
+      photoLightbox.showModal();
+    }
+
+    photoLightbox?.addEventListener("close", () => {
+      photoLightbox.returnValue = "";
+    });
+
+    const localSavedDraft = DATA.status === "ready" ? loadLocalDraft() : null;
+    if (DATA.status !== "ready") {
+      clearLocalDraft();
+    }
     for (const q of DATA.test?.questions || []) {
       const saved = DATA.submission?.answers?.[q.id] || {};
+      const localAns = localSavedDraft?.[q.id] || {};
       draft[q.id] = {
-        choice: saved.choice || "",
-        text: saved.text || "",
+        choice: saved.choice || localAns.choice || "",
+        text: saved.text || localAns.text || "",
       };
       pendingFiles[q.id] = [];
     }
@@ -1528,6 +1733,95 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       return n;
     }
 
+    function countPendingPhotos() {
+      let total = 0;
+      for (const q of DATA.test?.questions || []) {
+        total += (pendingFiles[q.id] || []).length;
+      }
+      return total;
+    }
+
+    function serializeDraftAnswers() {
+      const answers = {};
+      for (const q of DATA.test?.questions || []) {
+        answers[q.id] = {
+          choice: (draft[q.id]?.choice || "").trim(),
+          text: (draft[q.id]?.text || "").trim(),
+        };
+      }
+      return answers;
+    }
+
+    function postDraftState() {
+      const isReady = DATA.status === "ready";
+      const answers = serializeDraftAnswers();
+      if (isReady) {
+        saveLocalDraft(answers);
+      } else {
+        clearLocalDraft();
+      }
+      const pendingPhotoCount = isReady ? countPendingPhotos() : 0;
+      const answeredCount = isReady ? countAnswered() : 0;
+      const hasUnsavedDraft = isReady && !submitting && (answeredCount > 0 || pendingPhotoCount > 0);
+      window.parent.postMessage({
+        type: "study-studio:draft-state",
+        slug: DATA.slug,
+        status: DATA.status,
+        hasUnsavedDraft,
+        pendingPhotoCount,
+        answeredCount,
+        answers: isReady ? answers : {},
+      }, "*");
+    }
+
+    function scheduleDraftSync() {
+      if (draftSaveTimer !== null) window.clearTimeout(draftSaveTimer);
+      draftSaveTimer = window.setTimeout(() => {
+        draftSaveTimer = null;
+        postDraftState();
+      }, 180);
+    }
+
+    function applyRestoredDraft(answers) {
+      if (DATA.status !== "ready" || !answers || typeof answers !== "object") return;
+      let changed = false;
+      for (const q of DATA.test?.questions || []) {
+        const incoming = answers[q.id];
+        if (!incoming || typeof incoming !== "object") continue;
+        if (!draft[q.id].choice && typeof incoming.choice === "string" && incoming.choice.trim()) {
+          draft[q.id].choice = incoming.choice.trim();
+          changed = true;
+          const radio = document.getElementById(`q-${q.id}-opt-${draft[q.id].choice}`);
+          if (radio) {
+            radio.checked = true;
+            const choicesWrap = radio.closest(".choices");
+            if (choicesWrap) {
+              for (const opt of choicesWrap.querySelectorAll(".choice-option")) {
+                opt.classList.toggle("selected", opt.querySelector("input")?.checked);
+              }
+            }
+          }
+        }
+        if (!draft[q.id].text && typeof incoming.text === "string" && incoming.text.trim()) {
+          draft[q.id].text = incoming.text;
+          changed = true;
+          const ta = document.getElementById(`answer-${q.id}`);
+          if (ta) {
+            ta.value = incoming.text;
+            const growWrap = ta.closest(".growable-textarea");
+            if (growWrap && !SUPPORTS_FIELD_SIZING) {
+              growWrap.dataset.replicatedValue = incoming.text;
+            }
+          }
+        }
+      }
+      if (changed) {
+        updateSubmitUi();
+        postContext();
+        postDraftState();
+      }
+    }
+
     function postContext() {
       const t = DATA.test || {};
       const r = DATA.results;
@@ -1559,6 +1853,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       updateSubmitUi();
 
       try {
+        clearLocalDraft();
         const photos = [];
         for (const q of DATA.test?.questions || []) {
           for (const item of pendingFiles[q.id] || []) {
@@ -1640,8 +1935,13 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       if (event.data.type === "study-studio:submit-rejected") {
         submitting = false;
         updateSubmitUi();
+        postDraftState();
         const errEl = document.getElementById("submit-error");
         if (errEl) errEl.textContent = event.data.reason || "Could not submit right now.";
+      } else if (event.data.type === "study-studio:draft-restore" && event.data.slug === DATA.slug) {
+        applyRestoredDraft(event.data.answers);
+      } else if (event.data.type === "study-studio:print") {
+        window.print();
       }
     });
 
@@ -1651,14 +1951,21 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       for (const name of filenames || []) {
         const card = document.createElement("div");
         card.className = "photo-thumb";
+        const src = `../../uploads/${encodeURIComponent(name)}`;
+        const zoomBtn = document.createElement("button");
+        zoomBtn.type = "button";
+        zoomBtn.className = "photo-zoom-btn";
+        zoomBtn.setAttribute("aria-label", `Zoom photo: ${name}`);
+        zoomBtn.addEventListener("click", () => openPhotoLightbox(src, name));
         const img = document.createElement("img");
-        img.src = `../../uploads/${encodeURIComponent(name)}`;
+        img.src = src;
         img.alt = `Uploaded work: ${name}`;
         img.onerror = () => { img.alt = `${name} (unavailable)`; };
+        zoomBtn.append(img);
         const cap = document.createElement("div");
         cap.className = "photo-caption";
         cap.textContent = name;
-        card.append(img, cap);
+        card.append(zoomBtn, cap);
         grid.append(card);
       }
       return grid;
@@ -1704,12 +2011,17 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
 
       const headerActions = document.createElement("div");
       headerActions.className = "header-actions";
+      const printBtn = document.createElement("button");
+      printBtn.type = "button";
+      printBtn.className = "ghost-btn";
+      printBtn.textContent = "Print";
+      printBtn.addEventListener("click", () => window.print());
       const newBtn = document.createElement("button");
       newBtn.type = "button";
       newBtn.className = "ghost-btn";
       newBtn.textContent = "+ New Test";
       newBtn.addEventListener("click", () => requestNewTest(results?.focus_areas || []));
-      headerActions.append(newBtn);
+      headerActions.append(printBtn, newBtn);
 
       top.append(titleWrap, headerActions);
       header.append(top);
@@ -1822,6 +2134,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       const containerEl = readonly ? root : document.createElement("form");
       if (!readonly) {
         containerEl.className = "test-form";
+        disableAutofill(containerEl);
         containerEl.noValidate = true;
         containerEl.addEventListener("submit", handleSubmit);
         root.append(containerEl);
@@ -1913,6 +2226,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
               }
               updateSubmitUi();
               postContext();
+              postDraftState();
             });
 
             const cid = document.createElement("span");
@@ -1946,6 +2260,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
           ta.placeholder = isShort
             ? "Type your answer…"
             : "Show your work or write your explanation…";
+          disableAutofill(ta);
           ta.value = draft[q.id].text;
           ta.addEventListener("input", () => {
             draft[q.id].text = ta.value;
@@ -1955,6 +2270,10 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
             const errEl = document.getElementById("submit-error");
             if (errEl) errEl.textContent = "";
             updateSubmitUi();
+            scheduleDraftSync();
+          });
+          ta.addEventListener("blur", () => {
+            postDraftState();
           });
           growWrap.append(ta);
           card.append(growWrap);
@@ -1986,9 +2305,15 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
             (pendingFiles[q.id] || []).forEach((item, fIdx) => {
               const box = document.createElement("div");
               box.className = "photo-thumb";
+              const zoomBtn = document.createElement("button");
+              zoomBtn.type = "button";
+              zoomBtn.className = "photo-zoom-btn";
+              zoomBtn.setAttribute("aria-label", `Zoom photo: ${item.file.name}`);
+              zoomBtn.addEventListener("click", () => openPhotoLightbox(item.url, item.file.name));
               const img = document.createElement("img");
               img.src = item.url;
               img.alt = `Attached photo: ${item.file.name}`;
+              zoomBtn.append(img);
               const cap = document.createElement("div");
               cap.className = "photo-caption";
               cap.textContent = item.file.name;
@@ -2002,8 +2327,9 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
                 pendingFiles[q.id].splice(fIdx, 1);
                 renderPreviews();
                 updateSubmitUi();
+                postDraftState();
               });
-              box.append(img, cap, rm);
+              box.append(zoomBtn, cap, rm);
               previewGrid.append(box);
             });
           };
@@ -2014,6 +2340,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
             photoInput.value = "";
             renderPreviews();
             updateSubmitUi();
+            postDraftState();
           });
           photoRow.append(controls, previewGrid);
           card.append(photoRow);
@@ -2096,6 +2423,14 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         updateSubmitUi();
       }
       postContext();
+      if (status === "ready") {
+        if (countAnswered() > 0) {
+          postDraftState();
+        }
+        window.parent.postMessage({ type: "study-studio:draft-request", slug: DATA.slug }, "*");
+      } else {
+        postDraftState();
+      }
     }
 
     if (document.readyState === "loading") {

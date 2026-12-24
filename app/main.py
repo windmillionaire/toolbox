@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
+import re
 import shutil
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import sentry_sdk
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -20,8 +33,8 @@ from app.auth import (
     TokenSigner,
     verify_google_credential,
 )
-from app.config import Settings, load_settings
-from app.db import Database
+from app.config import Settings, get_suite_apps_for_user, load_settings
+from app.db import Database, current_month_prefix, utc_now
 from app.practice_tests import (
     build_generate_test_prompts,
     build_grade_test_prompts,
@@ -65,16 +78,164 @@ MEMBER_MODELS: tuple[tuple[str, str], ...] = (
 )
 
 
+_ARTIFACT_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_SAFE_EXPORT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_LEADING_FILLER_RE = re.compile(
+    r"^(?:(?:hi|hey|hello|please|can you|could you|would you|help me|i need help with|i want to|"
+    r"walk me through|explain|review|summarize|build|create|make|generate|write)\b[\s,:-]*)+",
+    re.IGNORECASE,
+)
+_GENERIC_FILENAME_RE = re.compile(r"^(?:image|photo|img|screenshot|pasted[-_ ]?(?:image|note)?)[-_ ]*\d*$", re.IGNORECASE)
+
+
+def infer_topic_title(prompt: str = "", filenames: list[str] | None = None) -> str:
+    """Deterministically derive a concise topic title from the first prompt or filename."""
+    cleaned_chars = re.sub(r"[`*_#>[\]()]+", " ", prompt or "")
+    segments = [
+        " ".join(seg.split()).strip()
+        for seg in re.split(r"[\r\n?!.]+", cleaned_chars)
+    ]
+    segments = [s for s in segments if s]
+    if segments:
+        first_line = segments[0]
+        cleaned = _LEADING_FILLER_RE.sub("", first_line).strip(" :-–—\"'")
+        candidate = cleaned if len(cleaned) >= 4 else first_line
+        if len(candidate) > 56:
+            cut = candidate[:56].rsplit(" ", 1)[0].strip(" ,;:-")
+            candidate = (cut or candidate[:56]).strip() + "…"
+        if candidate:
+            return candidate[0].upper() + candidate[1:]
+
+    for fname in filenames or []:
+        stem = Path(str(fname or "")).stem.strip()
+        if not stem or _GENERIC_FILENAME_RE.match(stem):
+            continue
+        pretty = " ".join(re.sub(r"[-_]+", " ", stem).split()).strip()
+        if pretty:
+            return pretty[:56].title() if pretty.islower() else pretty[:56]
+
+    return "Study Session"
+
+
+def _slugify_filename(text: str, fallback: str = "topic") -> str:
+    cleaned = _SAFE_EXPORT_NAME_RE.sub("-", (text or "").strip().lower()).strip(".-_")[:64]
+    return cleaned or fallback
+
+
+def _delete_topic_artifact(
+    topic_dir: Path,
+    slug: str,
+    *,
+    require_practice_test: bool = False,
+) -> bool:
+    clean_slug = (slug or "").strip()
+    if require_practice_test:
+        if not is_valid_practice_test_slug(clean_slug):
+            raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
+    elif not _ARTIFACT_SLUG_RE.match(clean_slug) or ".." in clean_slug:
+        raise HTTPException(status_code=400, detail="Invalid artifact identifier.")
+
+    artifacts_root = (topic_dir / "artifacts").resolve()
+    if not artifacts_root.is_dir():
+        return False
+
+    dir_target = (artifacts_root / clean_slug).resolve()
+    try:
+        dir_target.relative_to(artifacts_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid artifact path.") from exc
+
+    if dir_target != artifacts_root and dir_target.is_dir():
+        shutil.rmtree(dir_target)
+        return True
+
+    if not require_practice_test:
+        html_name = clean_slug if clean_slug.lower().endswith(".html") else f"{clean_slug}.html"
+        file_target = (artifacts_root / html_name).resolve()
+        try:
+            file_target.relative_to(artifacts_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid artifact path.") from exc
+        if file_target != artifacts_root and file_target.is_file():
+            file_target.unlink()
+            return True
+
+    return False
+
+
+def _render_topic_markdown(
+    topic: dict[str, Any],
+    turns: list[dict[str, Any]],
+    uploads: list[dict[str, Any]],
+) -> str:
+    lines: list[str] = [f"# {topic['title']}"]
+    meta_bits = [f"Level: {topic.get('level') or DEFAULT_STUDY_LEVEL}"]
+    if topic.get("updated_at"):
+        meta_bits.append(f"Updated: {topic['updated_at']}")
+    meta_bits.append(f"Exported: {utc_now()}")
+    lines.append("")
+    lines.append(" · ".join(meta_bits))
+    if (topic.get("description") or "").strip():
+        lines.append("")
+        lines.append(f"> {topic['description'].strip()}")
+    if uploads:
+        lines.append("")
+        lines.append("## Uploaded Files")
+        for u in uploads:
+            lines.append(f"- `{u['filename']}` ({u.get('original_name') or u['filename']})")
+    lines.append("")
+    lines.append("## Conversation")
+    if not turns:
+        lines.append("")
+        lines.append("_No turns recorded yet._")
+    for idx, t in enumerate(turns, start=1):
+        lines.append("")
+        header = f"### Turn {idx}"
+        if t.get("created_at"):
+            header += f" — {t['created_at']}"
+        lines.append(header)
+        turn_meta: list[str] = []
+        if t.get("model"):
+            turn_meta.append(f"Model: `{t['model']}`")
+        if t.get("duration_seconds"):
+            turn_meta.append(f"{float(t['duration_seconds']):.1f}s")
+        tok_total = int(t.get("input_tokens") or 0) + int(t.get("output_tokens") or 0)
+        if tok_total:
+            turn_meta.append(f"{tok_total:,} tokens")
+        if turn_meta:
+            lines.append(f"*{' · '.join(turn_meta)}*")
+        lines.append("")
+        lines.append("#### Prompt")
+        attachments = t.get("attachments") or []
+        if attachments:
+            lines.append("Attachments: " + ", ".join(f"`{a}`" for a in attachments))
+            lines.append("")
+        lines.append((t.get("user_prompt") or "").strip())
+        lines.append("")
+        lines.append("#### Response")
+        if t.get("response_md"):
+            lines.append(str(t["response_md"]).strip())
+        elif t.get("error"):
+            lines.append(f"**Error:** {t['error']}")
+        else:
+            lines.append("_(No response recorded)_")
+    lines.append("")
+    return "\n".join(lines)
+
+
 class GoogleAuthRequest(BaseModel):
     credential: str
 
 
 class TopicCreateRequest(BaseModel):
-    title: str
+    title: str = ""
     description: str = ""
     model: str = ""
     effort: str = ""
     level: str = ""
+    prompt: str = ""
+    filenames: list[str] = []
 
 
 class TopicUpdateRequest(BaseModel):
@@ -199,6 +360,7 @@ def create_studio_app(
             "googleClientId": cfg.google_oauth_client_id,
             "studyOrigin": cfg.study_origin,
             "artifactOrigin": cfg.artifact_origin,
+            "wakeOrigin": cfg.wake_origin,
             "adminAuthMode": cfg.admin_auth_mode,
             "memberDefaultModel": cfg.member_default_model,
             "memberDefaultEffort": cfg.member_default_effort,
@@ -266,6 +428,13 @@ def create_studio_app(
             k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
         }
         use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
+        suite = get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="study",
+        )
+        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "user": user,
             "usage": usage,
@@ -283,6 +452,10 @@ def create_studio_app(
                 {"id": lid, "label": label}
                 for lid, label, _ in STUDY_LEVELS
             ],
+            "suite": suite,
+            "suite_apps": suite["suite_apps"],
+            "wake_origin": suite["wake_origin"],
+            "is_admin": suite["is_admin"],
         }
 
     @app.get("/api/topics")
@@ -298,9 +471,10 @@ def create_studio_app(
         default_effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         user_default_level = normalize_study_level(user.get("default_level"))
         level = normalize_study_level(body.level, default=user_default_level) if body.level else user_default_level
+        resolved_title = body.title.strip() or infer_topic_title(body.prompt, body.filenames)
         topic = db.create_topic(
             user_id=user["id"],
-            title=body.title,
+            title=resolved_title,
             description=body.description,
             model=body.model or default_model,
             effort=body.effort or default_effort,
@@ -446,6 +620,129 @@ def create_studio_app(
         )
         (topic_dir / "uploads" / deleted["filename"]).unlink(missing_ok=True)
         return {"ok": True}
+
+    @app.delete("/api/topics/{topic_id}/artifacts/{slug}", dependencies=[Depends(require_csrf)])
+    def delete_artifact(
+        topic_id: str,
+        slug: str,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        )
+        if not _delete_topic_artifact(topic_dir, slug, require_practice_test=False):
+            raise HTTPException(status_code=404, detail="Artifact not found.")
+        return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
+
+    @app.delete("/api/topics/{topic_id}/practice-tests/{slug}", dependencies=[Depends(require_csrf)])
+    def delete_practice_test(
+        topic_id: str,
+        slug: str,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        )
+        if not _delete_topic_artifact(topic_dir, slug, require_practice_test=True):
+            raise HTTPException(status_code=404, detail="Practice test not found.")
+        return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
+
+    @app.get("/api/topics/{topic_id}/export")
+    def export_topic(
+        topic_id: str,
+        export_format: str = Query(default="md", alias="format"),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> Response:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        turns = db.list_turns(topic_id)
+        uploads = db.list_uploads(topic_id)
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        slug = _slugify_filename(topic["title"], fallback=topic_id)
+        fmt = (export_format or "md").strip().lower()
+        if fmt == "json":
+            payload = {
+                "schema_version": 1,
+                "app": "study",
+                "exported_at": utc_now(),
+                "user": {"id": user["id"], "email": user["email"]},
+                "data": {
+                    "topic": topic,
+                    "turns": turns,
+                    "uploads": uploads,
+                },
+            }
+            return Response(
+                content=json.dumps(payload, indent=2, ensure_ascii=False),
+                media_type="application/json; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="study-{slug}-{today}.json"',
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        if fmt != "md":
+            raise HTTPException(status_code=400, detail="Unsupported export format. Use 'md' or 'json'.")
+        md_content = _render_topic_markdown(topic, turns, uploads)
+        return Response(
+            content=md_content,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="study-{slug}-{today}.md"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/api/export")
+    def export_user_data(
+        export_format: str = Query(default="json", alias="format"),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> Response:
+        if (export_format or "json").strip().lower() != "json":
+            raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json'.")
+        topics = db.list_topics(user["id"])
+        exported_topics = []
+        for t in topics:
+            exported_topics.append({
+                **t,
+                "turns": db.list_turns(t["id"]),
+                "uploads": db.list_uploads(t["id"]),
+            })
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        payload = {
+            "schema_version": 1,
+            "app": "study",
+            "exported_at": utc_now(),
+            "user": {"id": user["id"], "email": user["email"]},
+            "data": {"topics": exported_topics},
+        }
+        return Response(
+            content=json.dumps(payload, indent=2, ensure_ascii=False),
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="study-export-{today}.json"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.post("/api/topics/{topic_id}/cancel", dependencies=[Depends(require_csrf)])
     async def cancel_turn(
@@ -626,6 +923,7 @@ def create_studio_app(
             done_payload: dict[str, Any] = {
                 "turn_id": turn["id"],
                 "status": final_status,
+                "model": model,
                 "response": final_response or "".join(deltas),
                 "error": final_error,
                 "steps": steps,
@@ -857,19 +1155,79 @@ def create_studio_app(
             on_complete=_finalize,
         )
 
+    def _resolve_usage_month(month: str | None) -> str:
+        if not month:
+            return current_month_prefix()
+        clean = month.strip()
+        if not _MONTH_RE.match(clean):
+            raise HTTPException(status_code=400, detail="Invalid month format. Expected YYYY-MM.")
+        return clean
+
     @app.get("/api/usage/summary")
     @app.get("/api/admin/usage")
-    def admin_usage(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    def admin_usage(
+        month: str | None = Query(default=None),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
         if user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Admin access required.")
+        active_month = _resolve_usage_month(month)
         return {
-            "users": db.all_users_monthly_usage(),
-            "app_api_usage": db.app_monthly_member_usage(),
+            "month": active_month,
+            "available_months": db.list_usage_months(),
+            "users": db.all_users_monthly_usage(active_month),
+            "app_api_usage": db.app_monthly_member_usage(active_month),
             "limits": cfg.effective_limits(),
             "model_defaults": {
                 k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
             },
         }
+
+    @app.get("/api/usage/export")
+    def admin_usage_export(
+        month: str | None = Query(default=None),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> Response:
+        if user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required.")
+        active_month = _resolve_usage_month(month)
+        users_usage = db.all_users_monthly_usage(active_month)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "month",
+            "email",
+            "name",
+            "role",
+            "turns",
+            "input_tokens",
+            "output_tokens",
+            "thinking_tokens",
+            "cache_read_tokens",
+            "estimated_cost_usd",
+        ])
+        for u in users_usage:
+            writer.writerow([
+                active_month,
+                u["email"],
+                u["name"],
+                u["role"],
+                u["turns"],
+                u["input_tokens"],
+                u["output_tokens"],
+                u["thinking_tokens"],
+                u["cache_read_tokens"],
+                f"{float(u.get('estimated_cost_usd') or 0.0):.2f}",
+            ])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="study-usage-{active_month}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
 
     return app

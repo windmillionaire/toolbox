@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -13,6 +14,20 @@ from app.practice_tests import (
 )
 
 ALLOWED_TOP_DIRS = frozenset({"artifacts", "uploads"})
+_BODY_CLOSE_RE = re.compile(r"</body\s*>", re.IGNORECASE)
+_ARTIFACT_PRINT_BRIDGE = (
+    '<script>(function(){window.addEventListener("message",function(e){'
+    'if(e.data&&e.data.type==="study-studio:print"){window.print();}'
+    "});})();</script>"
+)
+
+
+def _inject_print_bridge(html: str) -> str:
+    if "study-studio:print" in html:
+        return html
+    if _BODY_CLOSE_RE.search(html):
+        return _BODY_CLOSE_RE.sub(lambda m: f"{_ARTIFACT_PRINT_BRIDGE}{m.group(0)}", html, count=1)
+    return html + _ARTIFACT_PRINT_BRIDGE
 
 
 def create_artifact_app(settings: Settings) -> FastAPI:
@@ -71,6 +86,9 @@ def create_artifact_app(settings: Settings) -> FastAPI:
         ):
             live_html = render_existing_practice_test_html(candidate.parent, rel.parts[1])
             response = HTMLResponse(live_html) if live_html is not None else FileResponse(candidate)
+        elif rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
+            raw_html = candidate.read_text(encoding="utf-8", errors="replace")
+            response = HTMLResponse(_inject_print_bridge(raw_html))
         else:
             response = FileResponse(candidate)
 

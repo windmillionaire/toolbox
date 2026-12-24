@@ -533,3 +533,19 @@ class Database:
             for entry in result:
                 entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
             return result
+
+    def list_usage_months(self) -> list[str]:
+        current = current_month_prefix()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT substr(created_at, 1, 7) AS month
+                FROM turns
+                WHERE length(created_at) >= 7
+                ORDER BY month DESC
+                """
+            ).fetchall()
+        months = [str(r["month"]) for r in rows if r["month"]]
+        if current not in months:
+            months.insert(0, current)
+        return months

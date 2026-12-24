@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js";
+import { renderMarkdown } from "/static/markdown.js?v=4";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -27,12 +27,22 @@ const state = {
   turns: [],
   uploads: [],
   artifacts: [],
+  availableModels: [],
+  usage: null,
+  limits: null,
+  monthlyLimit: 0,
   artifactToken: "",
   artifactOrigin: boot.artifactOrigin || "",
+  wakeOrigin: String(boot.wakeOrigin || "").trim().replace(/\/+$/, ""),
   activePreviewPath: "",
   artifactContext: "",
+  activeTestDraft: null,
   pendingAttachments: [],
+  stagedFiles: [],
+  topicSearchQuery: "",
   streaming: false,
+  bgRunning: false,
+  creatingTopic: false,
   dialogMode: "create",
   showAllTopics: false,
 };
@@ -46,22 +56,29 @@ const els = {
   appShell: $("app-shell"),
   workspace: document.querySelector(".workspace"),
   sidebar: $("sidebar"),
-  drawerToggle: $("drawer-toggle"),
+  sidebarToggleBtn: $("sidebar-toggle-btn"),
   drawerClose: $("drawer-close"),
   drawerScrim: $("drawer-scrim"),
+  paneResizer: $("pane-resizer"),
   activeTopicTitle: $("active-topic-title"),
   userBadge: $("user-badge"),
   mobileUserBadge: $("mobile-user-badge"),
   adminUsageBtn: $("admin-usage-btn"),
   mobileUsageBtn: $("mobile-usage-btn"),
+  shortcutsBtn: $("shortcuts-btn"),
+  shortcutsPopover: $("shortcuts-popover"),
   logoutBtn: $("logout-btn"),
   mobileLogoutBtn: $("mobile-logout-btn"),
   newTopicBtn: $("new-topic-btn"),
   mobileNewTopicBtn: $("mobile-new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
+  topicSearchInput: $("topic-search-input"),
   topicList: $("topic-list"),
   sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
   sidebarActiveTopicName: $("sidebar-active-topic-name"),
+  sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
+  exportTopicBtn: $("export-topic-btn"),
+  printTopicBtn: $("print-topic-btn"),
   sidebarTestsSection: $("sidebar-tests-section"),
   sidebarTestList: $("sidebar-test-list"),
   newTestBtn: $("new-test-btn"),
@@ -70,18 +87,29 @@ const els = {
   sidebarFilesSection: $("sidebar-files-section"),
   sidebarUploadBtn: $("sidebar-upload-btn"),
   uploadList: $("upload-list"),
+  quotaMeter: $("quota-meter"),
+  quotaMeterLabel: $("quota-meter-label"),
+  quotaMeterValue: $("quota-meter-value"),
+  quotaBarTrack: $("quota-bar-track"),
+  quotaBarFill: $("quota-bar-fill"),
   topicBar: $("topic-bar"),
+  openStudyToolsBtn: $("open-study-tools-btn"),
   modelSelect: $("model-select"),
   levelSelect: $("level-select"),
   effortSelect: $("effort-select"),
   renameTopicBtn: $("rename-topic-btn"),
   deleteTopicBtn: $("delete-topic-btn"),
   emptyState: $("empty-state"),
+  chatPane: document.querySelector(".chat-pane"),
   chatScroll: $("chat-scroll"),
   starterCards: $("starter-cards"),
   turnList: $("turn-list"),
+  bgRunningBanner: $("bg-running-banner"),
+  bgRunningText: $("bg-running-text"),
+  bgRunningElapsed: $("bg-running-elapsed"),
   composer: $("composer"),
   pendingAttachments: $("pending-attachments"),
+  attachmentQuickActions: $("attachment-quick-actions"),
   promptInput: $("prompt-input"),
   cameraBtn: $("camera-btn"),
   attachBtn: $("attach-btn"),
@@ -91,10 +119,12 @@ const els = {
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
   artifactTabs: $("artifact-tabs"),
+  artifactPrintBtn: $("artifact-print-btn"),
   artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
-  studioToast: $("studio-toast"),
+  artifactCollapseBtn: $("artifact-collapse-btn"),
   artifactEmpty: $("artifact-empty"),
+  artifactCreateChips: $("artifact-create-chips"),
   artifactFrame: $("artifact-frame"),
   mobileArtifactCount: $("mobile-artifact-count"),
   mobileFilesCount: $("mobile-files-count"),
@@ -110,19 +140,209 @@ const els = {
   testMixSelect: $("test-mix-select"),
   testFocusInput: $("test-focus-input"),
   usageDialog: $("usage-dialog"),
+  usageMonthSelect: $("usage-month-select"),
+  usageExportCsvBtn: $("usage-export-csv-btn"),
   usageTableWrap: $("usage-table-wrap"),
+  confirmDialog: $("confirm-dialog"),
+  toastRegion: $("toast-region"),
+  toastSr: $("toast-sr"),
 };
 
-if (!("closedBy" in HTMLDialogElement.prototype)) {
-  const outside = (e, dialog) => {
+const NO_AUTOFILL_ATTRS = Object.freeze({
+  autocomplete: "off",
+  "data-1p-ignore": "true",
+  "data-lpignore": "true",
+  "data-bwignore": "true",
+  "data-form-type": "other",
+});
+
+function disableAutofill(el) {
+  if (!el) return el;
+  const tag = el.tagName?.toLowerCase();
+  if (tag === "form") {
+    el.setAttribute("autocomplete", "off");
+  } else if (tag === "input" || tag === "textarea") {
+    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) {
+      el.setAttribute(k, v);
+    }
+  }
+  return el;
+}
+
+function initDialogClosedByFallback(dialog) {
+  if (!dialog || "closedBy" in HTMLDialogElement.prototype || dialog.dataset.closedByFallback === "1") {
+    return;
+  }
+  dialog.dataset.closedByFallback = "1";
+  const isOutside = (e) => {
     const r = dialog.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, dialog); });
-    dialog.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (e) => { pressedOutside = isOutside(e); });
+  dialog.addEventListener("pointerup", (e) => {
+    if (pressedOutside && isOutside(e)) dialog.close("");
+    pressedOutside = false;
+  });
+}
+
+for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+  initDialogClosedByFallback(dialog);
+}
+
+function confirmAction({
+  title = "Confirm action",
+  body = "",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+} = {}) {
+  const dialog = els.confirmDialog;
+  if (!dialog) return Promise.resolve(false);
+  initDialogClosedByFallback(dialog);
+
+  $("confirm-dialog-title").textContent = title;
+  $("confirm-dialog-body").textContent = body;
+  const cancelBtn = $("confirm-dialog-cancel");
+  const okBtn = $("confirm-dialog-ok");
+  cancelBtn.textContent = cancelLabel;
+  okBtn.textContent = confirmLabel;
+  okBtn.classList.toggle("btn-danger", Boolean(danger));
+  okBtn.classList.toggle("primary-btn", !danger);
+
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => {
+        const confirmed = dialog.returnValue === "confirm";
+        dialog.returnValue = "";
+        resolve(confirmed);
+      },
+      { once: true },
+    );
+    dialog.showModal();
+    cancelBtn.focus();
+  });
+}
+
+function initSuiteSwitcherFallbacks() {
+  const btn = $("suite-switcher-btn");
+  const pop = $("suite-switcher-popover");
+  if (!btn || !pop || pop.dataset.suiteWired === "1") return;
+  pop.dataset.suiteWired = "1";
+
+  const positionFallback = () => {
+    const r = btn.getBoundingClientRect();
+    const popW = Math.min(260, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 120);
+    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
+    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+  };
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      pop.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener("resize", () => {
+        if (pop.matches(":popover-open")) positionFallback();
+      }, { passive: true });
+    }
+    return;
   }
+
+  const setOpen = (open) => {
+    pop.classList.toggle(":popover-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) positionFallback();
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!pop.classList.contains(":popover-open"));
+  });
+  document.addEventListener("click", (e) => {
+    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
+      setOpen(false);
+      btn.focus();
+    }
+  });
+}
+
+function renderSuiteSwitcher(suite) {
+  const btn = $("suite-switcher-btn");
+  const list = $("suite-app-list");
+  const footer = $("suite-popover-footer");
+  if (!btn || !list || !footer) return;
+
+  initSuiteSwitcherFallbacks();
+
+  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
+  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const isAdmin = Boolean(suite?.is_admin);
+
+  list.replaceChildren();
+  footer.replaceChildren();
+
+  if (!apps.length && !wakeOrigin) {
+    btn.hidden = true;
+    return;
+  }
+
+  for (const app of apps) {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.className = "suite-app-link";
+    a.href = app.url;
+    if (app.current) a.setAttribute("aria-current", "page");
+
+    const dot = document.createElement("span");
+    dot.className = "suite-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+
+    const name = document.createElement("span");
+    name.className = "suite-app-name";
+    name.textContent = app.name || app.key;
+
+    a.append(dot, name);
+    if (app.current) {
+      const check = document.createElement("span");
+      check.className = "suite-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      a.append(check);
+    }
+    li.append(a);
+    list.append(li);
+  }
+
+  if (wakeOrigin) {
+    const hubLink = document.createElement("a");
+    hubLink.className = "suite-footer-link";
+    hubLink.href = wakeOrigin;
+    hubLink.textContent = "Wake Hub ↗";
+    footer.append(hubLink);
+
+    if (isAdmin) {
+      const adminLink = document.createElement("a");
+      adminLink.className = "suite-footer-link";
+      adminLink.href = `${wakeOrigin}/admin`;
+      adminLink.textContent = "Manage Allowlists ↗";
+      footer.append(adminLink);
+    }
+    footer.hidden = false;
+  } else {
+    footer.hidden = true;
+  }
+
+  btn.hidden = false;
 }
 
 async function api(path, options = {}) {
@@ -149,6 +369,7 @@ function previewUrl(relPath, cacheBust = "") {
 }
 
 function setMobileView(panel) {
+  setDrawerOpen(false);
   els.workspace.dataset.mobileView = panel;
   for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
     const active = btn.dataset.mobilePanel === panel;
@@ -174,16 +395,216 @@ function updateComposerPlaceholder() {
 }
 
 function setDrawerOpen(open) {
-  const wasOpen = els.sidebar.classList.contains("open");
-  els.sidebar.classList.toggle("open", open);
+  const isTablet = window.innerWidth <= 1180;
+  if (!isTablet) return;
+  if (open && window.innerWidth <= 960 && els.workspace.dataset.mobileView === "files") {
+    return;
+  }
+  const wasOpen = els.workspace.classList.contains("drawer-open");
+  els.workspace.classList.toggle("drawer-open", open);
   els.drawerScrim.hidden = !open;
-  els.drawerToggle.setAttribute("aria-expanded", String(open));
+  els.sidebarToggleBtn?.setAttribute("aria-expanded", String(open));
   if (!open && wasOpen) {
-    els.drawerToggle.focus();
+    els.sidebarToggleBtn?.focus();
   }
 }
 
+function setArtifactPaneCollapsed(collapsed) {
+  const next = Boolean(collapsed);
+  if (next && els.appShell.classList.contains("artifact-expanded")) {
+    setArtifactExpanded(false);
+  }
+  els.workspace.classList.toggle("artifact-collapsed", next);
+}
+
+function wireStudioSplitPane(appPrefix, defaultChatPct) {
+  const ws = els.workspace;
+  const resizer = els.paneResizer;
+  const toggleBtn = els.sidebarToggleBtn;
+  const scrim = els.drawerScrim;
+  if (!ws) return;
+
+  const SIDEBAR_KEY = `${appPrefix}.sidebarCollapsed`;
+  const PCT_KEY = `${appPrefix}.chatPanePct`;
+  const TABLET_BP = 1180;
+  const MOBILE_BP = 960;
+  const MIN_PCT = 32;
+  const MAX_PCT = 68;
+  const isTablet = () => window.innerWidth <= TABLET_BP;
+  const isInlineFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
+
+  const setSidebarOpen = (open, { persist = true } = {}) => {
+    const next = Boolean(open);
+    if (isInlineFilesView()) {
+      ws.classList.remove("drawer-open");
+      if (scrim) scrim.hidden = true;
+      toggleBtn?.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (isTablet()) {
+      const wasOpen = ws.classList.contains("drawer-open");
+      ws.classList.toggle("drawer-open", next);
+      if (scrim) scrim.hidden = !next;
+      if (!next && wasOpen) toggleBtn?.focus();
+    } else {
+      ws.classList.remove("drawer-open");
+      ws.classList.toggle("sidebar-collapsed", !next);
+      if (scrim) scrim.hidden = true;
+      if (persist) {
+        try { localStorage.setItem(SIDEBAR_KEY, next ? "0" : "1"); } catch { /* ignore */ }
+      }
+    }
+    toggleBtn?.setAttribute("aria-expanded", next ? "true" : "false");
+  };
+
+  const applyPct = (pct, { persist = false } = {}) => {
+    const clamped = Math.max(MIN_PCT, Math.min(MAX_PCT, Math.round(pct)));
+    ws.style.setProperty("--chat-pane-pct", String(clamped));
+    if (resizer) {
+      resizer.setAttribute("aria-valuemin", String(MIN_PCT));
+      resizer.setAttribute("aria-valuemax", String(MAX_PCT));
+      resizer.setAttribute("aria-valuenow", String(clamped));
+    }
+    if (persist) {
+      try { localStorage.setItem(PCT_KEY, String(clamped)); } catch { /* ignore */ }
+    }
+    return clamped;
+  };
+
+  try {
+    const savedPct = parseInt(localStorage.getItem(PCT_KEY) || "", 10);
+    applyPct(Number.isFinite(savedPct) ? savedPct : defaultChatPct);
+    const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
+    setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
+  } catch {
+    applyPct(defaultChatPct);
+    setSidebarOpen(!isTablet(), { persist: false });
+  }
+
+  toggleBtn?.addEventListener("click", () => {
+    if (isInlineFilesView()) return;
+    const openNow = isTablet()
+      ? ws.classList.contains("drawer-open")
+      : !ws.classList.contains("sidebar-collapsed");
+    setSidebarOpen(!openNow);
+  });
+  els.drawerClose?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+  scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+
+  if (resizer) {
+    let dragging = false;
+    const calcPctFromPointer = (clientX) => {
+      const wsRect = ws.getBoundingClientRect();
+      const sidebarW = isTablet() || ws.classList.contains("sidebar-collapsed") ? 0 : 260;
+      const avail = Math.max(1, wsRect.width - sidebarW - 6);
+      return ((clientX - wsRect.left - sidebarW) / avail) * 100;
+    };
+
+    resizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || window.innerWidth <= MOBILE_BP) return;
+      dragging = true;
+      resizer.classList.add("dragging");
+      ws.classList.add("resizing");
+      resizer.setPointerCapture(e.pointerId);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+    });
+    resizer.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      applyPct(calcPctFromPointer(e.clientX));
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove("dragging");
+      ws.classList.remove("resizing");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try { resizer.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10);
+      if (Number.isFinite(cur)) applyPct(cur, { persist: true });
+    };
+    resizer.addEventListener("pointerup", endDrag);
+    resizer.addEventListener("pointercancel", endDrag);
+    resizer.addEventListener("dblclick", () => {
+      try { localStorage.removeItem(PCT_KEY); } catch { /* ignore */ }
+      applyPct(defaultChatPct);
+    });
+    resizer.addEventListener("keydown", (e) => {
+      if (window.innerWidth <= MOBILE_BP) return;
+      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10) || defaultChatPct;
+      const step = e.shiftKey ? 5 : 2;
+      if (e.key === "ArrowLeft")  { e.preventDefault(); applyPct(cur - step, { persist: true }); }
+      if (e.key === "ArrowRight") { e.preventDefault(); applyPct(cur + step, { persist: true }); }
+      if (e.key === "Home")       { e.preventDefault(); applyPct(MIN_PCT, { persist: true }); }
+      if (e.key === "End")        { e.preventDefault(); applyPct(MAX_PCT, { persist: true }); }
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      if (isInlineFilesView()) return;
+      const openNow = isTablet()
+        ? ws.classList.contains("drawer-open")
+        : !ws.classList.contains("sidebar-collapsed");
+      setSidebarOpen(!openNow);
+    } else if (e.key === "Escape") {
+      if (document.querySelector('[popover]:is(:popover-open, .\\:popover-open)')) return;
+      if (isTablet() && ws.classList.contains("drawer-open")) {
+        setSidebarOpen(false, { persist: false });
+      } else if (els.appShell.classList.contains("artifact-expanded")) {
+        setArtifactExpanded(false);
+      }
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (!isTablet()) {
+      if (scrim) scrim.hidden = true;
+      ws.classList.remove("drawer-open");
+      const openDesktop = !ws.classList.contains("sidebar-collapsed");
+      toggleBtn?.setAttribute("aria-expanded", openDesktop ? "true" : "false");
+    } else if (isInlineFilesView()) {
+      if (scrim) scrim.hidden = true;
+      ws.classList.remove("drawer-open");
+      toggleBtn?.setAttribute("aria-expanded", "false");
+    } else {
+      const openDrawer = ws.classList.contains("drawer-open");
+      toggleBtn?.setAttribute("aria-expanded", openDrawer ? "true" : "false");
+    }
+  }, { passive: true });
+}
+
+wireStudioSplitPane("study", 50);
+
+const _darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+function renderGoogleSignInButton(slotEl) {
+  if (!slotEl || !window.google?.accounts?.id) return;
+  slotEl.replaceChildren();
+  window.google.accounts.id.renderButton(slotEl, {
+    type: "standard",
+    size: "large",
+    width: 280,
+    theme: _darkSchemeMedia.matches ? "filled_black" : "outline",
+  });
+}
+
+function mountGoogleSignInButton(slotEl) {
+  renderGoogleSignInButton(slotEl);
+  if (!slotEl || slotEl.dataset.gsiThemeBound === "1") return;
+  slotEl.dataset.gsiThemeBound = "1";
+  _darkSchemeMedia.addEventListener("change", () => {
+    if (slotEl.isConnected && !slotEl.closest("[hidden]")) {
+      renderGoogleSignInButton(slotEl);
+    }
+  });
+}
+
 function showAuthView(errorMsg = "") {
+  stopRunningTopicPoll();
   els.appShell.hidden = true;
   els.authView.hidden = false;
   if (errorMsg) {
@@ -221,12 +642,7 @@ function initGoogleButton() {
         }
       },
     });
-    els.googleSlot.replaceChildren();
-    window.google.accounts.id.renderButton(els.googleSlot, {
-      theme: "outline",
-      size: "large",
-      width: 280,
-    });
+    mountGoogleSignInButton(els.googleSlot);
   };
   render();
 }
@@ -250,46 +666,297 @@ function formatRelativeTime(iso) {
 
 async function deleteTopicById(topicId, title) {
   if (!topicId) return;
-  if (!confirm(`Delete topic "${title || "this topic"}" and its files?`)) return;
-  await api(`/api/topics/${topicId}`, { method: "DELETE" });
-  const deletedActive = topicId === state.activeTopicId;
-  if (deletedActive) {
-    state.activeTopicId = null;
-    state.activeTopic = null;
+  const ok = await confirmAction({
+    title: "Delete topic?",
+    body: `Delete topic "${title || "this topic"}" and all its uploaded files and study tools? This cannot be undone.`,
+    confirmLabel: "Delete topic",
+    cancelLabel: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+  await flushPendingToastCommit();
+  try {
+    await api(`/api/topics/${topicId}`, { method: "DELETE" });
+    const deletedActive = topicId === state.activeTopicId;
+    if (deletedActive) {
+      stopRunningTopicPoll();
+      state.activeTopicId = null;
+      state.activeTopic = null;
+      state.activeTestDraft = null;
+    }
+    const list = await api("/api/topics");
+    state.topics = list.topics;
+    renderTopicList();
+    if (deletedActive) {
+      if (state.topics.length > 0) {
+        await selectTopic(state.topics[0].id, { force: true });
+      } else {
+        els.emptyState.hidden = false;
+        els.topicBar.hidden = false;
+        els.chatScroll.hidden = true;
+        els.composer.hidden = false;
+        els.sidebarActiveTopicGroup.hidden = true;
+        els.sidebarActiveTopicName.textContent = "";
+        if (els.sidebarActiveTopicDesc) {
+          els.sidebarActiveTopicDesc.textContent = "";
+          els.sidebarActiveTopicDesc.hidden = true;
+        }
+        state.artifacts = [];
+        state.uploads = [];
+        state.pendingAttachments = [];
+        clearStagedFiles();
+        state.activePreviewPath = "";
+        state.artifactContext = "";
+        els.activeTopicTitle.textContent = "";
+        document.title = "Study Studio";
+        els.appShell.classList.remove("has-active-topic");
+        syncUrlHash({ replace: true });
+        updateComposerPlaceholder();
+        renderPendingAttachments();
+        renderArtifacts();
+        renderUploads();
+      }
+    }
+  } catch (err) {
+    showToast(err.message || "Failed to delete topic.", { tone: "danger" });
   }
-  const list = await api("/api/topics");
-  state.topics = list.topics;
-  renderTopicList();
-  if (deletedActive) {
-    if (state.topics.length > 0) {
-      await selectTopic(state.topics[0].id);
-    } else {
-      els.emptyState.hidden = false;
-      els.topicBar.hidden = true;
-      els.chatScroll.hidden = true;
-      els.composer.hidden = true;
-      els.sidebarActiveTopicGroup.hidden = true;
-      els.sidebarActiveTopicName.textContent = "";
-      state.artifacts = [];
-      state.uploads = [];
-      state.activePreviewPath = "";
-      state.artifactContext = "";
-      els.activeTopicTitle.textContent = "";
-      document.title = "Study Studio";
-      els.appShell.classList.remove("has-active-topic");
-      updateComposerPlaceholder();
-      renderArtifacts();
-      renderUploads();
+}
+
+function readHashState() {
+  const raw = window.location.hash.replace(/^#/, "");
+  const out = {};
+  if (!raw) return out;
+  for (const [k, v] of new URLSearchParams(raw).entries()) {
+    if (v !== "") out[k] = v;
+  }
+  return out;
+}
+
+function writeHashState(nextState, { replace = true } = {}) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(nextState || {})) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      params.set(k, String(v).trim());
     }
   }
+  const encoded = params.toString();
+  const target = encoded ? `#${encoded}` : window.location.pathname + window.location.search;
+  if (window.location.hash === (encoded ? `#${encoded}` : "")) return;
+  if (replace) {
+    history.replaceState(null, "", target);
+  } else {
+    history.pushState(null, "", target);
+  }
+}
+
+function syncUrlHash({ replace = true } = {}) {
+  if (!state.activeTopicId) {
+    writeHashState({}, { replace });
+    return;
+  }
+  writeHashState(
+    {
+      topic: state.activeTopicId,
+      preview: state.activePreviewPath || "",
+    },
+    { replace },
+  );
+}
+
+function isTypingTarget(el) {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+}
+
+function initShortcutsPopover() {
+  const btn = els.shortcutsBtn;
+  const pop = els.shortcutsPopover;
+  if (!btn || !pop || pop.dataset.shortcutsWired === "1") return;
+  pop.dataset.shortcutsWired = "1";
+
+  const positionFallback = () => {
+    const r = btn.getBoundingClientRect();
+    const popW = Math.min(320, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
+    pop.style.setProperty("--shortcuts-pop-top", `${Math.round(top)}px`);
+    pop.style.setProperty("--shortcuts-pop-left", `${Math.round(left)}px`);
+  };
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      pop.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener("resize", () => {
+        if (pop.matches(":popover-open")) positionFallback();
+      }, { passive: true });
+    }
+  } else {
+    const setOpen = (open) => {
+      pop.classList.toggle(":popover-open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) positionFallback();
+    };
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setOpen(!pop.classList.contains(":popover-open"));
+    });
+    document.addEventListener("click", (e) => {
+      if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+        setOpen(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
+        setOpen(false);
+        btn.focus();
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+
+    if (e.key === "?") {
+      e.preventDefault();
+      if (typeof pop.togglePopover === "function") {
+        pop.togglePopover();
+      } else {
+        const next = !pop.classList.contains(":popover-open");
+        pop.classList.toggle(":popover-open", next);
+        if (next) positionFallback();
+      }
+      return;
+    }
+
+    if (e.key === "/") {
+      e.preventDefault();
+      const inSidebar = Boolean(document.activeElement?.closest?.("#sidebar"));
+      if (inSidebar && els.topicSearchInput && !els.workspace.classList.contains("sidebar-collapsed")) {
+        els.topicSearchInput.focus();
+        els.topicSearchInput.select();
+      } else if (els.promptInput && !els.composer.hidden) {
+        els.promptInput.focus();
+      } else if (els.topicSearchInput) {
+        els.topicSearchInput.focus();
+      }
+    }
+  });
+}
+
+initShortcutsPopover();
+
+async function copyTextToClipboard(text) {
+  const value = String(text || "");
+  if (!value) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    disableAutofill(ta);
+    ta.value = value;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatModelLabel(modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return "";
+  const match = (state.availableModels || []).find((m) => m.id === clean);
+  if (match && match.label) return match.label;
+  return clean;
+}
+
+function renderMemberQuota() {
+  if (!els.quotaMeter) return;
+  if (!state.user || state.user.role === "admin") {
+    els.quotaMeter.hidden = true;
+    return;
+  }
+  const usage = state.usage || {};
+  const lim = state.limits || {};
+  const usdUsed = Number(usage.estimated_cost_usd || 0);
+  const tokUsed = Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0);
+  const usdLimit = Number(lim.member_monthly_usd_limit || 0);
+  const tokLimit = Number(lim.member_monthly_token_limit || state.monthlyLimit || 0);
+
+  let pct = null;
+  if (usdLimit > 0) {
+    pct = Math.min(100, Math.round((usdUsed / usdLimit) * 100));
+    els.quotaMeterLabel.textContent = "Monthly quota";
+    els.quotaMeterValue.textContent = `$${usdUsed.toFixed(2)} / $${usdLimit.toFixed(2)}`;
+  } else if (tokLimit > 0) {
+    pct = Math.min(100, Math.round((tokUsed / tokLimit) * 100));
+    const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
+    els.quotaMeterLabel.textContent = "Monthly tokens";
+    els.quotaMeterValue.textContent = `${fmtTok(tokUsed)} / ${fmtTok(tokLimit)}`;
+  } else {
+    els.quotaMeterLabel.textContent = "This month";
+    const turns = Number(usage.turns || 0);
+    els.quotaMeterValue.textContent = `${turns} turn${turns === 1 ? "" : "s"}`;
+  }
+
+  if (pct !== null && els.quotaBarTrack && els.quotaBarFill) {
+    els.quotaBarTrack.hidden = false;
+    els.quotaBarFill.style.width = `${pct}%`;
+    els.quotaBarFill.classList.toggle("danger", pct >= 95);
+    els.quotaBarFill.classList.toggle("warm", pct >= 75 && pct < 95);
+  } else if (els.quotaBarTrack) {
+    els.quotaBarTrack.hidden = true;
+  }
+  els.quotaMeter.hidden = false;
+}
+
+async function refreshMemberQuota() {
+  if (!state.user || state.user.role === "admin") return;
+  try {
+    const me = await api("/api/me");
+    state.usage = me.usage || state.usage;
+    state.limits = me.limits || state.limits;
+    state.monthlyLimit = me.monthly_limit || 0;
+    renderMemberQuota();
+  } catch { /* ignore */ }
 }
 
 function renderTopicList() {
   els.topicList.replaceChildren();
-  const total = state.topics.length;
-  let visible = state.showAllTopics ? state.topics : state.topics.slice(0, VISIBLE_TOPICS_LIMIT);
-  if (!state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
-    const active = state.topics.find((t) => t.id === state.activeTopicId);
+  const query = String(state.topicSearchQuery || "").trim().toLowerCase();
+  const filtered = query
+    ? state.topics.filter((t) =>
+      String(t.title || "").toLowerCase().includes(query)
+      || String(t.description || "").toLowerCase().includes(query))
+    : state.topics;
+
+  if (query && filtered.length === 0) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "sidebar-empty-hint";
+    emptyLi.textContent = "No matching topics";
+    els.topicList.append(emptyLi);
+    return;
+  }
+
+  const total = filtered.length;
+  let visible = (query || state.showAllTopics) ? filtered : filtered.slice(0, VISIBLE_TOPICS_LIMIT);
+  if (!query && !state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
+    const active = filtered.find((t) => t.id === state.activeTopicId);
     if (active) visible = [...visible, active];
   }
 
@@ -315,10 +982,12 @@ function renderTopicList() {
       btn.append(timeSpan);
     }
 
-    btn.addEventListener("click", () => {
-      setDrawerOpen(false);
-      setMobileView("chat");
-      selectTopic(t.id);
+    btn.addEventListener("click", async () => {
+      const switched = await selectTopic(t.id, { pushHistory: true });
+      if (switched) {
+        setDrawerOpen(false);
+        setMobileView("chat");
+      }
     });
 
     li.append(btn);
@@ -326,7 +995,7 @@ function renderTopicList() {
   }
 
   const hiddenCount = total - visible.length;
-  if (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT)) {
+  if (!query && (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT))) {
     const toggleLi = document.createElement("li");
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
@@ -340,6 +1009,11 @@ function renderTopicList() {
     els.topicList.append(toggleLi);
   }
 }
+
+els.topicSearchInput?.addEventListener("input", () => {
+  state.topicSearchQuery = els.topicSearchInput.value || "";
+  renderTopicList();
+});
 
 function renderUploads() {
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
@@ -355,10 +1029,12 @@ function renderUploads() {
     nameBtn.className = "upload-name";
     nameBtn.textContent = u.filename;
     nameBtn.title = `${u.original_name} (${Math.round(u.size_bytes / 1024)} KB)`;
-    nameBtn.addEventListener("click", () => {
-      openPreview(`uploads/${u.filename}`, u.filename);
-      setDrawerOpen(false);
-      setMobileView("artifact");
+    nameBtn.addEventListener("click", async () => {
+      const opened = await openPreview(`uploads/${u.filename}`, u.filename);
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
     });
 
     const attachBtn = document.createElement("button");
@@ -378,12 +1054,57 @@ function renderUploads() {
     delBtn.className = "upload-del";
     delBtn.textContent = "✕";
     delBtn.title = "Delete file";
-    delBtn.addEventListener("click", async () => {
-      await api(`/api/topics/${state.activeTopicId}/uploads/${u.id}`, { method: "DELETE" });
+    delBtn.setAttribute("aria-label", `Delete ${u.filename}`);
+    delBtn.addEventListener("click", () => {
+      const topicId = state.activeTopicId;
+      const origIdx = state.uploads.findIndex((x) => x.id === u.id);
+      if (origIdx < 0 || !topicId) return;
+      const wasAttached = state.pendingAttachments.includes(u.filename);
+      const removedUpload = state.uploads[origIdx];
+
       state.uploads = state.uploads.filter((x) => x.id !== u.id);
       state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
       renderUploads();
       renderPendingAttachments();
+
+      const restoreFile = () => {
+        if (state.activeTopicId !== topicId) return;
+        if (!state.uploads.some((x) => x.id === removedUpload.id)) {
+          const insertAt = Math.min(origIdx, state.uploads.length);
+          state.uploads.splice(insertAt, 0, removedUpload);
+        }
+        if (wasAttached && !state.pendingAttachments.includes(removedUpload.filename)) {
+          state.pendingAttachments.push(removedUpload.filename);
+        }
+        renderUploads();
+        renderPendingAttachments();
+      };
+
+      showToast(`Deleted "${removedUpload.filename}"`, {
+        undoLabel: "Undo",
+        durationMs: 5000,
+        tone: "warm",
+        onUndo: () => {
+          restoreFile();
+          showToast(`Restored "${removedUpload.filename}"`, { tone: "ok", durationMs: 2600 });
+        },
+        onCommit: async () => {
+          try {
+            await api(`/api/topics/${topicId}/uploads/${removedUpload.id}`, {
+              method: "DELETE",
+              keepalive: true,
+            });
+            if (state.activeTopicId === topicId && state.activePreviewPath === `uploads/${removedUpload.filename}`) {
+              state.activePreviewPath = "";
+              syncUrlHash({ replace: true });
+              renderArtifacts();
+            }
+          } catch (err) {
+            restoreFile();
+            showToast(err.message || "Failed to delete file.", { tone: "danger" });
+          }
+        },
+      });
     });
 
     li.append(nameBtn, attachBtn, delBtn);
@@ -391,13 +1112,142 @@ function renderUploads() {
   }
 }
 
+function clearStagedFiles() {
+  for (const item of state.stagedFiles) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+  state.stagedFiles = [];
+}
+
+function inferTopicTitle(promptText = "", filenames = []) {
+  const cleanedChars = String(promptText || "").replace(/[`*_#>[\]()]+/g, " ");
+  const segments = cleanedChars
+    .split(/[\r\n?!.]+/)
+    .map((s) => s.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (segments.length > 0) {
+    const firstSentence = segments[0];
+    const stripped = firstSentence
+      .replace(
+        /^(?:(?:hi|hey|hello|please|can you|could you|would you|help me|i need help with|i want to|walk me through|explain|review|summarize|build|create|make|generate|write)\b[\s,:-]*)+/i,
+        "",
+      )
+      .replace(/^[\s:\-–—"']+|[\s:\-–—"']+$/g, "");
+    let candidate = stripped.length >= 4 ? stripped : firstSentence;
+    if (candidate.length > 56) {
+      const cut = candidate.slice(0, 56).replace(/\s+\S*$/, "").replace(/[\s,;:-]+$/, "");
+      candidate = `${cut || candidate.slice(0, 56)}…`;
+    }
+    if (candidate) {
+      return candidate[0].toUpperCase() + candidate.slice(1);
+    }
+  }
+  const genericRe = /^(?:image|photo|img|screenshot|pasted[-_ ]?(?:image|note)?)[-_ ]*\d*$/i;
+  for (const fname of filenames || []) {
+    const base = String(fname || "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    const stem = (dot > 0 ? base.slice(0, dot) : base).trim();
+    if (!stem || genericRe.test(stem)) continue;
+    const pretty = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+    if (pretty) {
+      const titled = pretty === pretty.toLowerCase()
+        ? pretty.replace(/\b\w/g, (c) => c.toUpperCase())
+        : pretty;
+      return titled.slice(0, 56);
+    }
+  }
+  return "Study Session";
+}
+
+function htmlTableToMarkdown(html) {
+  if (!html || !/<table[\s>]/i.test(html)) return "";
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const tables = Array.from(doc.querySelectorAll("table"));
+    const mdBlocks = [];
+    for (const tbl of tables) {
+      const rows = Array.from(tbl.querySelectorAll("tr"))
+        .map((tr) =>
+          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
+            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
+          ),
+        )
+        .filter((cells) => cells.some((c) => c.length > 0));
+      if (rows.length < 2) continue;
+      const cols = Math.max(...rows.map((r) => r.length));
+      if (cols < 2) continue;
+      const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
+      const head = pad(rows[0]);
+      const sep = Array.from({ length: cols }, () => "---");
+      const lines = [`| ${head.join(" | ")} |`, `| ${sep.join(" | ")} |`];
+      for (const r of rows.slice(1)) {
+        lines.push(`| ${pad(r).join(" | ")} |`);
+      }
+      mdBlocks.push(lines.join("\n"));
+    }
+    return mdBlocks.join("\n\n");
+  } catch {
+    return "";
+  }
+}
+
+function isImageFilename(name) {
+  return /\.(?:png|jpe?g|webp|gif)$/i.test(String(name || ""));
+}
+
 function renderPendingAttachments() {
   els.pendingAttachments.replaceChildren();
-  els.pendingAttachments.hidden = state.pendingAttachments.length === 0;
+  const totalCount = state.stagedFiles.length + state.pendingAttachments.length;
+  els.pendingAttachments.hidden = totalCount === 0;
+  if (els.attachmentQuickActions) {
+    els.attachmentQuickActions.hidden = totalCount === 0;
+  }
+
+  for (const staged of state.stagedFiles) {
+    const chip = document.createElement("span");
+    chip.className = "file-chip";
+    if (staged.previewUrl) {
+      const thumb = document.createElement("img");
+      thumb.className = "file-chip-thumb";
+      thumb.src = staged.previewUrl;
+      thumb.alt = "";
+      chip.append(thumb);
+    }
+    const label = document.createElement("span");
+    label.className = "file-chip-name";
+    label.textContent = staged.name;
+    label.title = staged.name;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "upload-del";
+    rm.textContent = "✕";
+    rm.setAttribute("aria-label", `Remove ${staged.name}`);
+    rm.addEventListener("click", () => {
+      if (staged.previewUrl) URL.revokeObjectURL(staged.previewUrl);
+      state.stagedFiles = state.stagedFiles.filter((s) => s.id !== staged.id);
+      renderPendingAttachments();
+    });
+    chip.append(label, rm);
+    els.pendingAttachments.append(chip);
+  }
+
   for (const name of state.pendingAttachments) {
     const chip = document.createElement("span");
     chip.className = "file-chip";
-    chip.textContent = name;
+    if (isImageFilename(name)) {
+      const url = previewUrl(`uploads/${name}`);
+      if (url) {
+        const thumb = document.createElement("img");
+        thumb.className = "file-chip-thumb";
+        thumb.src = url;
+        thumb.alt = "";
+        chip.append(thumb);
+      }
+    }
+    const label = document.createElement("span");
+    label.className = "file-chip-name";
+    label.textContent = name;
+    label.title = name;
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "upload-del";
@@ -407,14 +1257,50 @@ function renderPendingAttachments() {
       state.pendingAttachments = state.pendingAttachments.filter((n) => n !== name);
       renderPendingAttachments();
     });
-    chip.append(rm);
+    chip.append(label, rm);
     els.pendingAttachments.append(chip);
+  }
+}
+
+async function deleteArtifactOrTest(art) {
+  if (!state.activeTopicId || !art || !art.slug) return;
+  const isTest = art.kind === "practice-test";
+  const ok = await confirmAction({
+    title: isTest ? "Delete practice test?" : "Delete study artifact?",
+    body: `Permanently delete "${art.title || art.slug}" from this topic? This cannot be undone.`,
+    confirmLabel: "Delete",
+    cancelLabel: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+  const endpoint = isTest
+    ? `/api/topics/${state.activeTopicId}/practice-tests/${encodeURIComponent(art.slug)}`
+    : `/api/topics/${state.activeTopicId}/artifacts/${encodeURIComponent(art.slug)}`;
+  try {
+    const res = await api(endpoint, { method: "DELETE" });
+    if (isTest) {
+      clearSavedTestDraft(state.activeTopicId, art.slug);
+    }
+    state.artifacts = res.artifacts || state.artifacts.filter((a) => a.path !== art.path);
+    if (state.activePreviewPath === art.path) {
+      state.activePreviewPath = "";
+      state.artifactContext = "";
+      state.activeTestDraft = null;
+      syncUrlHash({ replace: true });
+    }
+    renderArtifacts();
+    showToast(`Deleted "${art.title || art.slug}"`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Failed to delete item.", { tone: "danger" });
   }
 }
 
 function renderArtifacts() {
   els.artifactTabs.replaceChildren();
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
+  if (els.artifactCreateChips) {
+    els.artifactCreateChips.hidden = !state.activeTopicId;
+  }
   els.sidebarTestList.replaceChildren();
   els.sidebarArtifactList.replaceChildren();
   els.mobileArtifactCount.textContent = String(state.artifacts.length);
@@ -432,6 +1318,7 @@ function renderArtifacts() {
 
   for (const art of practiceTests) {
     const li = document.createElement("li");
+    li.className = "artifact-sidebar-row";
     const sideBtn = document.createElement("button");
     sideBtn.type = "button";
     sideBtn.className = "artifact-sidebar-item test-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
@@ -464,12 +1351,23 @@ function renderArtifacts() {
     row.append(pill);
     sideBtn.append(row);
 
-    sideBtn.addEventListener("click", () => {
-      openPreview(art.path, art.title, art.updated_at);
-      setDrawerOpen(false);
-      setMobileView("artifact");
+    sideBtn.addEventListener("click", async () => {
+      const opened = await openPreview(art.path, art.title, art.updated_at);
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
     });
-    li.append(sideBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "artifact-del-btn";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete practice test";
+    delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+    delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
+
+    li.append(sideBtn, delBtn);
     els.sidebarTestList.append(li);
   }
 
@@ -487,12 +1385,13 @@ function renderArtifacts() {
     btn.dataset.artifactPath = art.path;
     btn.textContent = art.title;
     btn.title = art.summary || art.title;
-    btn.addEventListener("click", () => openPreview(art.path, art.title, art.updated_at));
+    btn.addEventListener("click", () => { openPreview(art.path, art.title, art.updated_at); });
     els.artifactTabs.append(btn);
   }
 
   for (const art of otherArtifacts) {
     const li = document.createElement("li");
+    li.className = "artifact-sidebar-row";
     const sideBtn = document.createElement("button");
     sideBtn.type = "button";
     sideBtn.className = "artifact-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
@@ -505,34 +1404,110 @@ function renderArtifacts() {
       kindSpan.textContent = art.kind;
       sideBtn.append(kindSpan);
     }
-    sideBtn.addEventListener("click", () => {
-      openPreview(art.path, art.title, art.updated_at);
-      setDrawerOpen(false);
-      setMobileView("artifact");
+    sideBtn.addEventListener("click", async () => {
+      const opened = await openPreview(art.path, art.title, art.updated_at);
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
     });
-    li.append(sideBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "artifact-del-btn";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete artifact";
+    delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+    delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
+
+    li.append(sideBtn, delBtn);
     els.sidebarArtifactList.append(li);
   }
 
   if (state.artifacts.length > 0 && !state.activePreviewPath) {
-    openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at);
+    openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
   } else if (!state.activePreviewPath) {
     els.artifactFrame.hidden = true;
     els.artifactEmpty.hidden = false;
+    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
     els.artifactExpandBtn.hidden = true;
     els.artifactReloadBtn.hidden = true;
     setArtifactExpanded(false);
+    setArtifactPaneCollapsed(true);
   }
 }
 
-function openPreview(relPath, label = "", cacheBust = "") {
+function testDraftKey(topicId, slug) {
+  return `study.testDraft.${topicId || "topic"}.${slug || "test"}`;
+}
+
+function loadSavedTestDraft(topicId, slug) {
+  if (!topicId || !slug) return null;
+  try {
+    const raw = localStorage.getItem(testDraftKey(topicId, slug));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTestDraft(topicId, slug, answers) {
+  if (!topicId || !slug) return;
+  try {
+    const hasAny = Object.values(answers || {}).some((a) => (a?.choice || "").trim() || (a?.text || "").trim());
+    if (hasAny) {
+      localStorage.setItem(testDraftKey(topicId, slug), JSON.stringify(answers));
+    } else {
+      localStorage.removeItem(testDraftKey(topicId, slug));
+    }
+  } catch { /* ignore */ }
+}
+
+function clearSavedTestDraft(topicId, slug) {
+  if (!topicId || !slug) return;
+  try {
+    localStorage.removeItem(testDraftKey(topicId, slug));
+  } catch { /* ignore */ }
+}
+
+async function confirmLeavePracticeTestIfNeeded(targetPath = "", { isReload = false } = {}) {
+  const dirty = state.activeTestDraft;
+  if (!dirty || !dirty.hasUnsavedDraft) return true;
+  if (!isReload && targetPath && targetPath === state.activePreviewPath) return true;
+
+  const photoCount = Number(dirty.pendingPhotoCount || 0);
+  const body = photoCount > 0
+    ? `Your typed answers are saved as a draft, but ${photoCount} attached photo(s) on this unsubmitted practice test will be lost if you leave now.`
+    : "You have unsubmitted answers on this practice test (saved as a draft so you can return later). Switch away?";
+  return confirmAction({
+    title: photoCount > 0 ? "Leave test with attached photos?" : "Leave unsubmitted practice test?",
+    body,
+    confirmLabel: isReload ? "Reload anyway" : "Switch anyway",
+    cancelLabel: "Stay on test",
+    danger: photoCount > 0,
+  });
+}
+
+async function openPreview(relPath, label = "", cacheBust = "", { force = false, skipHash = false } = {}) {
+  if (!force) {
+    const ok = await confirmLeavePracticeTestIfNeeded(relPath);
+    if (!ok) return false;
+  }
   state.activePreviewPath = relPath;
   state.artifactContext = "";
+  state.activeTestDraft = null;
   const url = previewUrl(relPath, cacheBust);
-  if (!url) return;
+  if (!url) return false;
+  setArtifactPaneCollapsed(false);
   els.artifactEmpty.hidden = true;
   els.artifactFrame.hidden = false;
   els.artifactFrame.src = url;
+  if (els.artifactPrintBtn) {
+    const isHtmlArtifact = relPath.startsWith("artifacts/") && relPath.toLowerCase().endsWith(".html");
+    els.artifactPrintBtn.hidden = !isHtmlArtifact;
+  }
   els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
@@ -543,6 +1518,130 @@ function openPreview(relPath, label = "", cacheBust = "") {
   }
   for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  if (!skipHash) syncUrlHash({ replace: true });
+  return true;
+}
+
+const DEFENSIVE_PROPOSAL_TAGS = ["study-proposal", "practice-test-json", "test-json", "results-json"];
+
+function sanitizeDefensiveStream(rawText, { isFinal = false } = {}) {
+  let cleaned = String(rawText || "");
+  const titles = [];
+  const malformedBlocks = [];
+  let pendingProposals = 0;
+  let buildingProposal = false;
+
+  const peekTitle = (block) => {
+    const m = block.match(/"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"/);
+    if (!m) return "";
+    try {
+      return String(JSON.parse(`"${m[1]}"`)).trim();
+    } catch {
+      return m[1].trim();
+    }
+  };
+
+  for (const tag of DEFENSIVE_PROPOSAL_TAGS) {
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const completeRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{))[\\s\\S]*?```", "gi");
+    cleaned = cleaned.replace(completeRe, (match) => {
+      if (isFinal) {
+        malformedBlocks.push(match);
+      } else {
+        pendingProposals += 1;
+        const t = peekTitle(match);
+        if (t) titles.push(t);
+      }
+      return "";
+    });
+  }
+
+  let earliestOpenIdx = -1;
+  for (const tag of DEFENSIVE_PROPOSAL_TAGS) {
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const openRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{|$))", "i");
+    const idx = cleaned.search(openRe);
+    if (idx !== -1 && (earliestOpenIdx === -1 || idx < earliestOpenIdx)) {
+      earliestOpenIdx = idx;
+    }
+  }
+
+  if (earliestOpenIdx !== -1) {
+    const tail = cleaned.slice(earliestOpenIdx);
+    cleaned = cleaned.slice(0, earliestOpenIdx);
+    if (isFinal) {
+      malformedBlocks.push(tail);
+    } else {
+      const t = peekTitle(tail);
+      if (t) titles.push(t);
+      buildingProposal = true;
+      pendingProposals += 1;
+    }
+  } else if (!isFinal) {
+    const lower = cleaned.toLowerCase();
+    let bestK = 0;
+    let showBuilding = false;
+    for (const tag of DEFENSIVE_PROPOSAL_TAGS) {
+      const marker = "```" + tag;
+      const maxLen = Math.min(marker.length, cleaned.length);
+      for (let k = maxLen; k >= 1; k -= 1) {
+        const suffix = lower.slice(-k);
+        if (!marker.startsWith(suffix)) continue;
+        if (k > bestK) {
+          bestK = k;
+          showBuilding = k >= Math.min(6, marker.length);
+        }
+        break;
+      }
+    }
+    if (bestK > 0) {
+      cleaned = cleaned.slice(0, cleaned.length - bestK);
+      if (showBuilding) buildingProposal = true;
+    }
+  }
+
+  return {
+    text: cleaned.trimEnd(),
+    pendingProposals,
+    buildingProposal,
+    titles,
+    malformedBlocks,
+  };
+}
+
+function renderProseSafe(container, rawText, { isFinal = false } = {}) {
+  const res = sanitizeDefensiveStream(rawText, { isFinal });
+  renderMarkdown(container, res.text);
+
+  if (!isFinal && (res.buildingProposal || res.pendingProposals > 0)) {
+    const card = document.createElement("div");
+    card.className = "proposal-card proposal-pending";
+    const head = document.createElement("div");
+    head.className = "proposal-pending-head";
+    const dot = document.createElement("span");
+    dot.className = "pulse-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const strong = document.createElement("strong");
+    strong.textContent = res.titles[0] ? `Preparing ${res.titles[0]}…` : "Preparing study artifact…";
+    head.append(dot, strong);
+    const sub = document.createElement("p");
+    sub.textContent = "Formatting structured study data…";
+    card.append(head, sub);
+    container.append(card);
+  }
+
+  if (isFinal && res.malformedBlocks.length > 0) {
+    for (const rawBlock of res.malformedBlocks) {
+      const det = document.createElement("details");
+      det.className = "proposal-malformed";
+      const sum = document.createElement("summary");
+      sum.textContent = "Raw structured block (collapsed)";
+      const pre = document.createElement("pre");
+      pre.textContent = rawBlock;
+      det.append(sum, pre);
+      container.append(det);
+    }
   }
 }
 
@@ -611,9 +1710,9 @@ function renderTurnElement(turn) {
       chip.type = "button";
       chip.className = "file-chip";
       chip.textContent = `📎 ${f}`;
-      chip.addEventListener("click", () => {
-        openPreview(`uploads/${f}`, f);
-        setMobileView("artifact");
+      chip.addEventListener("click", async () => {
+        const opened = await openPreview(`uploads/${f}`, f);
+        if (opened) setMobileView("artifact");
       });
       filesRow.append(chip);
     }
@@ -693,7 +1792,7 @@ function renderTurnElement(turn) {
     errP.textContent = turn.error;
     prose.append(errP);
   } else if (turn.response_md) {
-    renderMarkdown(prose, turn.response_md);
+    renderProseSafe(prose, turn.response_md, { isFinal: turn.status !== "RUNNING" });
   }
   card.append(prose);
 
@@ -705,7 +1804,7 @@ function renderTurnElement(turn) {
   spinner.setAttribute("aria-label", "Working");
   const liveLabel = document.createElement("span");
   liveLabel.className = "live-status-text";
-  liveLabel.textContent = "Thinking…";
+  liveLabel.textContent = turn.status === "RUNNING" ? "Thinking / working in background…" : "Thinking…";
   const liveElapsed = document.createElement("span");
   liveElapsed.className = "live-elapsed";
   liveStatus.append(spinner, liveLabel, liveElapsed);
@@ -722,35 +1821,231 @@ function renderTurnElement(turn) {
 
   const footer = document.createElement("div");
   footer.className = "turn-footer";
-  const updateFooter = (t) => {
+  const metaWrap = document.createElement("div");
+  metaWrap.className = "turn-meta";
+  const actionsWrap = document.createElement("div");
+  actionsWrap.className = "chat-actions";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "chat-action-btn";
+  copyBtn.textContent = "Copy";
+  copyBtn.setAttribute("aria-label", "Copy response");
+  let copyResetTimer = null;
+  copyBtn.addEventListener("click", async () => {
+    const clean = sanitizeDefensiveStream(turn.response_md || "", { isFinal: true }).text;
+    const textToCopy = clean || turn.error || "";
+    if (!textToCopy) return;
+    const ok = await copyTextToClipboard(textToCopy);
+    if (ok) {
+      copyBtn.textContent = "Copied ✓";
+      announceToast("Copied response to clipboard", false);
+      clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => { copyBtn.textContent = "Copy"; }, 1600);
+    } else {
+      showToast("Could not copy to clipboard.", { tone: "warm" });
+    }
+  });
+
+  const retryBtn = document.createElement("button");
+  retryBtn.type = "button";
+  retryBtn.className = "chat-action-btn chat-retry-btn";
+  retryBtn.textContent = "Retry";
+  retryBtn.setAttribute("aria-label", "Retry this prompt");
+  retryBtn.addEventListener("click", async () => {
+    if (state.streaming || state.bgRunning) return;
+    const prompt = String(turn.user_prompt || "").trim();
+    if (!prompt) return;
+    const validFiles = new Set(state.uploads.map((u) => u.filename));
+    const reattach = (turn.attachments || []).filter((name) => validFiles.has(name));
+    await sendPrompt(prompt, { attachments: reattach });
+  });
+
+  const updateFooter = (t, { isLatest = false } = {}) => {
+    metaWrap.replaceChildren();
+    actionsWrap.replaceChildren();
+
+    const modelLabel = formatModelLabel(t.model);
+    if (modelLabel) {
+      const modelPill = document.createElement("span");
+      modelPill.className = "turn-model-pill";
+      modelPill.textContent = modelLabel;
+      metaWrap.append(modelPill);
+    }
+
     const parts = [];
     if (t.duration_seconds) parts.push(`${Number(t.duration_seconds).toFixed(1)}s`);
     const totalTok = (t.input_tokens || 0) + (t.output_tokens || 0);
     if (totalTok) parts.push(`${totalTok.toLocaleString()} tokens`);
-    footer.textContent = parts.join(" · ");
-    footer.hidden = parts.length === 0;
+    if (parts.length) {
+      const statsSpan = document.createElement("span");
+      statsSpan.className = "num";
+      statsSpan.textContent = parts.join(" · ");
+      metaWrap.append(statsSpan);
+    }
+
+    const finalized = t.status !== "RUNNING";
+    if (finalized) {
+      if ((t.response_md || "").trim() || (t.error || "").trim()) {
+        actionsWrap.append(copyBtn);
+      }
+      const isFailed = t.status === "ERROR" || Boolean(t.error);
+      if ((isFailed || isLatest) && (t.user_prompt || "").trim()) {
+        retryBtn.disabled = state.streaming || state.bgRunning;
+        actionsWrap.append(retryBtn);
+      }
+    }
+
+    footer.replaceChildren();
+    if (metaWrap.childNodes.length) footer.append(metaWrap);
+    if (actionsWrap.childNodes.length) footer.append(actionsWrap);
+    footer.hidden = footer.childNodes.length === 0;
   };
-  updateFooter(turn);
+  updateFooter(turn, { isLatest: Boolean(turn._isLatest) });
   card.append(footer);
 
   wrap.append(card);
   return { wrap, promptText, prose, renderSteps, updateFooter, setLiveStatus, collapseSteps };
 }
 
+function syncRetryButtonsState() {
+  const busy = state.streaming || state.bgRunning;
+  for (const btn of els.turnList.querySelectorAll(".chat-retry-btn")) {
+    btn.disabled = busy;
+  }
+}
+
 function renderTurns() {
   els.turnList.replaceChildren();
   els.starterCards.hidden = state.turns.length > 0;
-  for (const t of state.turns) {
-    els.turnList.append(renderTurnElement(t).wrap);
-  }
+  const lastIdx = state.turns.length - 1;
+  state.turns.forEach((t, idx) => {
+    const turnWithFlag = { ...t, _isLatest: idx === lastIdx };
+    els.turnList.append(renderTurnElement(turnWithFlag).wrap);
+  });
+  syncRetryButtonsState();
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 }
 
-async function selectTopic(topicId) {
+let bgPollTimer = null;
+let bgElapsedTimer = null;
+let bgPollTopicId = null;
+
+function stopRunningTopicPoll() {
+  if (bgPollTimer !== null) {
+    clearTimeout(bgPollTimer);
+    bgPollTimer = null;
+  }
+  if (bgElapsedTimer !== null) {
+    clearInterval(bgElapsedTimer);
+    bgElapsedTimer = null;
+  }
+  bgPollTopicId = null;
+  state.bgRunning = false;
+  if (els.bgRunningBanner) els.bgRunningBanner.hidden = true;
+  syncComposerBusyControls();
+  if (!state.streaming) {
+    els.stopBtn.hidden = true;
+  }
+  syncRetryButtonsState();
+}
+
+function startRunningTopicPoll(topicId, turns = []) {
+  stopRunningTopicPoll();
+  if (!topicId || state.streaming) return;
+  bgPollTopicId = topicId;
+  state.bgRunning = true;
+  syncComposerBusyControls();
+  els.stopBtn.hidden = false;
+  syncRetryButtonsState();
+
+  const runningTurn = [...(turns || [])].reverse().find((t) => t && t.status === "RUNNING");
+  let startedAtMs = Date.now();
+  if (runningTurn?.created_at) {
+    const iso = runningTurn.created_at;
+    const parsed = Date.parse(iso.endsWith("Z") || iso.includes("+") ? iso : `${iso}Z`);
+    if (!Number.isNaN(parsed)) startedAtMs = parsed;
+  }
+
+  const updateElapsed = () => {
+    const elapsedText = formatElapsed(Date.now() - startedAtMs);
+    if (els.bgRunningElapsed) els.bgRunningElapsed.textContent = elapsedText;
+    const runningCardElapsed = els.turnList.querySelector(".turn-block:last-child .live-elapsed");
+    if (runningCardElapsed) runningCardElapsed.textContent = elapsedText;
+  };
+
+  if (els.bgRunningBanner) {
+    if (els.bgRunningText) els.bgRunningText.textContent = "Thinking / working in background…";
+    els.bgRunningBanner.hidden = false;
+  }
+  updateElapsed();
+  bgElapsedTimer = setInterval(updateElapsed, 1000);
+
+  const pollOnce = async () => {
+    if (bgPollTopicId !== topicId || state.activeTopicId !== topicId || state.streaming) {
+      stopRunningTopicPoll();
+      return;
+    }
+    try {
+      const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
+      const polled = await api(`/api/topics/${topicId}`);
+      if (bgPollTopicId !== topicId || state.activeTopicId !== topicId || state.streaming) {
+        return;
+      }
+      if (!polled.running) {
+        stopRunningTopicPoll();
+        state.activeTopic = polled.topic;
+        state.turns = polled.turns;
+        state.uploads = polled.uploads;
+        state.artifacts = polled.artifacts;
+        state.artifactToken = polled.artifact_token;
+        state.artifactOrigin = polled.artifact_origin;
+        renderTurns();
+        renderUploads();
+        if (state.artifacts.length > 0) {
+          const newest = state.artifacts[0];
+          const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
+          if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
+            await openPreview(newest.path, newest.title, newest.updated_at, { force: true });
+          } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
+            await openPreview(state.activePreviewPath, activeItem.title, activeItem.updated_at, { force: true });
+          }
+        }
+        renderArtifacts();
+        updateComposerPlaceholder();
+        refreshMemberQuota();
+        try {
+          const list = await api("/api/topics");
+          state.topics = list.topics;
+          renderTopicList();
+        } catch { /* ignore */ }
+        showToast("Background response finished", { tone: "ok" });
+        return;
+      }
+    } catch {
+      // Transient error: keep polling while topic stays active
+    }
+    if (bgPollTopicId === topicId && state.activeTopicId === topicId && !state.streaming) {
+      bgPollTimer = setTimeout(pollOnce, 2500);
+    }
+  };
+
+  bgPollTimer = setTimeout(pollOnce, 2500);
+}
+
+async function selectTopic(topicId, { force = false, initialPreview = "", pushHistory = false } = {}) {
+  if (!force && topicId !== state.activeTopicId) {
+    const ok = await confirmLeavePracticeTestIfNeeded("");
+    if (!ok) return false;
+  }
+  await flushPendingToastCommit();
+  stopRunningTopicPoll();
   state.activeTopicId = topicId;
   state.activePreviewPath = "";
   state.artifactContext = "";
+  state.activeTestDraft = null;
   state.pendingAttachments = [];
+  clearStagedFiles();
   const data = await api(`/api/topics/${topicId}`);
   state.activeTopic = data.topic;
   state.turns = data.turns;
@@ -767,6 +2062,12 @@ async function selectTopic(topicId) {
   document.title = `${data.topic.title} — Study Studio`;
   els.sidebarActiveTopicName.textContent = data.topic.title;
   els.sidebarActiveTopicName.title = data.topic.title;
+  const descText = String(data.topic.description || "").trim();
+  if (els.sidebarActiveTopicDesc) {
+    els.sidebarActiveTopicDesc.textContent = descText;
+    els.sidebarActiveTopicDesc.title = descText;
+    els.sidebarActiveTopicDesc.hidden = !descText;
+  }
   els.sidebarActiveTopicGroup.hidden = false;
   els.appShell.classList.add("has-active-topic");
   updateComposerPlaceholder();
@@ -787,19 +2088,142 @@ async function selectTopic(topicId) {
   renderUploads();
   renderPendingAttachments();
   renderTurns();
+
+  if (initialPreview) {
+    const matchedArt = state.artifacts.find((a) => a.path === initialPreview);
+    const matchedUpload = state.uploads.find((u) => `uploads/${u.filename}` === initialPreview);
+    if (matchedArt) {
+      await openPreview(matchedArt.path, matchedArt.title, matchedArt.updated_at, { force: true, skipHash: true });
+    } else if (matchedUpload) {
+      await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
+    }
+  }
+
   renderArtifacts();
+  syncUrlHash({ replace: !pushHistory });
+
+  if (data.running && !state.streaming) {
+    startRunningTopicPoll(topicId, data.turns);
+  }
+  return true;
 }
 
-async function uploadFileList(fileList) {
-  if (!state.activeTopicId || !fileList || fileList.length === 0) return;
+function normalizeIncomingFiles(fileList) {
+  const out = [];
+  const rawList = Array.from(fileList || []);
+  for (let i = 0; i < rawList.length; i += 1) {
+    const file = rawList[i];
+    if (!file) continue;
+    const rawName = String(file.name || "").trim();
+    const isGeneric = !rawName || /^image\.(?:png|jpe?g|webp)$/i.test(rawName);
+    if (isGeneric) {
+      const sub = (file.type || "image/png").split("/")[1] || "png";
+      const ext = sub.replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+      const uniqueName = `pasted-image-${Date.now()}${i > 0 ? `-${i}` : ""}.${ext}`;
+      try {
+        out.push(new File([file], uniqueName, { type: file.type || "image/png" }));
+        continue;
+      } catch {
+        // fallback to original File
+      }
+    }
+    out.push(file);
+  }
+  return out;
+}
+
+let _creatingTopicPromise = null;
+
+function syncComposerBusyControls() {
+  const busy = Boolean(state.streaming || state.bgRunning || state.creatingTopic);
+  els.sendBtn.disabled = busy;
+  for (const chip of document.querySelectorAll("[data-attach-action]")) {
+    chip.disabled = busy;
+  }
+}
+
+async function ensureActiveTopicForComposer({ promptText = "", filenames = [] } = {}) {
+  if (state.activeTopicId) return state.activeTopicId;
+  if (_creatingTopicPromise) return _creatingTopicPromise;
+
+  state.creatingTopic = true;
+  syncComposerBusyControls();
+  const stagedBackup = state.stagedFiles.map((s) => s.file);
+  const allNames = [
+    ...filenames,
+    ...stagedBackup.map((f) => f.name || ""),
+  ].filter(Boolean);
+  const title = inferTopicTitle(promptText, allNames);
+  const level = els.levelSelect.value || state.defaultLevel || "college";
+  const model = els.modelSelect.value || "";
+  const effort = els.effortSelect.value || "high";
+
+  _creatingTopicPromise = (async () => {
+    const res = await api("/api/topics", {
+      method: "POST",
+      body: JSON.stringify({
+        title,
+        prompt: promptText,
+        filenames: allNames,
+        description: "",
+        level,
+        model,
+        effort,
+      }),
+    });
+    state.defaultLevel = res.topic.level || level;
+    const list = await api("/api/topics");
+    state.topics = list.topics;
+    await selectTopic(res.topic.id, { force: true, pushHistory: true });
+    if (stagedBackup.length > 0) {
+      await uploadFileList(stagedBackup, { throwOnError: true });
+    }
+    showToast(`Created topic "${res.topic.title}"`, { tone: "ok", durationMs: 2600 });
+    return res.topic.id;
+  })();
+
+  try {
+    return await _creatingTopicPromise;
+  } finally {
+    _creatingTopicPromise = null;
+    state.creatingTopic = false;
+    syncComposerBusyControls();
+  }
+}
+
+async function uploadFileList(fileList, { throwOnError = false } = {}) {
+  const files = normalizeIncomingFiles(fileList);
+  if (files.length === 0) return true;
+
+  if (!state.activeTopicId) {
+    for (const file of files) {
+      const isImg = (file.type || "").startsWith("image/") || isImageFilename(file.name);
+      state.stagedFiles.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        name: file.name || "photo.jpg",
+        previewUrl: isImg ? URL.createObjectURL(file) : "",
+      });
+    }
+    renderPendingAttachments();
+    els.uploadStatus.textContent = `Staged ${files.length} file(s) — ask a question or pick a quick action.`;
+    setTimeout(() => { els.uploadStatus.textContent = ""; }, 4000);
+    els.promptInput.focus();
+    return true;
+  }
+
   const fd = new FormData();
-  for (const file of fileList) {
+  for (const file of files) {
     fd.append("files", file, file.name || "photo.jpg");
   }
-  els.uploadStatus.textContent = `Uploading ${fileList.length} file(s)…`;
+  els.uploadStatus.textContent = `Uploading ${files.length} file(s)…`;
   try {
     const res = await api(`/api/topics/${state.activeTopicId}/uploads`, { method: "POST", body: fd });
-    for (const u of res.uploads) {
+    const uploaded = Array.isArray(res.uploads) ? res.uploads : [];
+    if (throwOnError && uploaded.length === 0) {
+      throw new Error("Failed to upload attached file(s).");
+    }
+    for (const u of uploaded) {
       state.uploads.unshift(u);
       if (!state.pendingAttachments.includes(u.filename)) {
         state.pendingAttachments.push(u.filename);
@@ -807,20 +2231,157 @@ async function uploadFileList(fileList) {
     }
     renderUploads();
     renderPendingAttachments();
-    els.uploadStatus.textContent = `Attached ${res.uploads.length} file(s).`;
+    els.uploadStatus.textContent = `Attached ${uploaded.length} file(s).`;
     setTimeout(() => { els.uploadStatus.textContent = ""; }, 3000);
+    return true;
   } catch (err) {
-    els.uploadStatus.textContent = err.message;
+    els.uploadStatus.textContent = err.message || "Failed to upload file(s).";
+    if (throwOnError) throw err;
+    return false;
   }
 }
 
-let toastTimer = null;
-function showToast(msg) {
-  if (!els.studioToast) return;
-  els.studioToast.textContent = msg;
-  els.studioToast.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { els.studioToast.hidden = true; }, 3200);
+let _activeToastDismiss = null;
+let _activeToastCommit = null;
+
+function flushPendingToastCommit() {
+  let pendingPromise = null;
+  if (typeof _activeToastCommit === "function") {
+    const commitFn = _activeToastCommit;
+    _activeToastCommit = null;
+    pendingPromise = Promise.resolve(commitFn());
+  }
+  if (typeof _activeToastDismiss === "function") {
+    _activeToastDismiss({ skipCommit: true });
+  }
+  return pendingPromise || Promise.resolve();
+}
+
+window.addEventListener("pagehide", () => {
+  flushPendingToastCommit();
+});
+
+function announceToast(message, hasAction = false) {
+  const text = hasAction ? `${message}. Actions available.` : message;
+  if (typeof document.ariaNotify === "function") {
+    document.ariaNotify(text, { priority: "normal" });
+    return;
+  }
+  const sr = els.toastSr;
+  if (!sr) return;
+  sr.textContent = "";
+  window.setTimeout(() => { sr.textContent = text; }, 20);
+}
+
+function showToast(
+  message,
+  { undoLabel = "Undo", onUndo = null, onCommit = null, durationMs = 5000, tone = "info" } = {},
+) {
+  const region = els.toastRegion;
+  if (!region) return;
+
+  const openModal = document.querySelector("dialog:modal");
+  if (openModal) {
+    openModal.addEventListener(
+      "close",
+      () => showToast(message, { undoLabel, onUndo, onCommit, durationMs, tone }),
+      { once: true },
+    );
+    return;
+  }
+
+  flushPendingToastCommit();
+
+  const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const toast = document.createElement("div");
+  toast.className = "toast-item";
+  toast.dataset.tone = tone;
+  toast.setAttribute("popover", "manual");
+
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "toast-msg";
+  msgSpan.textContent = message;
+  toast.append(msgSpan);
+
+  let remaining = typeof onUndo === "function" ? Math.max(durationMs, 5000) : durationMs;
+  let startedAt = Date.now();
+  let timer = null;
+  let closed = false;
+  let undone = false;
+  let committed = false;
+
+  const commitIfNeeded = () => {
+    if (undone || committed) return Promise.resolve();
+    committed = true;
+    if (_activeToastCommit === commitIfNeeded) _activeToastCommit = null;
+    if (typeof onCommit === "function") return Promise.resolve(onCommit());
+    return Promise.resolve();
+  };
+
+  const dismiss = ({ restoreFocus = false, skipCommit = false } = {}) => {
+    if (closed) return;
+    closed = true;
+    window.clearTimeout(timer);
+    const hadFocus = toast.contains(document.activeElement);
+    try { toast.hidePopover?.(); } catch { /* ignore */ }
+    toast.classList.remove(":popover-open");
+    toast.remove();
+    if (_activeToastDismiss === dismiss) _activeToastDismiss = null;
+    if (!skipCommit) commitIfNeeded();
+    if ((restoreFocus || hadFocus) && priorFocus?.isConnected) priorFocus.focus();
+  };
+
+  if (typeof onUndo === "function") {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo-btn";
+    undoBtn.textContent = undoLabel;
+    undoBtn.addEventListener("click", async () => {
+      undone = true;
+      if (_activeToastCommit === commitIfNeeded) _activeToastCommit = null;
+      dismiss({ restoreFocus: true, skipCommit: true });
+      await onUndo();
+    });
+    toast.append(undoBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close-btn";
+  closeBtn.setAttribute("aria-label", "Dismiss notification");
+  closeBtn.textContent = "✕";
+  closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
+  toast.append(closeBtn);
+
+  const startTimer = () => {
+    if (closed || remaining <= 0) return;
+    startedAt = Date.now();
+    timer = window.setTimeout(() => dismiss(), remaining);
+  };
+  const pauseTimer = () => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(400, remaining - (Date.now() - startedAt));
+  };
+
+  toast.addEventListener("pointerenter", pauseTimer);
+  toast.addEventListener("pointerleave", startTimer);
+  toast.addEventListener("focusin", pauseTimer);
+  toast.addEventListener("focusout", (e) => {
+    if (!toast.contains(e.relatedTarget)) startTimer();
+  });
+
+  region.append(toast);
+  if (typeof toast.showPopover === "function") {
+    toast.showPopover();
+  } else {
+    toast.classList.add(":popover-open");
+  }
+  _activeToastDismiss = dismiss;
+  _activeToastCommit = typeof onCommit === "function" ? commitIfNeeded : null;
+  announceToast(message, typeof onUndo === "function");
+  startTimer();
 }
 
 function setArtifactExpanded(expanded) {
@@ -839,15 +2400,17 @@ async function streamTurnRequest({
   doneToast = "",
 }) {
   if (!state.activeTopicId) return false;
-  if (state.streaming) {
+  if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
     return false;
   }
+  stopRunningTopicPoll();
 
   state.streaming = true;
-  els.sendBtn.disabled = true;
+  syncComposerBusyControls();
   els.stopBtn.hidden = false;
   els.starterCards.hidden = true;
+  syncRetryButtonsState();
 
   const liveTurn = {
     id: "live",
@@ -928,7 +2491,7 @@ async function streamTurnRequest({
       if (renderTimer !== null) return;
       renderTimer = setTimeout(() => {
         renderTimer = null;
-        renderMarkdown(ui.prose, liveTurn.response_md);
+        renderProseSafe(ui.prose, liveTurn.response_md, { isFinal: false });
         keepTurnTopInView();
       }, 65);
     };
@@ -982,6 +2545,7 @@ async function streamTurnRequest({
           cancelRenderTimer();
           liveTurn.id = payload.turn_id;
           liveTurn.status = payload.status;
+          liveTurn.model = payload.model || liveTurn.model || els.modelSelect.value;
           stopLiveIndicators();
           liveTurn.response_md = payload.response || liveTurn.response_md;
           liveTurn.steps = payload.steps || liveTurn.steps;
@@ -998,9 +2562,9 @@ async function streamTurnRequest({
             errP.textContent = liveTurn.error;
             ui.prose.append(errP);
           } else {
-            renderMarkdown(ui.prose, liveTurn.response_md);
+            renderProseSafe(ui.prose, liveTurn.response_md, { isFinal: true });
           }
-          ui.updateFooter(liveTurn);
+          ui.updateFooter(liveTurn, { isLatest: true });
           keepTurnTopInView();
 
           const prevByPath = new Map(state.artifacts.map((a) => [a.path, a.updated_at]));
@@ -1009,17 +2573,18 @@ async function streamTurnRequest({
 
           if (payload.open_artifact_path) {
             const targetArt = state.artifacts.find((a) => a.path === payload.open_artifact_path);
-            openPreview(
+            await openPreview(
               payload.open_artifact_path,
               targetArt?.title || "",
               targetArt?.updated_at || Date.now(),
+              { force: true },
             );
-            if (doneToast) showToast(doneToast);
+            if (doneToast) showToast(doneToast, { tone: "ok" });
           } else if (state.artifacts.length > 0) {
             const newest = state.artifacts[0];
             const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
             if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
-              openPreview(newest.path, newest.title, newest.updated_at);
+              await openPreview(newest.path, newest.title, newest.updated_at, { force: true });
             } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
               state.artifactContext = "";
               els.artifactFrame.src = previewUrl(state.activePreviewPath, activeItem.updated_at);
@@ -1028,16 +2593,20 @@ async function streamTurnRequest({
           renderArtifacts();
           state.turns.push(liveTurn);
           updateComposerPlaceholder();
+          refreshMemberQuota();
         }
       }
     }
     return true;
   } catch (err) {
+    liveTurn.status = "ERROR";
+    liveTurn.error = err.message || "Request failed.";
     ui.prose.replaceChildren();
     const errP = document.createElement("p");
     errP.className = "error-banner";
-    errP.textContent = err.message;
+    errP.textContent = liveTurn.error;
     ui.prose.append(errP);
+    ui.updateFooter(liveTurn, { isLatest: true });
     return false;
   } finally {
     cancelRenderTimer();
@@ -1045,11 +2614,14 @@ async function streamTurnRequest({
     els.chatScroll.removeEventListener("touchmove", disableAutoScroll);
     stopLiveIndicators();
     state.streaming = false;
-    els.sendBtn.disabled = false;
+    syncComposerBusyControls();
     els.stopBtn.hidden = true;
-    const topicsRes = await api("/api/topics");
-    state.topics = topicsRes.topics;
-    renderTopicList();
+    syncRetryButtonsState();
+    try {
+      const topicsRes = await api("/api/topics");
+      state.topics = topicsRes.topics;
+      renderTopicList();
+    } catch { /* ignore */ }
   }
 }
 
@@ -1057,14 +2629,16 @@ async function sendPrompt(promptText, opts = {}) {
   if (!state.activeTopicId) return;
   const prompt = promptText.trim();
   if (!prompt) return;
-  if (state.streaming) {
+  if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
     return;
   }
 
-  const attachments = [...state.pendingAttachments];
-  state.pendingAttachments = [];
-  renderPendingAttachments();
+  const attachments = Array.isArray(opts.attachments) ? [...opts.attachments] : [...state.pendingAttachments];
+  if (!Array.isArray(opts.attachments)) {
+    state.pendingAttachments = [];
+    renderPendingAttachments();
+  }
 
   await streamTurnRequest({
     url: `/api/topics/${state.activeTopicId}/turns`,
@@ -1083,7 +2657,7 @@ async function sendPrompt(promptText, opts = {}) {
 
 function openPracticeTestDialog(prefillFocus = "") {
   if (!state.activeTopicId) return;
-  if (state.streaming) {
+  if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
     return;
   }
@@ -1116,7 +2690,7 @@ async function generatePracticeTest({ questionCount, difficulty, questionMix, fo
 
 async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], retry = false }) {
   if (!state.activeTopicId || !slug) return;
-  if (state.streaming) {
+  if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
     els.artifactFrame.contentWindow?.postMessage(
       { type: "study-studio:submit-rejected", reason: "Wait for the current response to finish first." },
@@ -1125,6 +2699,7 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
     return;
   }
 
+  const priorDraftState = state.activeTestDraft;
   const normalizedAnswers = {};
   for (const [qid, val] of Object.entries(answers || {})) {
     normalizedAnswers[qid] = {
@@ -1159,6 +2734,7 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
     } catch (err) {
       const msg = err?.message || "Failed to upload photo.";
       showToast(msg);
+      state.activeTestDraft = priorDraftState;
       els.artifactFrame.contentWindow?.postMessage(
         { type: "study-studio:submit-rejected", reason: msg },
         "*",
@@ -1167,6 +2743,8 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
     }
   }
 
+  clearSavedTestDraft(state.activeTopicId, slug);
+  state.activeTestDraft = null;
   setArtifactExpanded(false);
   setMobileView("chat");
   showToast(retry ? "Retrying grading → Chat" : "Submitted test for grading → Chat");
@@ -1208,33 +2786,45 @@ els.topicDialog.addEventListener("close", async () => {
   const level = els.topicLevelSelect.value || state.defaultLevel || "college";
   if (!title) return;
 
-  if (state.dialogMode === "rename" && state.activeTopicId) {
-    const res = await api(`/api/topics/${state.activeTopicId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ title, description, level }),
-    });
-    state.activeTopic = res.topic;
-    state.defaultLevel = res.topic.level || level;
-    els.activeTopicTitle.textContent = res.topic.title;
-    document.title = `${res.topic.title} — Study Studio`;
-    els.sidebarActiveTopicName.textContent = res.topic.title;
-    els.sidebarActiveTopicName.title = res.topic.title;
-    if (Array.from(els.levelSelect.options).some((o) => o.value === res.topic.level)) {
-      els.levelSelect.value = res.topic.level;
+  try {
+    if (state.dialogMode === "rename" && state.activeTopicId) {
+      const res = await api(`/api/topics/${state.activeTopicId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title, description, level }),
+      });
+      state.activeTopic = res.topic;
+      state.defaultLevel = res.topic.level || level;
+      els.activeTopicTitle.textContent = res.topic.title;
+      document.title = `${res.topic.title} — Study Studio`;
+      els.sidebarActiveTopicName.textContent = res.topic.title;
+      els.sidebarActiveTopicName.title = res.topic.title;
+      const descText = String(res.topic.description || "").trim();
+      if (els.sidebarActiveTopicDesc) {
+        els.sidebarActiveTopicDesc.textContent = descText;
+        els.sidebarActiveTopicDesc.title = descText;
+        els.sidebarActiveTopicDesc.hidden = !descText;
+      }
+      if (Array.from(els.levelSelect.options).some((o) => o.value === res.topic.level)) {
+        els.levelSelect.value = res.topic.level;
+      }
+      updateComposerPlaceholder();
+      const list = await api("/api/topics");
+      state.topics = list.topics;
+      renderTopicList();
+    } else {
+      const ok = await confirmLeavePracticeTestIfNeeded("");
+      if (!ok) return;
+      const res = await api("/api/topics", {
+        method: "POST",
+        body: JSON.stringify({ title, description, level }),
+      });
+      state.defaultLevel = res.topic.level || level;
+      const list = await api("/api/topics");
+      state.topics = list.topics;
+      await selectTopic(res.topic.id, { force: true });
     }
-    updateComposerPlaceholder();
-    const list = await api("/api/topics");
-    state.topics = list.topics;
-    renderTopicList();
-  } else {
-    const res = await api("/api/topics", {
-      method: "POST",
-      body: JSON.stringify({ title, description, level }),
-    });
-    state.defaultLevel = res.topic.level || level;
-    const list = await api("/api/topics");
-    state.topics = list.topics;
-    await selectTopic(res.topic.id);
+  } catch (err) {
+    showToast(err.message || "Could not save topic.");
   }
 });
 
@@ -1257,12 +2847,12 @@ els.mobileNewTopicBtn.addEventListener("click", () => {
 });
 els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
 els.renameTopicBtn.addEventListener("click", () => {
-  closeDrawer();
+  setDrawerOpen(false);
   openTopicDialog("rename");
 });
 
 els.deleteTopicBtn.addEventListener("click", async () => {
-  closeDrawer();
+  setDrawerOpen(false);
   await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
 });
 
@@ -1318,31 +2908,43 @@ function renderLevelOptions(levels, defaultLevel) {
 els.modelSelect.addEventListener("change", async () => {
   syncEffortVisibility();
   if (!state.activeTopicId) return;
-  await api(`/api/topics/${state.activeTopicId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ model: els.modelSelect.value }),
-  });
+  try {
+    await api(`/api/topics/${state.activeTopicId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ model: els.modelSelect.value }),
+    });
+  } catch (err) {
+    showToast(err.message || "Failed to update model.");
+  }
 });
 
 els.levelSelect.addEventListener("change", async () => {
   const level = els.levelSelect.value;
   state.defaultLevel = level;
   if (!state.activeTopicId) return;
-  const res = await api(`/api/topics/${state.activeTopicId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ level }),
-  });
-  state.activeTopic = res.topic;
-  const label = els.levelSelect.selectedOptions[0]?.textContent || level;
-  showToast(`Level set to ${label}`);
+  try {
+    const res = await api(`/api/topics/${state.activeTopicId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ level }),
+    });
+    state.activeTopic = res.topic;
+    const label = els.levelSelect.selectedOptions[0]?.textContent || level;
+    showToast(`Level set to ${label}`);
+  } catch (err) {
+    showToast(err.message || "Failed to update level.");
+  }
 });
 
 els.effortSelect.addEventListener("change", async () => {
   if (!state.activeTopicId) return;
-  await api(`/api/topics/${state.activeTopicId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ effort: els.effortSelect.value }),
-  });
+  try {
+    await api(`/api/topics/${state.activeTopicId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ effort: els.effortSelect.value }),
+    });
+  } catch (err) {
+    showToast(err.message || "Failed to update effort.");
+  }
 });
 
 if (window.visualViewport) {
@@ -1369,23 +2971,106 @@ els.promptInput.addEventListener("focus", () => {
 
 els.promptInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
     if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
     els.composer.requestSubmit();
   }
 });
 
+function syncComposerAutoGrowFallback() {
+  if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
+    els.promptInput.style.height = "auto";
+    els.promptInput.style.height = `${Math.min(els.promptInput.scrollHeight, 220)}px`;
+  }
+}
+
+if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
+  els.promptInput.addEventListener("input", syncComposerAutoGrowFallback);
+  els.composer.addEventListener("reset", () => window.requestAnimationFrame(syncComposerAutoGrowFallback));
+}
+
 els.composer.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const text = els.promptInput.value;
-  if (!text.trim()) return;
+  const rawText = els.promptInput.value.trim();
+  const hasAttachments = state.pendingAttachments.length > 0 || state.stagedFiles.length > 0;
+  if (!rawText && !hasAttachments) return;
+  if (state.streaming || state.bgRunning || state.creatingTopic) {
+    if (!state.creatingTopic) showToast("Wait for the current response to finish first.");
+    return;
+  }
+
+  const effectiveText = rawText || "Review the attached material and explain the key concepts.";
   els.promptInput.value = "";
-  await sendPrompt(text);
+  if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
+    els.promptInput.style.height = "auto";
+  }
+
+  if (!state.activeTopicId) {
+    try {
+      await ensureActiveTopicForComposer({ promptText: rawText });
+    } catch (err) {
+      els.promptInput.value = rawText;
+      syncComposerAutoGrowFallback();
+      showToast(err.message || "Could not create topic or upload files.", { tone: "danger" });
+      return;
+    }
+  }
+  await sendPrompt(effectiveText);
 });
+
+const ATTACHMENT_QUICK_PROMPTS = {
+  explain: "Explain the attached material step by step, clarify any tricky concepts, and highlight what I should focus on.",
+  review: "Review my attached work carefully. Point out any mistakes, diagnose why they happened, and walk me through the clean solution.",
+};
+
+for (const actionChip of document.querySelectorAll("[data-attach-action]")) {
+  actionChip.addEventListener("click", async () => {
+    if (state.streaming || state.bgRunning || state.creatingTopic) {
+      if (!state.creatingTopic) showToast("Wait for the current response to finish first.");
+      return;
+    }
+    const action = actionChip.dataset.attachAction;
+    const names = [
+      ...state.stagedFiles.map((s) => s.name),
+      ...state.pendingAttachments,
+    ];
+    try {
+      if (!state.activeTopicId) {
+        await ensureActiveTopicForComposer({
+          promptText: "",
+          filenames: names,
+        });
+      }
+    } catch (err) {
+      showToast(err.message || "Could not create topic or upload files.", { tone: "danger" });
+      return;
+    }
+
+    if (action === "practice-test") {
+      const attachedNames = [...state.pendingAttachments];
+      const focus = attachedNames.length
+        ? `Based on uploaded material: ${attachedNames.slice(0, 3).join(", ")}`
+        : "";
+      openPracticeTestDialog(focus);
+      return;
+    }
+    const prompt = ATTACHMENT_QUICK_PROMPTS[action];
+    if (prompt) {
+      await sendPrompt(prompt);
+    }
+  });
+}
 
 els.stopBtn.addEventListener("click", async () => {
   if (!state.activeTopicId) return;
-  await api(`/api/topics/${state.activeTopicId}/cancel`, { method: "POST" });
+  try {
+    await api(`/api/topics/${state.activeTopicId}/cancel`, { method: "POST" });
+    if (state.bgRunning) {
+      showToast("Stopping background turn…");
+    }
+  } catch (err) {
+    showToast(err.message || "Failed to stop turn.");
+  }
 });
 
 els.cameraBtn.addEventListener("click", () => els.cameraInput.click());
@@ -1403,25 +3088,80 @@ els.fileInput.addEventListener("change", async () => {
 });
 
 els.promptInput.addEventListener("paste", async (event) => {
-  const files = Array.from(event.clipboardData?.files || []);
+  const items = Array.from(event.clipboardData?.items || []);
+  const files = [];
+  for (const item of items) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (files.length === 0 && event.clipboardData?.files?.length) {
+    files.push(...Array.from(event.clipboardData.files));
+  }
+
+  // Spreadsheets (Excel, Google Sheets, Numbers, Calc) put BOTH text/html <table>
+  // and a bitmap image/* fallback on the clipboard. Prioritize Markdown table
+  // conversion whenever an HTML table is present and clipboard files are absent
+  // or solely image/* bitmap fallbacks; real screenshots and PDFs still upload.
+  const hasOnlyImageFallbacks = files.every((f) => (f.type || "").startsWith("image/"));
+  if (files.length === 0 || hasOnlyImageFallbacks) {
+    const html = event.clipboardData?.getData("text/html") || "";
+    const mdTable = htmlTableToMarkdown(html);
+    if (mdTable) {
+      event.preventDefault();
+      const start = els.promptInput.selectionStart ?? els.promptInput.value.length;
+      const end = els.promptInput.selectionEnd ?? els.promptInput.value.length;
+      const before = els.promptInput.value.slice(0, start);
+      const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
+      const insert = `${prefix}${mdTable}\n`;
+      els.promptInput.value = before + insert + els.promptInput.value.slice(end);
+      const pos = start + insert.length;
+      els.promptInput.selectionStart = els.promptInput.selectionEnd = pos;
+      syncComposerAutoGrowFallback();
+      showToast("Formatted pasted table as Markdown", { tone: "ok", durationMs: 2600 });
+      return;
+    }
+  }
+
   if (files.length > 0) {
     event.preventDefault();
     await uploadFileList(files);
+    return;
   }
+
+  setTimeout(syncComposerAutoGrowFallback, 0);
 });
 
-els.composer.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  els.composer.classList.add("drag-over");
-});
-els.composer.addEventListener("dragleave", () => els.composer.classList.remove("drag-over"));
-els.composer.addEventListener("drop", async (e) => {
-  e.preventDefault();
-  els.composer.classList.remove("drag-over");
-  if (e.dataTransfer?.files?.length) {
+let composerDragDepth = 0;
+const dropTarget = els.chatPane || els.composer;
+if (dropTarget) {
+  dropTarget.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    composerDragDepth += 1;
+    els.composer.classList.add("drag-over");
+  });
+  dropTarget.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    els.composer.classList.add("drag-over");
+  });
+  dropTarget.addEventListener("dragleave", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    composerDragDepth = Math.max(0, composerDragDepth - 1);
+    if (composerDragDepth === 0) {
+      els.composer.classList.remove("drag-over");
+    }
+  });
+  dropTarget.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    composerDragDepth = 0;
+    els.composer.classList.remove("drag-over");
     await uploadFileList(e.dataTransfer.files);
-  }
-});
+  });
+}
 
 for (const card of document.querySelectorAll(".starter-card")) {
   card.addEventListener("click", () => {
@@ -1435,30 +3175,136 @@ els.artifactExpandBtn.addEventListener("click", () => {
   setArtifactExpanded(next);
 });
 
-window.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
-  if (els.sidebar.classList.contains("open")) {
-    setDrawerOpen(false);
-  } else if (els.appShell.classList.contains("artifact-expanded")) {
-    setArtifactExpanded(false);
+els.openStudyToolsBtn?.addEventListener("click", () => {
+  setArtifactPaneCollapsed(false);
+});
+
+els.artifactCollapseBtn?.addEventListener("click", () => {
+  setArtifactExpanded(false);
+  setArtifactPaneCollapsed(true);
+});
+
+els.exportTopicBtn?.addEventListener("click", () => {
+  if (!state.activeTopicId) return;
+  setDrawerOpen(false);
+  window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md`;
+});
+
+els.printTopicBtn?.addEventListener("click", () => {
+  if (!state.activeTopicId) return;
+  setDrawerOpen(false);
+  window.print();
+});
+
+els.artifactPrintBtn?.addEventListener("click", () => {
+  if (!state.activePreviewPath) return;
+  if (els.artifactFrame.contentWindow && state.activePreviewPath.startsWith("artifacts/")) {
+    els.artifactFrame.contentWindow.postMessage({ type: "study-studio:print" }, "*");
+  } else {
+    showToast("Open a practice test or study tool to print it.");
   }
 });
 
-els.artifactReloadBtn.addEventListener("click", () => {
-  if (state.activePreviewPath) {
-    state.artifactContext = "";
-    els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now());
-  }
+const ARTIFACT_CREATE_PROMPTS = {
+  flashcards: "Build an interactive spaced-repetition flashcards artifact for this topic covering the key definitions, formulas, and common pitfalls from our discussion and uploaded materials.",
+  "study-guide": "Build a clean, printable interactive study guide artifact for this topic with structured summaries, worked examples, and quick self-check questions.",
+  visualizer: "Build an interactive concept visualizer / formula explorer artifact for this topic with intuitive controls so I can experiment with how the concepts behave.",
+};
+
+for (const chipBtn of document.querySelectorAll("[data-create-tool]")) {
+  chipBtn.addEventListener("click", async () => {
+    if (!state.activeTopicId) return;
+    const tool = chipBtn.dataset.createTool;
+    if (tool === "practice-test") {
+      openPracticeTestDialog("");
+      return;
+    }
+    const prompt = ARTIFACT_CREATE_PROMPTS[tool];
+    if (!prompt) return;
+    if (state.turns.length === 0 && state.uploads.length === 0) {
+      els.promptInput.value = prompt;
+      setMobileView("chat");
+      els.promptInput.focus();
+      showToast("Add topic details or press Enter to generate");
+      return;
+    }
+    setMobileView("chat");
+    await sendPrompt(prompt);
+  });
+}
+
+els.artifactReloadBtn.addEventListener("click", async () => {
+  if (!state.activePreviewPath) return;
+  const ok = await confirmLeavePracticeTestIfNeeded(state.activePreviewPath, { isReload: true });
+  if (!ok) return;
+  state.artifactContext = "";
+  state.activeTestDraft = null;
+  els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now());
 });
 
-els.turnList.addEventListener("click", (event) => {
+els.turnList.addEventListener("click", async (event) => {
+  const copyCodeBtn = event.target.closest(".code-copy-btn");
+  if (copyCodeBtn) {
+    const codeEl = copyCodeBtn.closest(".code-block-wrap")?.querySelector("pre code");
+    if (!codeEl) return;
+    const ok = await copyTextToClipboard(codeEl.textContent || "");
+    if (ok) {
+      copyCodeBtn.textContent = "Copied ✓";
+      announceToast("Copied code to clipboard", false);
+      setTimeout(() => { copyCodeBtn.textContent = "Copy"; }, 1600);
+    }
+    return;
+  }
   const btn = event.target.closest(".inline-workspace-link");
   if (!btn) return;
   const relPath = btn.dataset.workspacePath;
   if (!relPath) return;
   const art = state.artifacts.find((a) => a.path === relPath);
-  openPreview(relPath, btn.textContent || relPath, art?.updated_at || Date.now());
-  setMobileView("artifact");
+  const opened = await openPreview(relPath, btn.textContent || relPath, art?.updated_at || Date.now());
+  if (opened) setMobileView("artifact");
+});
+
+window.addEventListener("hashchange", async () => {
+  if (!state.user) return;
+  const hash = readHashState();
+  if (hash.topic && hash.topic !== state.activeTopicId && state.topics.some((t) => t.id === hash.topic)) {
+    await selectTopic(hash.topic, { initialPreview: hash.preview || "", pushHistory: false });
+    return;
+  }
+  if (hash.topic === state.activeTopicId) {
+    if (hash.preview && hash.preview !== state.activePreviewPath) {
+      const art = state.artifacts.find((a) => a.path === hash.preview);
+      const up = state.uploads.find((u) => `uploads/${u.filename}` === hash.preview);
+      if (art) {
+        await openPreview(art.path, art.title, art.updated_at, { skipHash: true });
+      } else if (up) {
+        await openPreview(hash.preview, up.filename, "", { skipHash: true });
+      }
+    } else if (!hash.preview && state.activePreviewPath) {
+      const ok = await confirmLeavePracticeTestIfNeeded("");
+      if (!ok) {
+        syncUrlHash({ replace: true });
+        return;
+      }
+      state.activePreviewPath = "";
+      state.artifactContext = "";
+      state.activeTestDraft = null;
+      els.artifactFrame.hidden = true;
+      els.artifactEmpty.hidden = false;
+      if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
+      els.artifactExpandBtn.hidden = true;
+      els.artifactReloadBtn.hidden = true;
+      setArtifactExpanded(false);
+      setArtifactPaneCollapsed(true);
+    }
+  }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (state.activeTestDraft?.pendingPhotoCount > 0) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
 });
 
 window.addEventListener("message", (event) => {
@@ -1466,6 +3312,34 @@ window.addEventListener("message", (event) => {
   if (!event.data || typeof event.data !== "object") return;
   if (event.data.type === "study-studio:context") {
     state.artifactContext = String(event.data.summary || "").trim().slice(0, 600);
+    return;
+  }
+  if (event.data.type === "study-studio:draft-request") {
+    const slug = String(event.data.slug || "");
+    const saved = loadSavedTestDraft(state.activeTopicId, slug);
+    if (saved) {
+      els.artifactFrame.contentWindow?.postMessage(
+        { type: "study-studio:draft-restore", slug, answers: saved },
+        "*",
+      );
+    }
+    return;
+  }
+  if (event.data.type === "study-studio:draft-state") {
+    const slug = String(event.data.slug || "");
+    const status = String(event.data.status || "");
+    const hasUnsavedDraft = Boolean(event.data.hasUnsavedDraft);
+    const pendingPhotoCount = Math.max(0, Number(event.data.pendingPhotoCount || 0));
+    const answeredCount = Math.max(0, Number(event.data.answeredCount || 0));
+    if (status === "ready") {
+      saveTestDraft(state.activeTopicId, slug, event.data.answers || {});
+      state.activeTestDraft = hasUnsavedDraft
+        ? { topicId: state.activeTopicId, slug, hasUnsavedDraft: true, pendingPhotoCount, answeredCount }
+        : null;
+    } else {
+      clearSavedTestDraft(state.activeTopicId, slug);
+      state.activeTestDraft = null;
+    }
     return;
   }
   if (event.data.type === "study-studio:new-test") {
@@ -1498,28 +3372,50 @@ window.addEventListener("message", (event) => {
   sendPrompt(prompt, { fromArtifact: true });
 });
 
-els.drawerToggle.addEventListener("click", () => setDrawerOpen(true));
-els.drawerClose.addEventListener("click", () => setDrawerOpen(false));
-els.drawerScrim.addEventListener("click", () => setDrawerOpen(false));
-
 for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
   btn.addEventListener("click", () => setMobileView(btn.dataset.mobilePanel));
 }
 
 async function handleLogout() {
   setDrawerOpen(false);
-  await api("/api/auth/logout", { method: "POST" });
+  await flushPendingToastCommit();
+  stopRunningTopicPoll();
+  clearStagedFiles();
+  state.activeTestDraft = null;
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch { /* ignore */ }
   state.user = null;
   window.Sentry?.setUser(null);
   showAuthView();
 }
 
-async function openUsageDialog() {
+async function openUsageDialog(selectedMonth = "") {
   setDrawerOpen(false);
   els.usageTableWrap.textContent = "Loading monthly usage…";
   if (!els.usageDialog.open) els.usageDialog.showModal();
   try {
-    const data = await api("/api/usage/summary");
+    const query = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : "";
+    const data = await api(`/api/usage/summary${query}`);
+    const activeMonth = data.month || selectedMonth || "";
+    const months = Array.isArray(data.available_months) && data.available_months.length
+      ? data.available_months
+      : (activeMonth ? [activeMonth] : []);
+    if (els.usageMonthSelect) {
+      els.usageMonthSelect.replaceChildren();
+      for (const m of months) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = m;
+        els.usageMonthSelect.append(opt);
+      }
+      if (activeMonth) els.usageMonthSelect.value = activeMonth;
+    }
+    if (els.usageExportCsvBtn) {
+      els.usageExportCsvBtn.href = activeMonth
+        ? `/api/usage/export?month=${encodeURIComponent(activeMonth)}`
+        : "/api/usage/export";
+    }
     const table = document.createElement("table");
     table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th><th>Est. Cost</th></tr></thead>";
     const tbody = document.createElement("tbody");
@@ -1563,9 +3459,19 @@ async function openUsageDialog() {
     const limLine = document.createElement("p");
     limLine.className = "usage-footnote";
     limLine.style.margin = "0 0 0.65rem";
-    limLine.textContent = limBits.length
-      ? `${limBits.join(" · ")} (Manage limits in Wake Hub Admin)`
-      : "No monthly API caps set (manage limits in Wake Hub Admin).";
+    const prefixText = limBits.length ? `${limBits.join(" · ")} (` : "No monthly API caps set (";
+    limLine.append(document.createTextNode(prefixText));
+    if (state.wakeOrigin) {
+      const adminLink = document.createElement("a");
+      adminLink.href = `${state.wakeOrigin}/admin`;
+      adminLink.target = "_blank";
+      adminLink.rel = "noopener noreferrer";
+      adminLink.textContent = "Manage limits in Wake Hub Admin ↗";
+      limLine.append(adminLink);
+    } else {
+      limLine.append(document.createTextNode("Manage limits in Wake Hub Admin"));
+    }
+    limLine.append(document.createTextNode(")."));
     els.usageTableWrap.replaceChildren(limLine, table, note);
   } catch (err) {
     const errP = document.createElement("p");
@@ -1578,19 +3484,34 @@ async function openUsageDialog() {
 
 els.logoutBtn.addEventListener("click", handleLogout);
 els.mobileLogoutBtn.addEventListener("click", handleLogout);
-els.adminUsageBtn.addEventListener("click", openUsageDialog);
-els.mobileUsageBtn.addEventListener("click", openUsageDialog);
+els.adminUsageBtn.addEventListener("click", () => openUsageDialog(""));
+els.mobileUsageBtn.addEventListener("click", () => openUsageDialog(""));
+els.usageMonthSelect?.addEventListener("change", () => {
+  openUsageDialog(els.usageMonthSelect.value);
+});
 
 els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = ""; });
 
 async function bootAuthenticated() {
   const me = await api("/api/me");
   state.user = me.user;
+  state.usage = me.usage || null;
+  state.limits = me.limits || null;
+  state.monthlyLimit = me.monthly_limit || 0;
+  state.availableModels = Array.isArray(me.available_models) ? me.available_models : [];
   window.Sentry?.setUser({ id: me.user.id, username: me.user.role });
   state.defaultModel = me.default_model || "";
   state.defaultLevel = me.default_level || "college";
+  const suite = me.suite || {
+    suite_apps: me.suite_apps || [],
+    wake_origin: me.wake_origin || boot.wakeOrigin || "",
+    is_admin: Boolean(me.is_admin || me.user?.role === "admin"),
+  };
+  state.wakeOrigin = String(suite.wake_origin || boot.wakeOrigin || "").trim().replace(/\/+$/, "");
+  renderSuiteSwitcher(suite);
   renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);
+  renderMemberQuota();
   els.authView.hidden = true;
   els.appShell.hidden = false;
   const badgeText = `${me.user.name} (${me.user.role})`;
@@ -1604,16 +3525,28 @@ async function bootAuthenticated() {
   state.topics = list.topics;
   renderTopicList();
   if (state.topics.length > 0) {
-    await selectTopic(state.topics[0].id);
+    const hash = readHashState();
+    const initialTopic = hash.topic && state.topics.some((t) => t.id === hash.topic)
+      ? hash.topic
+      : state.topics[0].id;
+    const initialPreview = initialTopic === hash.topic ? (hash.preview || "") : "";
+    await selectTopic(initialTopic, { force: true, initialPreview, pushHistory: false });
   } else {
     els.activeTopicTitle.textContent = "";
     els.appShell.classList.remove("has-active-topic");
     updateComposerPlaceholder();
     els.emptyState.hidden = false;
-    els.topicBar.hidden = true;
+    els.topicBar.hidden = false;
     els.chatScroll.hidden = true;
-    els.composer.hidden = true;
+    els.composer.hidden = false;
+    renderPendingAttachments();
+    setArtifactPaneCollapsed(true);
+    syncUrlHash({ replace: true });
   }
+}
+
+for (const node of document.querySelectorAll("form:not([data-auth-form]), input:not([type='hidden']):not([type='file']):not([type='checkbox']):not([type='radio']), textarea")) {
+  disableAutofill(node);
 }
 
 (async () => {

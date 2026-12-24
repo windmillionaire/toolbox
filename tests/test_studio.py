@@ -231,6 +231,7 @@ def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) 
     preview = artifact_client.get(f"/p/{token}/{art_path}")
     assert preview.status_code == 200
     assert "<h1>Exam Review</h1>" in preview.text
+    assert "study-studio:print" in preview.text
     assert preview.headers["x-content-type-options"] == "nosniff"
     assert "frame-ancestors https://study.example.com" in preview.headers["content-security-policy"]
 
@@ -1012,3 +1013,276 @@ def test_auto_workflow_models_and_live_allowlist_usd_limits(tmp_path: Path) -> N
         headers=hdrs,
     ).status_code == 200
     assert runner.seen_models[-1] == "gemini-helium-high"
+
+
+def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.config import derive_suite_app_url, get_suite_apps_for_user
+    from app.db import Database
+
+    assert derive_suite_app_url("https://wake.example.com", "study") == "https://study.example.com"
+    assert derive_suite_app_url("https://wake.example.com/", "focus") == "https://focus.example.com"
+    assert derive_suite_app_url("https://example.com", "study") == ""
+    assert derive_suite_app_url("", "study") == ""
+
+    allow_dir = tmp_path / "allowlists"
+    allow_dir.mkdir(parents=True, exist_ok=True)
+    study_allow = allow_dir / "study.json"
+    study_allow.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "focus.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "travel.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "broken.json").write_text("{not-json", encoding="utf-8")
+    (allow_dir / ".hidden.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
+        encoding="utf-8",
+    )
+
+    admin_suite = get_suite_apps_for_user(
+        email="admin@example.com",
+        allowlist_file=study_allow,
+        wake_origin="https://wake.example.com",
+        current_app_key="study",
+    )
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "study", "travel"]
+    assert admin_suite["is_admin"] is True
+    assert admin_suite["wake_origin"] == "https://wake.example.com"
+    assert [a["current"] for a in admin_suite["suite_apps"]] == [False, True, False]
+
+    student_suite = get_suite_apps_for_user(
+        email="student@example.com",
+        allowlist_file=study_allow,
+        wake_origin="https://wake.example.com",
+        current_app_key="study",
+    )
+    assert [a["key"] for a in student_suite["suite_apps"]] == ["study", "travel"]
+    assert student_suite["is_admin"] is False
+
+    settings = replace(make_settings(tmp_path), allowlist_file=study_allow)
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+
+    # Index HTML exposes wakeOrigin in boot JSON (never hardcoded domain)
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert '"wakeOrigin": "https://wake.example.com"' in idx.text
+
+    # Unauthenticated /api/me must not leak suite apps
+    assert client.get("/api/me").status_code == 401
+
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    student = db.upsert_user(email="student@example.com", name="Student", role="member")
+
+    me_admin = client.get("/api/me", cookies=auth_cookie(settings, admin)).json()
+    assert [a["key"] for a in me_admin["suite_apps"]] == ["focus", "study", "travel"]
+    assert me_admin["suite"]["is_admin"] is True
+    assert me_admin["wake_origin"] == "https://wake.example.com"
+    assert me_admin["is_admin"] is True
+
+    me_student = client.get("/api/me", cookies=auth_cookie(settings, student)).json()
+    assert [a["key"] for a in me_student["suite_apps"]] == ["study", "travel"]
+    assert me_student["suite"]["is_admin"] is False
+    assert me_student["is_admin"] is False
+
+
+def test_delete_artifact_and_practice_test_ownership_and_path_safety(tmp_path: Path) -> None:
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
+    son_cookies = auth_cookie(settings, son)
+    daughter_cookies = auth_cookie(settings, daughter)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic_id = client.post("/api/topics", json={"title": "Linear Algebra"}, cookies=son_cookies, headers=hdrs).json()["topic"]["id"]
+    topic_dir = settings.users_dir / son["id"] / "topics" / topic_id
+    art_dir = topic_dir / "artifacts"
+
+    # Seed directory artifact, single-file HTML artifact, and practice test
+    guide_dir = art_dir / "eigen-guide"
+    guide_dir.mkdir(parents=True, exist_ok=True)
+    (guide_dir / "index.html").write_text("<h1>Eigenvalues</h1>", encoding="utf-8")
+    (guide_dir / "meta.json").write_text(json.dumps({"title": "Eigen Guide", "kind": "study-guide"}), encoding="utf-8")
+    (art_dir / "cheatsheet.html").write_text("<h1>Sheet</h1>", encoding="utf-8")
+
+    pt_dir = art_dir / "practice-test-1"
+    pt_dir.mkdir(parents=True, exist_ok=True)
+    (pt_dir / "index.html").write_text("<h1>Test 1</h1>", encoding="utf-8")
+    (pt_dir / "meta.json").write_text(json.dumps({"title": "Practice Test 1", "kind": "practice-test"}), encoding="utf-8")
+
+    # Missing CSRF rejected
+    assert client.delete(f"/api/topics/{topic_id}/artifacts/eigen-guide", cookies=son_cookies).status_code == 403
+
+    # Other user cannot delete artifacts or practice tests
+    assert client.delete(f"/api/topics/{topic_id}/artifacts/eigen-guide", cookies=daughter_cookies, headers=hdrs).status_code == 404
+    assert client.delete(f"/api/topics/{topic_id}/practice-tests/practice-test-1", cookies=daughter_cookies, headers=hdrs).status_code == 404
+
+    # Invalid slugs / path traversal rejected
+    assert client.delete(f"/api/topics/{topic_id}/artifacts/.hidden", cookies=son_cookies, headers=hdrs).status_code == 400
+    assert client.delete(f"/api/topics/{topic_id}/artifacts/foo..bar", cookies=son_cookies, headers=hdrs).status_code == 400
+    assert client.delete(f"/api/topics/{topic_id}/practice-tests/eigen-guide", cookies=son_cookies, headers=hdrs).status_code == 400
+
+    # Owner deletes directory artifact, single HTML artifact, and practice test
+    del_guide = client.delete(f"/api/topics/{topic_id}/artifacts/eigen-guide", cookies=son_cookies, headers=hdrs)
+    assert del_guide.status_code == 200
+    assert not guide_dir.exists()
+    assert {a["slug"] for a in del_guide.json()["artifacts"]} == {"cheatsheet", "practice-test-1"}
+
+    del_sheet = client.delete(f"/api/topics/{topic_id}/artifacts/cheatsheet", cookies=son_cookies, headers=hdrs)
+    assert del_sheet.status_code == 200
+    assert not (art_dir / "cheatsheet.html").exists()
+
+    del_pt = client.delete(f"/api/topics/{topic_id}/practice-tests/practice-test-1", cookies=son_cookies, headers=hdrs)
+    assert del_pt.status_code == 200
+    assert not pt_dir.exists()
+    assert del_pt.json()["artifacts"] == []
+
+    # Deleting again returns 404
+    assert client.delete(f"/api/topics/{topic_id}/practice-tests/practice-test-1", cookies=son_cookies, headers=hdrs).status_code == 404
+
+
+def test_topic_markdown_export_user_export_and_usage_month_csv(tmp_path: Path) -> None:
+    from app.db import Database, current_month_prefix
+
+    settings = make_settings(tmp_path)
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+    db = Database(settings.db_path)
+
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    son_topic = client.post(
+        "/api/topics",
+        json={"title": "Organic Chem", "description": "Chapters 4-6 mechanisms", "level": "college"},
+        cookies=auth_cookie(settings, son),
+        headers=hdrs,
+    ).json()["topic"]
+    daughter_topic = client.post(
+        "/api/topics",
+        json={"title": "World History"},
+        cookies=auth_cookie(settings, daughter),
+        headers=hdrs,
+    ).json()["topic"]
+
+    # Stream one turn so transcript & usage exist
+    turn_res = client.post(
+        f"/api/topics/{son_topic['id']}/turns",
+        json={"prompt": "Explain SN1 vs SN2 reactions"},
+        cookies=auth_cookie(settings, son),
+        headers=hdrs,
+    )
+    assert turn_res.status_code == 200
+    assert '"model":' in turn_res.text
+
+    # Unauthenticated blocked
+    assert client.get(f"/api/topics/{son_topic['id']}/export").status_code == 401
+    assert client.get("/api/export").status_code == 401
+    assert client.get("/api/usage/export").status_code == 401
+
+    # Cross-user isolation on topic export
+    assert client.get(f"/api/topics/{son_topic['id']}/export", cookies=auth_cookie(settings, daughter)).status_code == 404
+
+    # Markdown transcript export
+    md_res = client.get(f"/api/topics/{son_topic['id']}/export?format=md", cookies=auth_cookie(settings, son))
+    assert md_res.status_code == 200
+    assert "text/markdown" in md_res.headers["content-type"]
+    assert md_res.headers["cache-control"] == "no-store"
+    assert "attachment; filename=\"study-organic-chem-" in md_res.headers["content-disposition"]
+    assert "# Organic Chem" in md_res.text
+    assert "Chapters 4-6 mechanisms" in md_res.text
+    assert "Explain SN1 vs SN2 reactions" in md_res.text
+    assert "Problem 2" in md_res.text
+
+    # User-scoped JSON export contains only caller's topics
+    export_res = client.get("/api/export?format=json", cookies=auth_cookie(settings, son))
+    assert export_res.status_code == 200
+    assert export_res.headers["cache-control"] == "no-store"
+    env = export_res.json()
+    assert env["schema_version"] == 1
+    assert env["app"] == "study"
+    assert env["user"]["email"] == "son@example.com"
+    exported_ids = [t["id"] for t in env["data"]["topics"]]
+    assert son_topic["id"] in exported_ids
+    assert daughter_topic["id"] not in exported_ids
+
+    # Admin usage month selector & CSV export
+    month = current_month_prefix()
+    assert client.get("/api/usage/export", cookies=auth_cookie(settings, son)).status_code == 403
+    assert client.get("/api/usage/summary?month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
+    assert client.get("/api/usage/export?month=bad", cookies=auth_cookie(settings, admin)).status_code == 400
+
+    summary = client.get(f"/api/usage/summary?month={month}", cookies=auth_cookie(settings, admin)).json()
+    assert summary["month"] == month
+    assert month in summary["available_months"]
+
+    csv_res = client.get(f"/api/usage/export?month={month}", cookies=auth_cookie(settings, admin))
+    assert csv_res.status_code == 200
+    assert "text/csv" in csv_res.headers["content-type"]
+    assert f'filename="study-usage-{month}.csv"' in csv_res.headers["content-disposition"]
+    assert "month,email,name,role,turns" in csv_res.text
+    assert f"{month},son@example.com,Son,member,1," in csv_res.text
+
+
+def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
+    from app.db import Database
+    from app.main import infer_topic_title
+
+    assert infer_topic_title("Can you please explain Integration by Parts for Exam 2?") == "Integration by Parts for Exam 2"
+    assert infer_topic_title("# Linear Algebra Eigenvalues\nHere are my notes from week 4") == "Linear Algebra Eigenvalues"
+    assert infer_topic_title("", ["Organic_Chem_Midterm_2.pdf"]) == "Organic Chem Midterm 2"
+    assert infer_topic_title("", ["pasted-image-12345.png"]) == "Study Session"
+
+    settings = make_settings(tmp_path)
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    # Auto-create topic from prompt without explicit title
+    t1 = client.post(
+        "/api/topics",
+        json={"prompt": "Help me review Taylor series convergence tests."},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert t1.status_code == 200
+    assert t1.json()["topic"]["title"] == "Taylor series convergence tests"
+
+    # Auto-create topic from uploaded filename when prompt is blank
+    t2 = client.post(
+        "/api/topics",
+        json={"filenames": ["physics_ch4_kinematics.pdf"]},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert t2.status_code == 200
+    assert t2.json()["topic"]["title"] == "Physics Ch4 Kinematics"
+
+    # Stage 3 asset version & landing composer smoke check
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert "/static/styles.css?v=4" in idx.text
+    assert "/static/app.js?v=4" in idx.text
+    assert 'id="composer" class="composer" autocomplete="off">' in idx.text
+    assert 'id="attachment-quick-actions"' in idx.text
