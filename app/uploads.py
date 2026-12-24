@@ -10,6 +10,8 @@ from typing import Any
 import pillow_heif
 from PIL import Image, ImageOps
 
+from app.practice_tests import PRACTICE_TEST_KIND, summarize_test_weakness
+
 pillow_heif.register_heif_opener()
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -99,6 +101,53 @@ def save_upload(topic_dir: Path, original_name: str, raw: bytes) -> tuple[str, s
     return candidate, mime, len(payload)
 
 
+def _hydrate_practice_test_meta(test_dir: Path, raw_meta: dict[str, Any]) -> dict[str, Any]:
+    tm = dict(raw_meta)
+    has_weakness = isinstance(tm.get("focus_areas"), list) and isinstance(tm.get("missed_tags"), dict)
+    if has_weakness:
+        return tm
+
+    res_file = test_dir / "results.json"
+    test_file = test_dir / "test.json"
+    if not res_file.is_file():
+        tm.setdefault("focus_areas", [])
+        tm.setdefault("missed_tags", {})
+        tm.setdefault("missed_count", None)
+        return tm
+
+    try:
+        results = json.loads(res_file.read_text(encoding="utf-8"))
+        test_data = json.loads(test_file.read_text(encoding="utf-8")) if test_file.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        tm.setdefault("focus_areas", [])
+        tm.setdefault("missed_tags", {})
+        tm.setdefault("missed_count", None)
+        return tm
+
+    if not isinstance(results, dict):
+        tm.setdefault("focus_areas", [])
+        tm.setdefault("missed_tags", {})
+        tm.setdefault("missed_count", None)
+        return tm
+
+    focus_areas, missed_tags, missed_count = summarize_test_weakness(
+        test_data if isinstance(test_data, dict) else {},
+        results,
+    )
+    tm["focus_areas"] = focus_areas
+    tm["missed_tags"] = missed_tags
+    tm["missed_count"] = missed_count
+    if not tm.get("graded_at") and results.get("graded_at"):
+        tm["graded_at"] = results["graded_at"]
+    if tm.get("percent") is None and results.get("percent") is not None:
+        tm["percent"] = results["percent"]
+    if tm.get("earned_points") is None and results.get("earned_points") is not None:
+        tm["earned_points"] = results["earned_points"]
+    if tm.get("total_points") is None and results.get("total_points") is not None:
+        tm["total_points"] = results["total_points"]
+    return tm
+
+
 def discover_artifacts(topic_dir: Path) -> list[dict[str, Any]]:
     artifacts_dir = topic_dir / "artifacts"
     if not artifacts_dir.is_dir():
@@ -128,7 +177,11 @@ def discover_artifacts(topic_dir: Path) -> list[dict[str, Any]]:
                 "updated_at": index_file.stat().st_mtime,
             }
             if isinstance(meta.get("test_meta"), dict):
-                item["test_meta"] = meta["test_meta"]
+                item["test_meta"] = (
+                    _hydrate_practice_test_meta(child, meta["test_meta"])
+                    if item["kind"] == PRACTICE_TEST_KIND
+                    else meta["test_meta"]
+                )
             items.append(item)
         elif child.is_file() and child.suffix.lower() == ".html":
             items.append({

@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Study Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e4e79'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='19' font-weight='700' fill='%23ffffff'%3ES%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script
@@ -119,12 +119,12 @@
         <section class="sidebar-section">
           <h2 class="section-label">Topics</h2>
           <div class="topic-search-wrap">
-            <label for="topic-search-input" class="visually-hidden">Search topics</label>
+            <label for="topic-search-input" class="visually-hidden">Search topics, messages, and files</label>
             <input
               id="topic-search-input"
               type="search"
               class="topic-search-input"
-              placeholder="Search topics…"
+              placeholder="Search topics, Q&As, files…"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -133,6 +133,7 @@
             >
           </div>
           <ul id="topic-list" class="topic-list"></ul>
+          <div id="search-results-panel" class="search-results-panel" aria-live="polite" hidden></div>
         </section>
 
         <div id="sidebar-active-topic-group" class="sidebar-topic-group" hidden>
@@ -153,11 +154,36 @@
               <h2 class="section-label">Practice Tests</h2>
               <button id="new-test-btn" type="button" class="text-btn">+ New Test</button>
             </div>
+            <div id="sidebar-test-mastery" class="test-mastery-strip" hidden></div>
             <ul id="sidebar-test-list" class="artifact-sidebar-list"></ul>
           </section>
 
           <section id="sidebar-artifacts-section" class="sidebar-section">
-            <h2 class="section-label">Artifacts</h2>
+            <div class="section-row">
+              <h2 class="section-label">Artifacts</h2>
+              <button id="new-artifact-btn" type="button" class="text-btn" popovertarget="new-artifact-popover">+ New</button>
+            </div>
+            <div id="new-artifact-popover" class="suite-popover new-artifact-popover" popover="auto" aria-label="Create study artifact">
+              <div class="suite-popover-header">Create Study Tool</div>
+              <div class="new-artifact-list">
+                <button type="button" class="new-artifact-option" data-create-tool="formula-sheet">
+                  <strong>Formula / Cheat Sheet</strong>
+                  <span>Compact printable reference of key formulas &amp; rules</span>
+                </button>
+                <button type="button" class="new-artifact-option" data-create-tool="flashcards">
+                  <strong>Flashcards</strong>
+                  <span>Spaced-repetition active recall deck</span>
+                </button>
+                <button type="button" class="new-artifact-option" data-create-tool="study-guide">
+                  <strong>Study Guide</strong>
+                  <span>Structured summary, worked examples &amp; self-checks</span>
+                </button>
+                <button type="button" class="new-artifact-option" data-create-tool="visualizer">
+                  <strong>Visualizer</strong>
+                  <span>Interactive graph or formula explorer</span>
+                </button>
+              </div>
+            </div>
             <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
           </section>
 
@@ -215,7 +241,24 @@
               </select>
             </label>
           </div>
-          <button id="open-study-tools-btn" type="button" class="ghost-btn small desktop-only open-tools-btn">Study Tools ▸</button>
+          <div class="topic-bar-right">
+            <button
+              id="pinned-turns-btn"
+              type="button"
+              class="ghost-btn small pinned-turns-btn"
+              popovertarget="pinned-turns-popover"
+              title="Jump to pinned explanations or export pinned cheat sheet"
+              hidden
+            >★ Pinned (<span id="pinned-turns-count" class="num">0</span>)</button>
+            <div id="pinned-turns-popover" class="suite-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
+              <div class="pinned-popover-header">
+                <span class="suite-popover-header">Pinned Explanations</span>
+                <button id="export-pinned-btn" type="button" class="text-btn">Export .md</button>
+              </div>
+              <ul id="pinned-turns-list" class="pinned-turns-list"></ul>
+            </div>
+            <button id="open-study-tools-btn" type="button" class="ghost-btn small desktop-only open-tools-btn">Study Tools ▸</button>
+          </div>
         </div>
 
         <div id="empty-state" class="empty-state">
@@ -307,6 +350,8 @@
         <div class="artifact-header">
           <div id="artifact-tabs" class="artifact-tabs"></div>
           <div class="artifact-actions">
+            <button id="artifact-attach-btn" type="button" class="ghost-btn small" title="Attach this uploaded file to your next chat message" hidden>Attach to Chat</button>
+            <a id="artifact-download-btn" class="ghost-btn small" download hidden>Download</a>
             <button id="artifact-print-btn" type="button" class="ghost-btn small" title="Print current study tool" hidden>Print</button>
             <button id="artifact-expand-btn" type="button" class="ghost-btn small desktop-only" aria-pressed="false" hidden>Expand</button>
             <button id="artifact-reload-btn" type="button" class="ghost-btn small" hidden>Reload</button>
@@ -319,6 +364,7 @@
             <span class="artifact-create-kicker">Create from this topic…</span>
             <div class="artifact-create-grid">
               <button type="button" class="artifact-chip-btn" data-create-tool="practice-test">Practice Test</button>
+              <button type="button" class="artifact-chip-btn" data-create-tool="formula-sheet">Formula / Cheat Sheet</button>
               <button type="button" class="artifact-chip-btn" data-create-tool="flashcards">Flashcards</button>
               <button type="button" class="artifact-chip-btn" data-create-tool="study-guide">Study Guide</button>
               <button type="button" class="artifact-chip-btn" data-create-tool="visualizer">Visualizer</button>
@@ -336,6 +382,12 @@
       </section>
     </div>
     <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+    <div id="selection-ask-popover" class="selection-ask-popover" role="toolbar" focusgroup="toolbar wrap" aria-label="Ask tutor about selection" hidden>
+      <button type="button" class="selection-ask-btn" data-sel-action="simpler">Explain simpler</button>
+      <button type="button" class="selection-ask-btn" data-sel-action="example">Example</button>
+      <button type="button" class="selection-ask-btn" data-sel-action="quiz">Quiz me</button>
+      <button type="button" class="selection-ask-btn" data-sel-action="quote">Quote</button>
+    </div>
   </div>
 
   <!-- Native New/Rename Topic Dialog -->
@@ -437,6 +489,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>

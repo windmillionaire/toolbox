@@ -1279,10 +1279,517 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert t2.status_code == 200
     assert t2.json()["topic"]["title"] == "Physics Ch4 Kinematics"
 
-    # Stage 3 asset version & landing composer smoke check
+    # Stage 3+ asset version & UI smoke check
     idx = client.get("/")
     assert idx.status_code == 200
-    assert "/static/styles.css?v=4" in idx.text
-    assert "/static/app.js?v=4" in idx.text
+    assert "/static/styles.css?v=5" in idx.text
+    assert "/static/app.js?v=5" in idx.text
     assert 'id="composer" class="composer" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
+    assert 'id="sidebar-test-mastery"' in idx.text
+    assert 'id="new-artifact-popover"' in idx.text
+    assert 'data-create-tool="formula-sheet"' in idx.text
+    assert 'id="pinned-turns-popover"' in idx.text
+    assert 'id="selection-ask-popover"' in idx.text
+    assert 'id="search-results-panel"' in idx.text
+    assert 'id="artifact-attach-btn"' in idx.text
+    assert 'id="artifact-download-btn"' in idx.text
+
+
+def test_st1_retake_missed_and_all_zero_token_and_ownership(tmp_path: Path) -> None:
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    runner = PracticeTestAgentRunner()
+    studio_client = TestClient(create_studio_app(settings, runner=runner))
+    artifact_client = TestClient(create_artifact_app(settings))
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
+    son_cookies = auth_cookie(settings, son)
+    daughter_cookies = auth_cookie(settings, daughter)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic_id = studio_client.post(
+        "/api/topics",
+        json={"title": "Calculus II"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).json()["topic"]["id"]
+
+    # Generate Practice Test #1 (q1 u-sub, q2 partial fractions)
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 5},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 200
+
+    # Retake missed before grading -> 400
+    ungraded = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "missed"},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert ungraded.status_code == 400
+
+    # Submit & grade Test #1 (q1 correct, q2 partial)
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/submit",
+        json={"answers": {"q1": {"choice": "A", "text": "", "photos": []}, "q2": {"choice": "", "text": "attempt", "photos": []}}},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 200
+
+    calls_before_retake = len(runner.calls)
+
+    # CSRF & ownership isolation checks
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "missed"},
+        cookies=son_cookies,
+    ).status_code == 403
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "missed"},
+        cookies=daughter_cookies,
+        headers=hdrs,
+    ).status_code == 404
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/not-valid/retake",
+        json={"mode": "missed"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 400
+    assert studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "bogus"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 400
+
+    # Instant zero-token retake of missed questions
+    retake_res = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "missed"},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert retake_res.status_code == 200
+    assert len(runner.calls) == calls_before_retake  # zero LLM calls / zero tokens!
+    payload = retake_res.json()
+    assert payload["slug"] == "practice-test-2"
+    assert payload["path"] == "artifacts/practice-test-2/index.html"
+    assert payload["question_count"] == 1
+    assert payload["mode"] == "missed"
+    assert payload["source_slug"] == "practice-test-1"
+
+    # Original graded test #1 remains untouched, and new test #2 only contains q2 (partial fractions)
+    t2_json = json.loads(
+        (settings.users_dir / son["id"] / "topics" / topic_id / "artifacts" / "practice-test-2" / "test.json").read_text(encoding="utf-8")
+    )
+    assert len(t2_json["questions"]) == 1
+    assert t2_json["questions"][0]["topic_tag"] == "partial fractions"
+    assert t2_json["questions"][0]["id"] == "q1"
+
+    # Rendered ready HTML hides answer keys & includes St2 Exam Mode controls
+    t2_html = artifact_client.get(f"/p/{payload['artifact_token']}/{payload['path']}")
+    assert t2_html.status_code == 200
+    assert "SECRET_KEY_Q2" not in t2_html.text
+    assert "SECRET_RUBRIC_Q2" not in t2_html.text
+    assert "exam-timer" in t2_html.text
+    assert "question-navigator" in t2_html.text
+    assert "Flag" in t2_html.text
+    assert "Hint" in t2_html.text
+
+    # Retake all copies all 2 questions cleanly
+    retake_all = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/retake",
+        json={"mode": "all"},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert retake_all.status_code == 200
+    assert retake_all.json()["slug"] == "practice-test-3"
+    assert retake_all.json()["question_count"] == 2
+    assert len(runner.calls) == calls_before_retake
+
+    # 100% perfect score test cannot retake missed -> 400
+    perfect_dir = settings.users_dir / son["id"] / "topics" / topic_id / "artifacts" / "practice-test-4"
+    perfect_dir.mkdir(parents=True, exist_ok=True)
+    (perfect_dir / "test.json").write_text(
+        json.dumps({
+            "title": "Practice Test 4",
+            "estimated_minutes": 10,
+            "questions": [{"id": "q1", "type": "short_answer", "points": 10, "prompt": "2+2?", "answer_key": "4"}],
+        }),
+        encoding="utf-8",
+    )
+    (perfect_dir / "results.json").write_text(
+        json.dumps({
+            "earned_points": 10,
+            "total_points": 10,
+            "percent": 100,
+            "questions": [{"id": "q1", "earned_points": 10, "max_points": 10, "status": "correct"}],
+        }),
+        encoding="utf-8",
+    )
+    perfect_retake = studio_client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-4/retake",
+        json={"mode": "missed"},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert perfect_retake.status_code == 400
+
+
+def test_st2_exam_mode_html_smoke_ready_and_graded(tmp_path: Path) -> None:
+    from app.practice_tests import render_practice_test_html
+
+    sample_test = {
+        "title": "Practice Test 1: Integration",
+        "instructions": "Work neatly.",
+        "estimated_minutes": 20,
+        "total_points": 30,
+        "questions": [
+            {"id": "q1", "type": "multiple_choice", "points": 10, "topic_tag": "u-sub", "prompt": "Q1", "choices": [{"id": "A", "text": "Opt A"}], "answer_key": "A", "rubric": "R1"},
+            {"id": "q2", "type": "free_response", "points": 20, "topic_tag": "parts", "prompt": "Q2", "choices": [], "answer_key": "K2", "rubric": "R2"},
+        ],
+    }
+    sample_results = {
+        "earned_points": 10,
+        "total_points": 30,
+        "percent": 33,
+        "summary": "Review integration by parts.",
+        "strengths": ["u-sub"],
+        "focus_areas": ["parts"],
+        "questions": [
+            {"id": "q1", "earned_points": 10, "max_points": 10, "status": "correct", "feedback": "Good", "solution": "Sol 1"},
+            {"id": "q2", "earned_points": 0, "max_points": 20, "status": "incorrect", "feedback": "Try u=x", "solution": "Sol 2"},
+        ],
+    }
+
+    ready_html = render_practice_test_html(
+        slug="practice-test-1",
+        test_number=1,
+        status="ready",
+        test_data=sample_test,
+    )
+    assert "exam-timer" in ready_html
+    assert "timer-toggle-btn" in ready_html
+    assert "timer-reset-btn" in ready_html
+    assert "question-navigator" in ready_html
+    assert "flag-btn" in ready_html
+    assert "hint-btn" in ready_html
+    assert "study-studio:prompt" in ready_html
+
+    graded_html = render_practice_test_html(
+        slug="practice-test-1",
+        test_number=1,
+        status="graded",
+        test_data=sample_test,
+        submission={"answers": {"q1": {"choice": "A", "text": "", "photos": []}, "q2": {"choice": "", "text": "", "photos": []}}},
+        results=sample_results,
+    )
+    assert "study-studio:retake-test" in graded_html
+    assert "Retake Missed" in graded_html
+    assert "missed-only-toggle" in graded_html
+    assert "Missed only" in graded_html
+
+
+def test_st4_mastery_trend_meta_and_legacy_fallback(tmp_path: Path) -> None:
+    from app.db import Database
+    from app.uploads import discover_artifacts
+
+    settings = make_settings(tmp_path)
+    runner = PracticeTestAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic_id = client.post("/api/topics", json={"title": "Calc"}, cookies=cookies, headers=hdrs).json()["topic"]["id"]
+    topic_dir = settings.users_dir / son["id"] / "topics" / topic_id
+
+    # Generate & grade Test #1 via API -> fresh meta.json includes focus_areas & missed_tags
+    assert client.post(
+        f"/api/topics/{topic_id}/tests/generate",
+        json={"question_count": 5},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 200
+    assert client.post(
+        f"/api/topics/{topic_id}/tests/practice-test-1/submit",
+        json={"answers": {"q1": {"choice": "A", "text": "", "photos": []}, "q2": {"choice": "", "text": "x", "photos": []}}},
+        cookies=cookies,
+        headers=hdrs,
+    ).status_code == 200
+
+    # Create a legacy graded test #2 whose meta.json does NOT have focus_areas or missed_tags
+    legacy_dir = topic_dir / "artifacts" / "practice-test-2"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "index.html").write_text("<h1>Legacy Test</h1>", encoding="utf-8")
+    (legacy_dir / "meta.json").write_text(
+        json.dumps({
+            "title": "Practice Test 2: Legacy",
+            "summary": "Score: 60% · Graded",
+            "kind": "practice-test",
+            "test_meta": {
+                "slug": "practice-test-2",
+                "test_number": 2,
+                "status": "graded",
+                "question_count": 2,
+                "total_points": 20,
+                "earned_points": 12,
+                "percent": 60,
+            },
+        }),
+        encoding="utf-8",
+    )
+    (legacy_dir / "test.json").write_text(
+        json.dumps({
+            "title": "Practice Test 2: Legacy",
+            "questions": [
+                {"id": "q1", "type": "short_answer", "points": 10, "topic_tag": "Chain Rule", "prompt": "P1"},
+                {"id": "q2", "type": "short_answer", "points": 10, "topic_tag": "chain rule", "prompt": "P2"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (legacy_dir / "results.json").write_text(
+        json.dumps({
+            "earned_points": 12,
+            "total_points": 20,
+            "percent": 60,
+            "focus_areas": ["Chain Rule"],
+            "questions": [
+                {"id": "q1", "earned_points": 6, "max_points": 10, "status": "partial"},
+                {"id": "q2", "earned_points": 6, "max_points": 10, "status": "incorrect"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    arts = {a["slug"]: a for a in discover_artifacts(topic_dir)}
+    tm1 = arts["practice-test-1"]["test_meta"]
+    assert tm1["focus_areas"] == ["partial fractions"]
+    assert tm1["missed_tags"] == {"partial fractions": 1}
+    assert tm1["missed_count"] == 1
+
+    tm2 = arts["practice-test-2"]["test_meta"]
+    assert tm2["focus_areas"] == ["Chain Rule"]
+    assert tm2["missed_tags"] == {"Chain Rule": 2}
+    assert tm2["missed_count"] == 2
+
+
+def test_st5_pin_turns_export_pinned_and_isolation(tmp_path: Path) -> None:
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
+    son_cookies = auth_cookie(settings, son)
+    daughter_cookies = auth_cookie(settings, daughter)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic_id = client.post(
+        "/api/topics",
+        json={"title": "Probability"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).json()["topic"]["id"]
+
+    # Create 2 turns
+    assert client.post(
+        f"/api/topics/{topic_id}/turns",
+        json={"prompt": "State Bayes theorem"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 200
+    assert client.post(
+        f"/api/topics/{topic_id}/turns",
+        json={"prompt": "Explain variance"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 200
+
+    turns = client.get(f"/api/topics/{topic_id}", cookies=son_cookies).json()["turns"]
+    assert len(turns) == 2
+    assert all(t["is_pinned"] is False for t in turns)
+    t1_id, t2_id = turns[0]["id"], turns[1]["id"]
+
+    # CSRF & cross-user isolation checks
+    assert client.patch(
+        f"/api/topics/{topic_id}/turns/{t1_id}",
+        json={"is_pinned": True},
+        cookies=son_cookies,
+    ).status_code == 403
+    assert client.patch(
+        f"/api/topics/{topic_id}/turns/{t1_id}",
+        json={"is_pinned": True},
+        cookies=daughter_cookies,
+        headers=hdrs,
+    ).status_code == 404
+    assert client.patch(
+        f"/api/topics/{topic_id}/turns/nonexistent",
+        json={"is_pinned": True},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 404
+
+    # Pin turn 1
+    pinned_res = client.patch(
+        f"/api/topics/{topic_id}/turns/{t1_id}",
+        json={"is_pinned": True},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert pinned_res.status_code == 200
+    assert pinned_res.json()["turn"]["is_pinned"] is True
+
+    # Export pinned_only=1 markdown includes turn 1 and omits turn 2
+    pinned_md = client.get(
+        f"/api/topics/{topic_id}/export?format=md&pinned_only=1",
+        cookies=son_cookies,
+    )
+    assert pinned_md.status_code == 200
+    assert "-pinned-" in pinned_md.headers["content-disposition"]
+    assert "Pinned Cheat Sheet" in pinned_md.text
+    assert "State Bayes theorem" in pinned_md.text
+    assert "Explain variance" not in pinned_md.text
+
+    # Export pinned_only=1 JSON includes only pinned turn
+    pinned_json = client.get(
+        f"/api/topics/{topic_id}/export?format=json&pinned_only=1",
+        cookies=son_cookies,
+    )
+    assert pinned_json.status_code == 200
+    pj = pinned_json.json()
+    assert pj["pinned_only"] is True
+    assert [t["id"] for t in pj["data"]["turns"]] == [t1_id]
+
+    # Cross-user export blocked
+    assert client.get(
+        f"/api/topics/{topic_id}/export?format=md&pinned_only=1",
+        cookies=daughter_cookies,
+    ).status_code == 404
+
+    # Unpin turn 1
+    unpin_res = client.patch(
+        f"/api/topics/{topic_id}/turns/{t1_id}",
+        json={"is_pinned": False},
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert unpin_res.status_code == 200
+    assert unpin_res.json()["turn"]["is_pinned"] is False
+    assert t2_id != t1_id
+
+
+def test_st6_full_text_search_and_st7_upload_download_isolation(tmp_path: Path) -> None:
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    db = Database(settings.db_path)
+
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    daughter = db.upsert_user(email="daughter@example.com", name="Daughter", role="member")
+    son_cookies = auth_cookie(settings, son)
+    daughter_cookies = auth_cookie(settings, daughter)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    son_topic = client.post(
+        "/api/topics",
+        json={"title": "Exam 2 Review", "description": "Linear algebra eigenvectors"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).json()["topic"]
+    daughter_topic = client.post(
+        "/api/topics",
+        json={"title": "Daughter Private Notes", "description": "Secret Bayes proof"},
+        cookies=daughter_cookies,
+        headers=hdrs,
+    ).json()["topic"]
+
+    # Add turns and uploads for both users
+    assert client.post(
+        f"/api/topics/{son_topic['id']}/turns",
+        json={"prompt": "Walk through Bayes_theorem 100% step by step"},
+        cookies=son_cookies,
+        headers=hdrs,
+    ).status_code == 200
+    assert client.post(
+        f"/api/topics/{daughter_topic['id']}/turns",
+        json={"prompt": "Private Bayes derivation for daughter"},
+        cookies=daughter_cookies,
+        headers=hdrs,
+    ).status_code == 200
+
+    up_son = client.post(
+        f"/api/topics/{son_topic['id']}/uploads",
+        files=[("files", ("lab3_bayes_notes.txt", b"Bayes lab content", "text/plain"))],
+        cookies=son_cookies,
+        headers=hdrs,
+    )
+    assert up_son.status_code == 200
+    son_upload = up_son.json()["uploads"][0]
+
+    # Unauthenticated search blocked
+    assert client.get("/api/search?q=Bayes").status_code == 401
+
+    # Short query (<2 chars) returns empty safely
+    short_res = client.get("/api/search?q=B", cookies=son_cookies)
+    assert short_res.status_code == 200
+    assert short_res.json() == {"query": "B", "topics": [], "turns": [], "uploads": []}
+
+    # Search finds son's turn and upload, never leaks daughter's topic or turn
+    res = client.get("/api/search?q=Bayes", cookies=son_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["topics"] == []
+    assert len(data["turns"]) == 1
+    assert data["turns"][0]["topic_id"] == son_topic["id"]
+    assert "Bayes" in data["turns"][0]["snippet"]
+    assert len(data["uploads"]) == 1
+    assert data["uploads"][0]["filename"] == son_upload["filename"]
+    assert all(t["topic_id"] != daughter_topic["id"] for t in data["turns"])
+
+    # LIKE wildcards (% and _) are escaped literally
+    pct_res = client.get("/api/search?q=100%25", cookies=son_cookies)
+    assert pct_res.status_code == 200
+    assert len(pct_res.json()["turns"]) == 1
+    underscore_miss = client.get("/api/search?q=BayesXtheorem", cookies=son_cookies)
+    assert underscore_miss.status_code == 200
+    assert underscore_miss.json()["turns"] == []
+
+    # Topic description search works
+    desc_res = client.get("/api/search?q=eigenvectors", cookies=son_cookies).json()
+    assert len(desc_res["topics"]) == 1
+    assert desc_res["topics"][0]["id"] == son_topic["id"]
+
+    # St7: Authenticated same-origin upload download & cross-user 404 isolation
+    dl_ok = client.get(
+        f"/api/topics/{son_topic['id']}/uploads/{son_upload['id']}/download",
+        cookies=son_cookies,
+    )
+    assert dl_ok.status_code == 200
+    assert dl_ok.content == b"Bayes lab content"
+    assert "attachment;" in dl_ok.headers["content-disposition"]
+    assert dl_ok.headers["cache-control"] == "no-store"
+    assert dl_ok.headers["x-content-type-options"] == "nosniff"
+
+    assert client.get(
+        f"/api/topics/{son_topic['id']}/uploads/{son_upload['id']}/download",
+        cookies=daughter_cookies,
+    ).status_code == 404
+    assert client.get(
+        f"/api/topics/{son_topic['id']}/uploads/{son_upload['id']}/download",
+    ).status_code == 401

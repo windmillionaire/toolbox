@@ -21,7 +21,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -38,6 +38,7 @@ from app.db import Database, current_month_prefix, utc_now
 from app.practice_tests import (
     build_generate_test_prompts,
     build_grade_test_prompts,
+    create_retake_test,
     finalize_generated_test,
     finalize_graded_test,
     is_valid_practice_test_slug,
@@ -168,8 +169,11 @@ def _render_topic_markdown(
     topic: dict[str, Any],
     turns: list[dict[str, Any]],
     uploads: list[dict[str, Any]],
+    *,
+    pinned_only: bool = False,
 ) -> str:
-    lines: list[str] = [f"# {topic['title']}"]
+    heading = f"# {topic['title']} — Pinned Cheat Sheet" if pinned_only else f"# {topic['title']}"
+    lines: list[str] = [heading]
     meta_bits = [f"Level: {topic.get('level') or DEFAULT_STUDY_LEVEL}"]
     if topic.get("updated_at"):
         meta_bits.append(f"Updated: {topic['updated_at']}")
@@ -179,19 +183,19 @@ def _render_topic_markdown(
     if (topic.get("description") or "").strip():
         lines.append("")
         lines.append(f"> {topic['description'].strip()}")
-    if uploads:
+    if uploads and not pinned_only:
         lines.append("")
         lines.append("## Uploaded Files")
         for u in uploads:
             lines.append(f"- `{u['filename']}` ({u.get('original_name') or u['filename']})")
     lines.append("")
-    lines.append("## Conversation")
+    lines.append("## Pinned Explanations & Formulas" if pinned_only else "## Conversation")
     if not turns:
         lines.append("")
-        lines.append("_No turns recorded yet._")
+        lines.append("_No pinned turns yet._" if pinned_only else "_No turns recorded yet._")
     for idx, t in enumerate(turns, start=1):
         lines.append("")
-        header = f"### Turn {idx}"
+        header = f"### Pinned #{idx}" if pinned_only else f"### Turn {idx}"
         if t.get("created_at"):
             header += f" — {t['created_at']}"
         lines.append(header)
@@ -254,6 +258,10 @@ class TurnCreateRequest(BaseModel):
     effort: str | None = None
 
 
+class TurnUpdateRequest(BaseModel):
+    is_pinned: bool
+
+
 class PracticeTestCreateRequest(BaseModel):
     question_count: int = 5
     difficulty: str = "match"
@@ -261,6 +269,10 @@ class PracticeTestCreateRequest(BaseModel):
     focus: str = ""
     model: str | None = None
     effort: str | None = None
+
+
+class PracticeTestRetakeRequest(BaseModel):
+    mode: str = "missed"
 
 
 class PracticeTestAnswerPayload(BaseModel):
@@ -462,6 +474,14 @@ def create_studio_app(
     def list_topics(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
         return {"topics": db.list_topics(user["id"])}
 
+    @app.get("/api/search")
+    def search_content(
+        q: str = Query(default=""),
+        limit: int = Query(default=20, ge=1, le=50),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        return db.search_user_content(user["id"], q, limit=limit)
+
     @app.post("/api/topics", dependencies=[Depends(require_csrf)])
     def create_topic(
         body: TopicCreateRequest,
@@ -598,6 +618,37 @@ def create_studio_app(
             saved.append(rec)
         return {"uploads": saved}
 
+    @app.get("/api/topics/{topic_id}/uploads/{upload_id}/download")
+    def download_upload(
+        topic_id: str,
+        upload_id: str,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> FileResponse:
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        rec = db.get_upload(upload_id, topic_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Upload not found.")
+        uploads_root = (cfg.users_dir / user["id"] / "topics" / topic_id / "uploads").resolve()
+        target = (uploads_root / rec["filename"]).resolve()
+        try:
+            target.relative_to(uploads_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid upload path.") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found on disk.")
+        safe_dl_name = Path(rec.get("original_name") or rec["filename"]).name
+        return FileResponse(
+            target,
+            media_type=rec.get("mime_type") or "application/octet-stream",
+            filename=safe_dl_name,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.delete("/api/topics/{topic_id}/uploads/{upload_id}", dependencies=[Depends(require_csrf)])
     def delete_upload(
         topic_id: str,
@@ -663,25 +714,40 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Practice test not found.")
         return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
 
+    @app.patch("/api/topics/{topic_id}/turns/{turn_id}", dependencies=[Depends(require_csrf)])
+    def patch_turn(
+        topic_id: str,
+        turn_id: str,
+        body: TurnUpdateRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        turn = db.set_turn_pinned(topic_id, turn_id, user["id"], body.is_pinned)
+        if not turn:
+            raise HTTPException(status_code=404, detail="Turn not found.")
+        return {"turn": turn}
+
     @app.get("/api/topics/{topic_id}/export")
     def export_topic(
         topic_id: str,
         export_format: str = Query(default="md", alias="format"),
+        pinned_only: bool = Query(default=False),
         user: dict[str, Any] = Depends(current_user),
     ) -> Response:
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
-        turns = db.list_turns(topic_id)
+        turns = db.list_turns(topic_id, pinned_only=pinned_only)
         uploads = db.list_uploads(topic_id)
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         slug = _slugify_filename(topic["title"], fallback=topic_id)
+        suffix = "-pinned" if pinned_only else ""
         fmt = (export_format or "md").strip().lower()
         if fmt == "json":
             payload = {
                 "schema_version": 1,
                 "app": "study",
                 "exported_at": utc_now(),
+                "pinned_only": pinned_only,
                 "user": {"id": user["id"], "email": user["email"]},
                 "data": {
                     "topic": topic,
@@ -693,19 +759,19 @@ def create_studio_app(
                 content=json.dumps(payload, indent=2, ensure_ascii=False),
                 media_type="application/json; charset=utf-8",
                 headers={
-                    "Content-Disposition": f'attachment; filename="study-{slug}-{today}.json"',
+                    "Content-Disposition": f'attachment; filename="study-{slug}{suffix}-{today}.json"',
                     "Cache-Control": "no-store",
                     "X-Content-Type-Options": "nosniff",
                 },
             )
         if fmt != "md":
             raise HTTPException(status_code=400, detail="Unsupported export format. Use 'md' or 'json'.")
-        md_content = _render_topic_markdown(topic, turns, uploads)
+        md_content = _render_topic_markdown(topic, turns, uploads, pinned_only=pinned_only)
         return Response(
             content=md_content,
             media_type="text/markdown; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="study-{slug}-{today}.md"',
+                "Content-Disposition": f'attachment; filename="study-{slug}{suffix}-{today}.md"',
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
             },
@@ -1067,6 +1133,47 @@ def create_studio_app(
             effort=effort,
             on_complete=_finalize,
         )
+
+    @app.post("/api/topics/{topic_id}/tests/{slug}/retake", dependencies=[Depends(require_csrf)])
+    def retake_practice_test(
+        topic_id: str,
+        slug: str,
+        body: PracticeTestRetakeRequest,
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        if not is_valid_practice_test_slug(slug):
+            raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
+
+        topic = db.get_topic(topic_id, user["id"])
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+
+        topic_dir = ensure_topic_workspace(
+            cfg.users_dir,
+            user["id"],
+            topic_id,
+            topic_title=topic["title"],
+            topic_description=topic["description"],
+            topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+        )
+
+        try:
+            new_slug, meta = create_retake_test(topic_dir, slug, mode=body.mode)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "slug": new_slug,
+            "path": f"artifacts/{new_slug}/index.html",
+            "title": meta["title"],
+            "question_count": meta["test_meta"]["question_count"],
+            "mode": (body.mode or "missed").strip().lower(),
+            "source_slug": slug,
+            "artifacts": discover_artifacts(topic_dir),
+            "artifact_token": signer.sign_artifact_scope(user["id"], topic_id),
+        }
 
     @app.post("/api/topics/{topic_id}/tests/{slug}/submit", dependencies=[Depends(require_csrf)])
     async def submit_practice_test(

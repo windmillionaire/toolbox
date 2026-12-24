@@ -453,6 +453,51 @@ def render_practice_test_html(
     )
 
 
+def summarize_test_weakness(
+    test_data: dict[str, Any] | None,
+    results: dict[str, Any] | None,
+) -> tuple[list[str], dict[str, int], int | None]:
+    """Return (focus_areas, missed_topic_tag_counts, missed_question_count)."""
+    if not isinstance(results, dict):
+        return [], {}, None
+    focus_areas = [str(s).strip() for s in (results.get("focus_areas") or []) if str(s).strip()][:8]
+    tag_by_qid: dict[str, str] = {}
+    if isinstance(test_data, dict):
+        for q in test_data.get("questions") or []:
+            if isinstance(q, dict) and q.get("id"):
+                tag = str(q.get("topic_tag") or q.get("topic") or "").strip()[:80]
+                if tag:
+                    tag_by_qid[str(q["id"])] = tag
+
+    missed_count = 0
+    missed_tags: dict[str, int] = {}
+    canonical_label: dict[str, str] = {}
+    raw_q = results.get("questions")
+    entries: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(raw_q, list):
+        for item in raw_q:
+            if isinstance(item, dict) and item.get("id"):
+                entries.append((str(item["id"]), item))
+    elif isinstance(raw_q, dict):
+        for qid, item in raw_q.items():
+            if isinstance(item, dict):
+                entries.append((str(qid), item))
+
+    for qid, entry in entries:
+        status = str(entry.get("status") or "").strip().lower()
+        if status == "correct":
+            continue
+        missed_count += 1
+        tag = tag_by_qid.get(qid, "")
+        if not tag:
+            continue
+        key = tag.lower()
+        label = canonical_label.setdefault(key, tag)
+        missed_tags[label] = missed_tags.get(label, 0) + 1
+
+    return focus_areas, missed_tags, missed_count
+
+
 def _write_test_files(
     *,
     test_dir: Path,
@@ -465,6 +510,7 @@ def _write_test_files(
 ) -> dict[str, Any]:
     q_count = len(test_data.get("questions") or [])
     total_pts = test_data.get("total_points", 0)
+    focus_areas, missed_tags, missed_count = summarize_test_weakness(test_data, results)
 
     if status == "graded" and results is not None:
         summary = f"Score: {results['percent']}% ({results['earned_points']}/{results['total_points']}) · Graded"
@@ -487,6 +533,10 @@ def _write_test_files(
             "total_points": total_pts,
             "earned_points": results["earned_points"] if results else None,
             "percent": results["percent"] if results else None,
+            "focus_areas": focus_areas,
+            "missed_tags": missed_tags,
+            "missed_count": missed_count,
+            "graded_at": results.get("graded_at") if results else None,
         },
     }
     (test_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -500,6 +550,105 @@ def _write_test_files(
     )
     (test_dir / "index.html").write_text(html, encoding="utf-8")
     return meta
+
+
+def create_retake_test(
+    topic_dir: Path,
+    source_slug: str,
+    *,
+    mode: str = "missed",
+) -> tuple[str, dict[str, Any]]:
+    clean_mode = (mode or "missed").strip().lower()
+    if clean_mode not in {"missed", "all"}:
+        raise ValueError("Invalid retake mode. Use 'missed' or 'all'.")
+
+    src_dir = topic_dir / "artifacts" / source_slug
+    src_test_file = src_dir / "test.json"
+    if not src_test_file.is_file():
+        raise FileNotFoundError(f"Practice test '{source_slug}' not found.")
+
+    src_num = test_number_from_slug(source_slug)
+    src_test = normalize_test_data(
+        json.loads(src_test_file.read_text(encoding="utf-8")),
+        test_number=src_num,
+    )
+
+    src_questions = list(src_test.get("questions") or [])
+    if clean_mode == "missed":
+        src_res_file = src_dir / "results.json"
+        if not src_res_file.is_file():
+            raise ValueError("Practice test must be graded before retaking missed questions.")
+        src_results = normalize_results_data(
+            json.loads(src_res_file.read_text(encoding="utf-8")),
+            src_test,
+        )
+        missed_ids = {
+            str(q["id"])
+            for q in (src_results.get("questions") or [])
+            if q.get("status") != "correct"
+        }
+        selected = [q for q in src_questions if q["id"] in missed_ids]
+        if not selected:
+            raise ValueError("No missed questions to retake — you got 100% on this test.")
+    else:
+        selected = src_questions
+        if not selected:
+            raise ValueError("Source practice test has no questions.")
+
+    new_slug, new_num = next_practice_test_slug(topic_dir)
+    new_dir = topic_dir / "artifacts" / new_slug
+    new_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_title = str(src_test.get("title") or f"Practice Test {src_num}").strip()
+    stripped_title = re.sub(
+        r"^(?:Practice\s+Test\s+\d+\s*[:—-]\s*)?(?:Retake(?:\s+Missed)?(?:\s*\(#\d+\))?\s*[—:-]\s*)*",
+        "",
+        raw_title,
+        flags=re.IGNORECASE,
+    ).strip()
+    if clean_mode == "missed":
+        new_title = (
+            f"Practice Test {new_num}: Retake Missed — {stripped_title}"
+            if stripped_title
+            else f"Practice Test {new_num}: Retake Missed (#{src_num})"
+        )
+        instructions = (
+            f"Targeted retake of the {len(selected)} missed or partial-credit question(s) "
+            f"from Practice Test #{src_num}. Solve each cleanly from scratch."
+        )
+    else:
+        new_title = (
+            f"Practice Test {new_num}: Retake — {stripped_title}"
+            if stripped_title
+            else f"Practice Test {new_num}: Retake (#{src_num})"
+        )
+        instructions = src_test.get("instructions") or "Answer each question below."
+
+    ratio = len(selected) / max(1, len(src_questions))
+    est_minutes = max(3, round(int(src_test.get("estimated_minutes") or 15) * ratio))
+
+    retake_questions: list[dict[str, Any]] = []
+    for idx, q in enumerate(selected, start=1):
+        copied = dict(q)
+        copied["id"] = f"q{idx}"
+        if isinstance(q.get("choices"), list):
+            copied["choices"] = [dict(c) for c in q["choices"]]
+        retake_questions.append(copied)
+
+    retake_payload = {
+        "title": new_title,
+        "instructions": instructions,
+        "estimated_minutes": est_minutes,
+        "questions": retake_questions,
+    }
+    (new_dir / "test.json").write_text(
+        json.dumps(retake_payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    meta = finalize_generated_test(topic_dir, new_slug, new_num)
+    if meta is None:
+        raise ValueError("Failed to finalize retake practice test.")
+    return new_slug, meta
 
 
 def finalize_generated_test(topic_dir: Path, slug: str, test_number: int) -> dict[str, Any] | None:
@@ -892,6 +1041,182 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       flex-wrap: wrap;
       flex-shrink: 0;
     }
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+    .exam-timer {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      padding: 0.22rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.82rem;
+    }
+    .exam-timer.running {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    }
+    .exam-timer.low {
+      border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+    }
+    .exam-timer.expired {
+      border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+      background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+    }
+    .timer-readout {
+      font-weight: 700;
+      font-size: 0.86rem;
+      min-inline-size: 3.4rem;
+      text-align: center;
+      color: var(--text);
+    }
+    .exam-timer.expired .timer-readout {
+      color: var(--danger);
+    }
+    .timer-ctrl-btn {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.14rem 0.55rem;
+      font-size: 0.76rem;
+      font-weight: 600;
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+    }
+    .timer-ctrl-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .q-nav {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.65rem 0.85rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .q-nav-pills {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      min-inline-size: 0;
+    }
+    .q-nav-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.22rem;
+      padding: 0.24rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 600;
+      min-block-size: var(--target-size);
+      min-inline-size: 2.3rem;
+    }
+    .q-nav-btn:hover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+    .q-nav-btn.is-answered {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+    }
+    .q-nav-btn.is-flagged {
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
+      background: color-mix(in srgb, var(--warning) 14%, var(--bg));
+    }
+    .q-nav-btn.correct {
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+      background: color-mix(in srgb, var(--success) 12%, var(--bg));
+    }
+    .q-nav-btn.partial {
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--bg));
+    }
+    .q-nav-btn.incorrect {
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+      background: color-mix(in srgb, var(--danger) 12%, var(--bg));
+    }
+    .q-nav-btn.is-filtered-out {
+      opacity: 0.45;
+    }
+    .q-nav-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .filter-toggle-btn {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.24rem 0.68rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      min-block-size: var(--target-size);
+    }
+    .filter-toggle-btn:hover {
+      border-color: var(--accent);
+    }
+    .filter-toggle-btn[aria-pressed="true"] {
+      color: var(--accent-fg);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .q-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+    .flag-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.16rem 0.55rem;
+      font-size: 0.76rem;
+      font-weight: 600;
+      min-block-size: var(--target-size);
+    }
+    .flag-btn:hover {
+      border-color: var(--warning);
+      color: var(--warning);
+    }
+    .flag-btn[aria-pressed="true"] {
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
+      background: color-mix(in srgb, var(--warning) 14%, transparent);
+    }
+    .q-card.is-flagged {
+      border-left: 4px solid var(--warning);
+    }
+    .q-card[hidden] {
+      display: none !important;
+    }
     button {
       font: inherit;
       cursor: pointer;
@@ -1051,7 +1376,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     .answer-textarea {
       display: block;
       width: 100%;
-      font: inherit;
+      font-family: inherit;
       font-size: max(1rem, 1em);
       line-height: 1.5;
       color: var(--text);
@@ -1076,7 +1401,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       .growable-textarea::after,
       .growable-textarea > .answer-textarea {
         grid-area: 1 / 1 / 2 / 2;
-        font: inherit;
+        font-family: inherit;
         font-size: max(1rem, 1em);
         line-height: 1.5;
         padding: 0.65rem 0.8rem;
@@ -1394,6 +1719,10 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         font-size: 11pt;
       }
       .header-actions,
+      .exam-timer,
+      .q-nav,
+      .flag-btn,
+      .hint-btn,
       .submit-bar,
       .photo-controls,
       .photo-rm,
@@ -1478,8 +1807,162 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     const DRAFT_STORAGE_KEY = `study.testDraft.${DATA.slug || "test"}`;
     const draft = {};
     const pendingFiles = {};
+    const flagged = {};
     let submitting = false;
     let draftSaveTimer = null;
+    let missedOnly = false;
+    let timerInterval = null;
+    let timerRunning = false;
+    let timerInitialSec = Math.max(60, Math.round(Number(DATA.test?.estimated_minutes || 15) * 60));
+    let timerRemainingSec = timerInitialSec;
+    let retakeBtnRef = null;
+    let retakeBtnLabel = "";
+    const REDUCED_MOTION = typeof window !== "undefined"
+      && window.matchMedia
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    function formatTimer(totalSec) {
+      const clamped = Math.max(0, Math.floor(totalSec));
+      const hrs = Math.floor(clamped / 3600);
+      const mins = Math.floor((clamped % 3600) / 60);
+      const secs = clamped % 60;
+      const mm = String(mins).padStart(2, "0");
+      const ss = String(secs).padStart(2, "0");
+      return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+
+    function stopExamTimer() {
+      if (timerInterval !== null) {
+        window.clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      timerRunning = false;
+    }
+
+    window.addEventListener("pagehide", stopExamTimer);
+
+    function syncTimerUi() {
+      const wrap = document.getElementById("exam-timer");
+      const readout = document.getElementById("timer-readout");
+      const toggleBtn = document.getElementById("timer-toggle-btn");
+      if (!wrap || !readout || !toggleBtn) return;
+      readout.textContent = formatTimer(timerRemainingSec);
+      wrap.classList.toggle("running", timerRunning && timerRemainingSec > 0);
+      wrap.classList.toggle("low", timerRemainingSec > 0 && timerRemainingSec <= 120);
+      wrap.classList.toggle("expired", timerRemainingSec <= 0);
+      toggleBtn.setAttribute("aria-pressed", timerRunning ? "true" : "false");
+      if (timerRemainingSec <= 0) {
+        toggleBtn.textContent = "Time's up";
+        toggleBtn.disabled = true;
+      } else {
+        toggleBtn.disabled = false;
+        toggleBtn.textContent = timerRunning
+          ? "Pause"
+          : (timerRemainingSec < timerInitialSec ? "Resume" : "Start");
+      }
+    }
+
+    function toggleExamTimer() {
+      if (timerRemainingSec <= 0) return;
+      if (timerRunning) {
+        stopExamTimer();
+      } else {
+        timerRunning = true;
+        timerInterval = window.setInterval(() => {
+          timerRemainingSec = Math.max(0, timerRemainingSec - 1);
+          if (timerRemainingSec <= 0) {
+            stopExamTimer();
+          }
+          syncTimerUi();
+        }, 1000);
+      }
+      syncTimerUi();
+    }
+
+    function resetExamTimer() {
+      stopExamTimer();
+      timerRemainingSec = timerInitialSec;
+      syncTimerUi();
+    }
+
+    function isQuestionAnswered(qid) {
+      const d = draft[qid] || {};
+      const files = pendingFiles[qid] || [];
+      return Boolean((d.choice || "").trim() || (d.text || "").trim() || files.length > 0);
+    }
+
+    function countFlagged() {
+      let n = 0;
+      for (const q of DATA.test?.questions || []) {
+        if (flagged[q.id]) n += 1;
+      }
+      return n;
+    }
+
+    function updateQuestionNav() {
+      if (DATA.status !== "ready") return;
+      const questions = DATA.test?.questions || [];
+      questions.forEach((q, idx) => {
+        const pill = document.getElementById(`q-nav-${q.id}`);
+        if (!pill) return;
+        const answered = isQuestionAnswered(q.id);
+        const isFlagged = Boolean(flagged[q.id]);
+        pill.classList.toggle("is-answered", answered);
+        pill.classList.toggle("is-flagged", isFlagged);
+        const bits = [`Q${idx + 1}`];
+        if (isFlagged) bits.push("⚑");
+        else if (answered) bits.push("✓");
+        pill.textContent = bits.join(" ");
+        const statusParts = [];
+        if (answered) statusParts.push("answered");
+        if (isFlagged) statusParts.push("flagged for review");
+        pill.setAttribute(
+          "aria-label",
+          statusParts.length
+            ? `Jump to Question ${idx + 1} (${statusParts.join(", ")})`
+            : `Jump to Question ${idx + 1} (unanswered)`,
+        );
+      });
+      const summaryEl = document.getElementById("q-nav-summary");
+      if (summaryEl) {
+        const fCount = countFlagged();
+        const aCount = countAnswered();
+        summaryEl.textContent = fCount > 0
+          ? `${aCount}/${questions.length} answered · ${fCount} flagged`
+          : `${aCount}/${questions.length} answered`;
+      }
+    }
+
+    function applyMissedFilter() {
+      if (DATA.status !== "graded") return;
+      const resultsById = new Map((DATA.results?.questions || []).map((r) => [r.id, r]));
+      for (const q of DATA.test?.questions || []) {
+        const res = resultsById.get(q.id);
+        const isCorrect = res?.status === "correct";
+        const card = document.getElementById(`q-card-${q.id}`);
+        if (card) card.hidden = missedOnly && isCorrect;
+        const navBtn = document.getElementById(`q-nav-${q.id}`);
+        if (navBtn) navBtn.classList.toggle("is-filtered-out", missedOnly && isCorrect);
+      }
+      const toggleBtn = document.getElementById("missed-only-toggle");
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-pressed", missedOnly ? "true" : "false");
+      }
+    }
+
+    function jumpToQuestion(qid) {
+      if (DATA.status === "graded" && missedOnly) {
+        const cardCheck = document.getElementById(`q-card-${qid}`);
+        if (cardCheck && cardCheck.hidden) {
+          missedOnly = false;
+          applyMissedFilter();
+        }
+      }
+      const card = document.getElementById(`q-card-${qid}`);
+      if (card) {
+        card.scrollIntoView({ behavior: REDUCED_MOTION ? "auto" : "smooth", block: "start" });
+      }
+    }
 
     function loadLocalDraft() {
       try {
@@ -1847,6 +2330,8 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
 
     async function doSubmit() {
       if (submitting) return;
+      stopExamTimer();
+      syncTimerUi();
       const errEl = document.getElementById("submit-error");
       if (errEl) errEl.textContent = "";
       submitting = true;
@@ -1928,6 +2413,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         btn.disabled = submitting;
         btn.textContent = submitting ? "Submitting & Grading…" : "Submit for Grading";
       }
+      updateQuestionNav();
     }
 
     window.addEventListener("message", (event) => {
@@ -1940,6 +2426,11 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         if (errEl) errEl.textContent = event.data.reason || "Could not submit right now.";
       } else if (event.data.type === "study-studio:draft-restore" && event.data.slug === DATA.slug) {
         applyRestoredDraft(event.data.answers);
+      } else if (event.data.type === "study-studio:retake-failed") {
+        if (retakeBtnRef) {
+          retakeBtnRef.disabled = false;
+          retakeBtnRef.textContent = retakeBtnLabel || "Retake Missed";
+        }
       } else if (event.data.type === "study-studio:print") {
         window.print();
       }
@@ -1972,11 +2463,16 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     }
 
     function render() {
+      stopExamTimer();
       root.replaceChildren();
       const test = DATA.test || { title: "Practice Test", questions: [] };
       const status = DATA.status || "ready";
       const results = DATA.results || null;
       const resultsById = new Map((results?.questions || []).map((r) => [r.id, r]));
+      timerInitialSec = Math.max(60, Math.round(Number(test.estimated_minutes || 15) * 60));
+      timerRemainingSec = timerInitialSec;
+      retakeBtnRef = null;
+      retakeBtnLabel = "";
 
       const header = document.createElement("header");
       header.className = "test-header";
@@ -2007,6 +2503,39 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       const qSpan = document.createElement("span");
       qSpan.textContent = `${(test.questions || []).length} questions · ${test.total_points || 0} pts · ~${test.estimated_minutes || 15} min`;
       metaRow.append(qSpan);
+
+      if (status === "ready") {
+        const timerWrap = document.createElement("div");
+        timerWrap.id = "exam-timer";
+        timerWrap.className = "exam-timer";
+        timerWrap.setAttribute("role", "group");
+        timerWrap.setAttribute("aria-label", "Exam countdown timer");
+
+        const readout = document.createElement("span");
+        readout.id = "timer-readout";
+        readout.className = "timer-readout num";
+        readout.textContent = formatTimer(timerRemainingSec);
+
+        const toggleBtn = document.createElement("button");
+        toggleBtn.id = "timer-toggle-btn";
+        toggleBtn.type = "button";
+        toggleBtn.className = "timer-ctrl-btn";
+        toggleBtn.textContent = "Start";
+        toggleBtn.setAttribute("aria-pressed", "false");
+        toggleBtn.setAttribute("aria-label", "Start or pause exam countdown timer");
+        toggleBtn.addEventListener("click", toggleExamTimer);
+
+        const resetBtn = document.createElement("button");
+        resetBtn.id = "timer-reset-btn";
+        resetBtn.type = "button";
+        resetBtn.className = "timer-ctrl-btn";
+        resetBtn.textContent = "Reset";
+        resetBtn.setAttribute("aria-label", "Reset exam countdown timer");
+        resetBtn.addEventListener("click", resetExamTimer);
+
+        timerWrap.append(readout, toggleBtn, resetBtn);
+        metaRow.append(timerWrap);
+      }
       titleWrap.append(h1, metaRow);
 
       const headerActions = document.createElement("div");
@@ -2107,9 +2636,34 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         }
         const actions = document.createElement("div");
         actions.className = "header-actions";
+        const missedCount = (results.questions || []).filter((r) => r.status !== "correct").length;
+
+        const retakeBtn = document.createElement("button");
+        retakeBtn.type = "button";
+        if (missedCount > 0) {
+          retakeBtn.className = "primary-btn";
+          retakeBtn.textContent = `Retake Missed (${missedCount})`;
+          retakeBtn.title = "Create an instant retake test with only the questions you missed or got partial credit on";
+        } else {
+          retakeBtn.className = "ghost-btn";
+          retakeBtn.textContent = "Retake Full Test";
+          retakeBtn.title = "Create a fresh clean copy of this test to re-solve cold";
+        }
+        retakeBtnLabel = retakeBtn.textContent;
+        retakeBtnRef = retakeBtn;
+        retakeBtn.addEventListener("click", () => {
+          retakeBtn.disabled = true;
+          retakeBtn.textContent = "Creating retake…";
+          window.parent.postMessage({
+            type: "study-studio:retake-test",
+            slug: DATA.slug,
+            mode: missedCount > 0 ? "missed" : "all",
+          }, "*");
+        });
+
         const targetBtn = document.createElement("button");
         targetBtn.type = "button";
-        targetBtn.className = "primary-btn";
+        targetBtn.className = missedCount > 0 ? "ghost-btn" : "primary-btn";
         targetBtn.textContent = (results.focus_areas || []).length
           ? "Generate New Test (Target Weak Areas)"
           : "Generate New Test";
@@ -2125,9 +2679,65 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
             prompt: `Walk me through the questions I missed or lost partial credit on in ${test.title}, one question at a time.`,
           }, "*");
         });
-        actions.append(targetBtn, reviewBtn);
+        actions.append(retakeBtn, targetBtn, reviewBtn);
         banner.append(actions);
         root.append(banner);
+      }
+
+      if ((test.questions || []).length > 0 && (status === "ready" || (status === "graded" && results))) {
+        const nav = document.createElement("nav");
+        nav.id = "question-navigator";
+        nav.className = "q-nav";
+        nav.setAttribute("aria-label", "Question navigator");
+
+        const pillsWrap = document.createElement("div");
+        pillsWrap.className = "q-nav-pills";
+
+        (test.questions || []).forEach((q, idx) => {
+          const pill = document.createElement("button");
+          pill.id = `q-nav-${q.id}`;
+          pill.type = "button";
+          pill.className = "q-nav-btn num";
+          if (status === "graded" && results) {
+            const qRes = resultsById.get(q.id);
+            const st = qRes?.status || "incorrect";
+            const icon = st === "correct" ? "✓" : st === "partial" ? "◐" : "✗";
+            pill.classList.add(st);
+            pill.textContent = `Q${idx + 1} ${icon}`;
+            pill.setAttribute("aria-label", `Jump to Question ${idx + 1} (${st})`);
+          } else {
+            pill.textContent = `Q${idx + 1}`;
+            pill.setAttribute("aria-label", `Jump to Question ${idx + 1}`);
+          }
+          pill.addEventListener("click", () => jumpToQuestion(q.id));
+          pillsWrap.append(pill);
+        });
+
+        const navMeta = document.createElement("div");
+        navMeta.className = "q-nav-meta";
+        if (status === "ready") {
+          const summaryEl = document.createElement("span");
+          summaryEl.id = "q-nav-summary";
+          summaryEl.className = "num";
+          navMeta.append(summaryEl);
+        } else if (status === "graded" && results) {
+          const missedTotal = (results.questions || []).filter((r) => r.status !== "correct").length;
+          if (missedTotal > 0) {
+            const filterBtn = document.createElement("button");
+            filterBtn.id = "missed-only-toggle";
+            filterBtn.type = "button";
+            filterBtn.className = "filter-toggle-btn";
+            filterBtn.textContent = `Missed only (${missedTotal})`;
+            filterBtn.setAttribute("aria-pressed", missedOnly ? "true" : "false");
+            filterBtn.addEventListener("click", () => {
+              missedOnly = !missedOnly;
+              applyMissedFilter();
+            });
+            navMeta.append(filterBtn);
+          }
+        }
+        nav.append(pillsWrap, navMeta);
+        root.append(nav);
       }
 
       const readonly = status !== "ready";
@@ -2144,7 +2754,8 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         const res = resultsById.get(q.id) || null;
         const saved = DATA.submission?.answers?.[q.id] || {};
         const card = document.createElement("article");
-        card.className = "q-card" + (res ? ` ${res.status}` : "");
+        card.id = `q-card-${q.id}`;
+        card.className = "q-card" + (res ? ` ${res.status}` : "") + (!readonly && flagged[q.id] ? " is-flagged" : "");
 
         const qHead = document.createElement("div");
         qHead.className = "q-head";
@@ -2172,6 +2783,26 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         }
         qHead.append(qMeta);
 
+        const headRight = document.createElement("div");
+        headRight.className = "q-head-right";
+        if (!readonly) {
+          const flagBtn = document.createElement("button");
+          flagBtn.type = "button";
+          flagBtn.className = "flag-btn";
+          flagBtn.setAttribute("aria-pressed", flagged[q.id] ? "true" : "false");
+          flagBtn.textContent = flagged[q.id] ? "⚑ Flagged" : "⚑ Flag";
+          flagBtn.setAttribute("aria-label", `Flag Question ${idx + 1} for review`);
+          flagBtn.addEventListener("click", () => {
+            flagged[q.id] = !flagged[q.id];
+            const isF = Boolean(flagged[q.id]);
+            flagBtn.setAttribute("aria-pressed", isF ? "true" : "false");
+            flagBtn.textContent = isF ? "⚑ Flagged" : "⚑ Flag";
+            card.classList.toggle("is-flagged", isF);
+            updateQuestionNav();
+          });
+          headRight.append(flagBtn);
+        }
+
         const scoreBadge = document.createElement("span");
         if (res) {
           scoreBadge.className = `badge ${res.status}`;
@@ -2181,7 +2812,8 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
           scoreBadge.className = "badge";
           scoreBadge.textContent = `${q.points} pts`;
         }
-        qHead.append(scoreBadge);
+        headRight.append(scoreBadge);
+        qHead.append(headRight);
         card.append(qHead);
 
         const promptEl = document.createElement("div");
@@ -2394,6 +3026,23 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
           });
           qFooter.append(askBtn);
           card.append(qFooter);
+        } else if (!readonly) {
+          const qFooter = document.createElement("div");
+          qFooter.className = "q-footer";
+          const hintBtn = document.createElement("button");
+          hintBtn.type = "button";
+          hintBtn.className = "ghost-btn hint-btn";
+          hintBtn.textContent = "Hint";
+          hintBtn.title = "Get a no-spoiler hint from the tutor in Chat";
+          hintBtn.setAttribute("aria-label", `Get a no-spoiler hint for Question ${idx + 1}`);
+          hintBtn.addEventListener("click", () => {
+            window.parent.postMessage({
+              type: "study-studio:prompt",
+              prompt: `Give me a short, no-spoiler Socratic hint for Question ${idx + 1} (${q.topic_tag || q.id}) on ${test.title}. Do NOT reveal the final answer—just nudge me toward the right first step.`,
+            }, "*");
+          });
+          qFooter.append(hintBtn);
+          card.append(qFooter);
         }
 
         containerEl.append(card);
@@ -2421,6 +3070,9 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         bar.append(left, submitBtn);
         containerEl.append(bar);
         updateSubmitUi();
+        syncTimerUi();
+      } else if (status === "graded" && results) {
+        applyMissedFilter();
       }
       postContext();
       if (status === "ready") {

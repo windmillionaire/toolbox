@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=4";
+import { renderMarkdown } from "/static/markdown.js?v=5";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -40,6 +40,8 @@ const state = {
   pendingAttachments: [],
   stagedFiles: [],
   topicSearchQuery: "",
+  searchResults: null,
+  selectionSnippet: "",
   streaming: false,
   bgRunning: false,
   creatingTopic: false,
@@ -74,15 +76,19 @@ const els = {
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicSearchInput: $("topic-search-input"),
   topicList: $("topic-list"),
+  searchResultsPanel: $("search-results-panel"),
   sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
   sidebarActiveTopicName: $("sidebar-active-topic-name"),
   sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
   exportTopicBtn: $("export-topic-btn"),
   printTopicBtn: $("print-topic-btn"),
   sidebarTestsSection: $("sidebar-tests-section"),
+  sidebarTestMastery: $("sidebar-test-mastery"),
   sidebarTestList: $("sidebar-test-list"),
   newTestBtn: $("new-test-btn"),
   sidebarArtifactsSection: $("sidebar-artifacts-section"),
+  newArtifactBtn: $("new-artifact-btn"),
+  newArtifactPopover: $("new-artifact-popover"),
   sidebarArtifactList: $("sidebar-artifact-list"),
   sidebarFilesSection: $("sidebar-files-section"),
   sidebarUploadBtn: $("sidebar-upload-btn"),
@@ -93,6 +99,11 @@ const els = {
   quotaBarTrack: $("quota-bar-track"),
   quotaBarFill: $("quota-bar-fill"),
   topicBar: $("topic-bar"),
+  pinnedTurnsBtn: $("pinned-turns-btn"),
+  pinnedTurnsCount: $("pinned-turns-count"),
+  pinnedTurnsPopover: $("pinned-turns-popover"),
+  pinnedTurnsList: $("pinned-turns-list"),
+  exportPinnedBtn: $("export-pinned-btn"),
   openStudyToolsBtn: $("open-study-tools-btn"),
   modelSelect: $("model-select"),
   levelSelect: $("level-select"),
@@ -119,6 +130,8 @@ const els = {
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
   artifactTabs: $("artifact-tabs"),
+  artifactAttachBtn: $("artifact-attach-btn"),
+  artifactDownloadBtn: $("artifact-download-btn"),
   artifactPrintBtn: $("artifact-print-btn"),
   artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
@@ -126,6 +139,7 @@ const els = {
   artifactEmpty: $("artifact-empty"),
   artifactCreateChips: $("artifact-create-chips"),
   artifactFrame: $("artifact-frame"),
+  selectionAskPopover: $("selection-ask-popover"),
   mobileArtifactCount: $("mobile-artifact-count"),
   mobileFilesCount: $("mobile-files-count"),
   topicDialog: $("topic-dialog"),
@@ -603,8 +617,81 @@ function mountGoogleSignInButton(slotEl) {
   });
 }
 
+function closePopover(pop) {
+  if (!pop) return;
+  try {
+    if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) {
+      pop.hidePopover();
+    }
+  } catch { /* ignore */ }
+  pop.classList.remove(":popover-open");
+}
+
+function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth = 320 } = {}) {
+  if (!btn || !pop || pop.dataset.anchoredWired === "1") return;
+  pop.dataset.anchoredWired = "1";
+
+  const positionFallback = () => {
+    const r = btn.getBoundingClientRect();
+    const popW = Math.min(maxWidth, window.innerWidth - 16);
+    const rawLeft = alignEnd ? r.right - popW : r.left;
+    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
+    const estH = Math.min(pop.offsetHeight || 220, window.innerHeight - 16);
+    const belowTop = r.bottom + 6;
+    const top = belowTop + estH <= window.innerHeight - 8
+      ? belowTop
+      : Math.max(8, r.top - estH - 6);
+    pop.style.setProperty(`--${cssPrefix}-top`, `${Math.round(top)}px`);
+    pop.style.setProperty(`--${cssPrefix}-left`, `${Math.round(left)}px`);
+  };
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      pop.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener("resize", () => {
+        if (pop.matches(":popover-open")) positionFallback();
+      }, { passive: true });
+    }
+    return;
+  }
+
+  const setOpen = (open) => {
+    pop.classList.toggle(":popover-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) positionFallback();
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!pop.classList.contains(":popover-open"));
+  });
+  document.addEventListener("click", (e) => {
+    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
+      setOpen(false);
+      btn.focus();
+    }
+  });
+}
+
 function showAuthView(errorMsg = "") {
+  selectTopicSeq += 1;
   stopRunningTopicPoll();
+  state.user = null;
+  state.searchResults = null;
+  hideSelectionPopover();
+  if (els.searchResultsPanel) {
+    els.searchResultsPanel.replaceChildren();
+    els.searchResultsPanel.hidden = true;
+  }
+  if (els.pinnedTurnsBtn) els.pinnedTurnsBtn.hidden = true;
+  closePopover(els.pinnedTurnsPopover);
+  closePopover(els.newArtifactPopover);
   els.appShell.hidden = true;
   els.authView.hidden = false;
   if (errorMsg) {
@@ -679,6 +766,7 @@ async function deleteTopicById(topicId, title) {
     await api(`/api/topics/${topicId}`, { method: "DELETE" });
     const deletedActive = topicId === state.activeTopicId;
     if (deletedActive) {
+      selectTopicSeq += 1;
       stopRunningTopicPoll();
       state.activeTopicId = null;
       state.activeTopic = null;
@@ -703,6 +791,7 @@ async function deleteTopicById(topicId, title) {
         }
         state.artifacts = [];
         state.uploads = [];
+        state.turns = [];
         state.pendingAttachments = [];
         clearStagedFiles();
         state.activePreviewPath = "";
@@ -713,6 +802,7 @@ async function deleteTopicById(topicId, title) {
         syncUrlHash({ replace: true });
         updateComposerPlaceholder();
         renderPendingAttachments();
+        renderPinnedPopover();
         renderArtifacts();
         renderUploads();
       }
@@ -848,6 +938,8 @@ function initShortcutsPopover() {
 }
 
 initShortcutsPopover();
+wireAnchoredPopover(els.pinnedTurnsBtn, els.pinnedTurnsPopover, "pinned-pop", { alignEnd: true, maxWidth: 360 });
+wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
 
 async function copyTextToClipboard(text) {
   const value = String(text || "");
@@ -946,10 +1038,17 @@ function renderTopicList() {
     : state.topics;
 
   if (query && filtered.length === 0) {
-    const emptyLi = document.createElement("li");
-    emptyLi.className = "sidebar-empty-hint";
-    emptyLi.textContent = "No matching topics";
-    els.topicList.append(emptyLi);
+    const hasRemoteHits = Boolean(
+      state.searchResults
+      && state.searchResults.query.toLowerCase() === query
+      && ((state.searchResults.turns?.length || 0) > 0 || (state.searchResults.uploads?.length || 0) > 0),
+    );
+    if (!hasRemoteHits) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "sidebar-empty-hint";
+      emptyLi.textContent = state.searchResults?.loading ? "Searching…" : "No matching topics";
+      els.topicList.append(emptyLi);
+    }
     return;
   }
 
@@ -1010,9 +1109,168 @@ function renderTopicList() {
   }
 }
 
+let searchDebounceTimer = null;
+let searchRequestSeq = 0;
+
+function appendHighlightedText(container, text, query) {
+  const raw = String(text || "");
+  const q = String(query || "").replace(/\s+/g, " ").trim();
+  if (!q) {
+    container.append(document.createTextNode(raw));
+    return;
+  }
+  const lower = raw.toLowerCase();
+  const qLower = q.toLowerCase();
+  let pos = 0;
+  while (pos < raw.length) {
+    const idx = lower.indexOf(qLower, pos);
+    if (idx === -1) {
+      container.append(document.createTextNode(raw.slice(pos)));
+      break;
+    }
+    if (idx > pos) {
+      container.append(document.createTextNode(raw.slice(pos, idx)));
+    }
+    const mark = document.createElement("mark");
+    mark.textContent = raw.slice(idx, idx + q.length);
+    container.append(mark);
+    pos = idx + q.length;
+  }
+}
+
+function renderSearchResults() {
+  const panel = els.searchResultsPanel;
+  if (!panel) return;
+  panel.replaceChildren();
+  const res = state.searchResults;
+  const q = String(state.topicSearchQuery || "").trim();
+  if (!q || q.length < 2 || !res || res.query.toLowerCase() !== q.toLowerCase()) {
+    panel.hidden = true;
+    return;
+  }
+  const turns = Array.isArray(res.turns) ? res.turns : [];
+  const uploads = Array.isArray(res.uploads) ? res.uploads : [];
+  if (turns.length === 0 && uploads.length === 0) {
+    panel.hidden = true;
+    return;
+  }
+
+  if (turns.length > 0) {
+    const group = document.createElement("div");
+    group.className = "search-group";
+    const lbl = document.createElement("div");
+    lbl.className = "search-group-label";
+    lbl.textContent = `Messages (${turns.length})`;
+    group.append(lbl);
+    for (const hit of turns) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-hit-btn";
+      const topicEl = document.createElement("span");
+      topicEl.className = "search-hit-topic";
+      topicEl.textContent = `${hit.is_pinned ? "★ " : ""}${hit.topic_title || "Topic"}`;
+      const snipEl = document.createElement("span");
+      snipEl.className = "search-hit-snippet";
+      appendHighlightedText(snipEl, hit.snippet || "", q);
+      btn.append(topicEl, snipEl);
+      btn.addEventListener("click", async () => {
+        if (state.activeTopic?.id !== hit.topic_id) {
+          const switched = await selectTopic(hit.topic_id, { pushHistory: true });
+          if (!switched) return;
+        }
+        if (state.activeTopic?.id !== hit.topic_id) return;
+        setDrawerOpen(false);
+        setMobileView("chat");
+        scrollToAndHighlightTurn(hit.id);
+      });
+      group.append(btn);
+    }
+    panel.append(group);
+  }
+
+  if (uploads.length > 0) {
+    const group = document.createElement("div");
+    group.className = "search-group";
+    const lbl = document.createElement("div");
+    lbl.className = "search-group-label";
+    lbl.textContent = `Files (${uploads.length})`;
+    group.append(lbl);
+    for (const hit of uploads) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-hit-btn";
+      const topicEl = document.createElement("span");
+      topicEl.className = "search-hit-topic";
+      topicEl.textContent = hit.topic_title || "Topic";
+      const fileEl = document.createElement("span");
+      fileEl.className = "search-hit-snippet";
+      appendHighlightedText(fileEl, hit.original_name || hit.filename || "", q);
+      btn.append(topicEl, fileEl);
+      btn.addEventListener("click", async () => {
+        const relPath = `uploads/${hit.filename}`;
+        if (state.activeTopic?.id !== hit.topic_id) {
+          const switched = await selectTopic(hit.topic_id, { initialPreview: relPath, pushHistory: true });
+          if (!switched) return;
+        } else {
+          const opened = await openPreview(relPath, hit.filename);
+          if (!opened) return;
+        }
+        if (state.activeTopic?.id !== hit.topic_id) return;
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      });
+      group.append(btn);
+    }
+    panel.append(group);
+  }
+
+  panel.hidden = false;
+}
+
+function scheduleFullTextSearch(rawQuery) {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  const trimmed = String(rawQuery || "").trim();
+  if (trimmed.length < 2) {
+    searchRequestSeq += 1;
+    state.searchResults = null;
+    renderSearchResults();
+    renderTopicList();
+    return;
+  }
+  const reqId = ++searchRequestSeq;
+  state.searchResults = { query: trimmed, topics: [], turns: [], uploads: [], loading: true };
+  renderTopicList();
+  searchDebounceTimer = setTimeout(async () => {
+    searchDebounceTimer = null;
+    if (!state.user || reqId !== searchRequestSeq) return;
+    try {
+      const data = await api(`/api/search?q=${encodeURIComponent(trimmed)}`);
+      if (reqId !== searchRequestSeq) return;
+      state.searchResults = {
+        query: trimmed,
+        topics: Array.isArray(data.topics) ? data.topics : [],
+        turns: Array.isArray(data.turns) ? data.turns : [],
+        uploads: Array.isArray(data.uploads) ? data.uploads : [],
+        loading: false,
+      };
+      renderSearchResults();
+      renderTopicList();
+    } catch {
+      if (reqId !== searchRequestSeq) return;
+      state.searchResults = null;
+      renderSearchResults();
+      renderTopicList();
+    }
+  }, 220);
+}
+
 els.topicSearchInput?.addEventListener("input", () => {
   state.topicSearchQuery = els.topicSearchInput.value || "";
   renderTopicList();
+  scheduleFullTextSearch(state.topicSearchQuery);
 });
 
 function renderUploads() {
@@ -1096,6 +1354,7 @@ function renderUploads() {
             });
             if (state.activeTopicId === topicId && state.activePreviewPath === `uploads/${removedUpload.filename}`) {
               state.activePreviewPath = "";
+              state.artifactContext = "";
               syncUrlHash({ replace: true });
               renderArtifacts();
             }
@@ -1260,6 +1519,7 @@ function renderPendingAttachments() {
     chip.append(label, rm);
     els.pendingAttachments.append(chip);
   }
+  syncUploadPreviewActions();
 }
 
 async function deleteArtifactOrTest(art) {
@@ -1295,6 +1555,200 @@ async function deleteArtifactOrTest(art) {
   }
 }
 
+function renderTestMasteryStrip(practiceTests) {
+  const container = els.sidebarTestMastery;
+  if (!container) return;
+  container.replaceChildren();
+
+  const graded = (practiceTests || [])
+    .filter((a) => a.test_meta?.status === "graded" && a.test_meta?.percent !== null && a.test_meta?.percent !== undefined)
+    .sort((a, b) => {
+      const na = Number(a.test_meta?.test_number || 0);
+      const nb = Number(b.test_meta?.test_number || 0);
+      if (na !== nb) return na - nb;
+      return Number(a.updated_at || 0) - Number(b.updated_at || 0);
+    });
+
+  if (graded.length === 0) {
+    container.hidden = true;
+    return;
+  }
+
+  const scores = graded.map((a) => Math.max(0, Math.min(100, Number(a.test_meta.percent || 0))));
+  const avg = Math.round(scores.reduce((acc, v) => acc + v, 0) / scores.length);
+  const latest = scores[scores.length - 1];
+  const prev = scores.length >= 2 ? scores[scores.length - 2] : null;
+  const delta = prev !== null ? latest - prev : null;
+
+  const topRow = document.createElement("div");
+  topRow.className = "mastery-top-row";
+  const avgSpan = document.createElement("span");
+  avgSpan.className = "mastery-avg num";
+  avgSpan.textContent = scores.length === 1 ? `Score ${latest}%` : `Avg ${avg}% · ${scores.length} graded`;
+  topRow.append(avgSpan);
+
+  if (delta !== null) {
+    const deltaSpan = document.createElement("span");
+    deltaSpan.className = `mastery-delta num ${delta > 0 ? "up" : delta < 0 ? "down" : "flat"}`;
+    deltaSpan.textContent = delta > 0 ? `+${delta}%` : `${delta}%`;
+    deltaSpan.title = `Change vs previous test (${scores.map((s) => `${s}%`).join(" → ")})`;
+    topRow.append(deltaSpan);
+  }
+  container.append(topRow);
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const W = 180;
+  const H = 40;
+  const padX = 10;
+  const padY = 6;
+  const plotW = W - padX * 2;
+  const plotH = H - padY * 2;
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("class", "mastery-sparkline");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Practice test score trend: ${scores.map((s) => `${s}%`).join(", ")}`);
+
+  const refY = padY + (1 - 0.8) * plotH;
+  const refLine = document.createElementNS(svgNS, "line");
+  refLine.setAttribute("x1", String(padX));
+  refLine.setAttribute("x2", String(W - padX));
+  refLine.setAttribute("y1", refY.toFixed(1));
+  refLine.setAttribute("y2", refY.toFixed(1));
+  refLine.setAttribute("stroke", "var(--border)");
+  refLine.setAttribute("stroke-dasharray", "3 3");
+  refLine.setAttribute("stroke-width", "1");
+  svg.append(refLine);
+
+  const pts = graded.map((art, i) => {
+    const x = graded.length === 1
+      ? W / 2
+      : padX + (i / (graded.length - 1)) * plotW;
+    const y = padY + (1 - scores[i] / 100) * plotH;
+    return { x, y, score: scores[i], art };
+  });
+
+  if (pts.length >= 2) {
+    const areaPoints = [
+      `${pts[0].x.toFixed(1)},${(H - padY).toFixed(1)}`,
+      ...pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+      `${pts[pts.length - 1].x.toFixed(1)},${(H - padY).toFixed(1)}`,
+    ].join(" ");
+    const area = document.createElementNS(svgNS, "polygon");
+    area.setAttribute("points", areaPoints);
+    area.setAttribute("fill", "var(--accent)");
+    area.setAttribute("fill-opacity", "0.13");
+    svg.append(area);
+
+    const line = document.createElementNS(svgNS, "polyline");
+    line.setAttribute("points", pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "));
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "var(--accent)");
+    line.setAttribute("stroke-width", "2");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-linejoin", "round");
+    svg.append(line);
+  }
+
+  for (const pt of pts) {
+    const color = pt.score >= 80 ? "var(--ok)" : pt.score >= 60 ? "var(--warm)" : "var(--danger)";
+    const circle = document.createElementNS(svgNS, "circle");
+    circle.setAttribute("cx", pt.x.toFixed(1));
+    circle.setAttribute("cy", pt.y.toFixed(1));
+    circle.setAttribute("r", pts.length === 1 ? "4.5" : "3.6");
+    circle.setAttribute("fill", color);
+    circle.setAttribute("stroke", "var(--surface)");
+    circle.setAttribute("stroke-width", "1.4");
+    circle.setAttribute("class", "mastery-spark-dot");
+    circle.setAttribute("tabindex", "0");
+    circle.setAttribute("role", "button");
+    circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
+    const titleEl = document.createElementNS(svgNS, "title");
+    titleEl.textContent = `${pt.art.title}: ${pt.score}%`;
+    circle.append(titleEl);
+    const openThis = async () => {
+      const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
+    };
+    circle.addEventListener("click", openThis);
+    circle.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openThis();
+      }
+    });
+    svg.append(circle);
+  }
+  container.append(svg);
+
+  const weakCounts = new Map();
+  const weakLabels = new Map();
+  for (const art of graded) {
+    const tm = art.test_meta || {};
+    const mTags = tm.missed_tags && typeof tm.missed_tags === "object" ? tm.missed_tags : {};
+    const seenInTest = new Set();
+    for (const [rawTag, rawCount] of Object.entries(mTags)) {
+      const label = String(rawTag || "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!weakLabels.has(key)) weakLabels.set(key, label);
+      weakCounts.set(key, (weakCounts.get(key) || 0) + Math.max(1, Number(rawCount || 1)));
+      seenInTest.add(key);
+    }
+    for (const rawFocus of Array.isArray(tm.focus_areas) ? tm.focus_areas : []) {
+      const label = String(rawFocus || "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seenInTest.has(key)) continue;
+      if (!weakLabels.has(key)) weakLabels.set(key, label);
+      weakCounts.set(key, (weakCounts.get(key) || 0) + 1);
+    }
+  }
+
+  const topWeak = [...weakCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5);
+
+  if (topWeak.length > 0) {
+    const weakWrap = document.createElement("div");
+    weakWrap.className = "mastery-weak-wrap";
+    const weakLbl = document.createElement("span");
+    weakLbl.className = "mastery-weak-label";
+    weakLbl.textContent = "Drill weak areas";
+    const chips = document.createElement("div");
+    chips.className = "mastery-weak-chips";
+    for (const [key, count] of topWeak) {
+      const label = weakLabels.get(key) || key;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "weak-concept-chip";
+      chip.title = `Generate a practice test focusing on "${label}"`;
+      const txt = document.createElement("span");
+      txt.className = "weak-chip-text";
+      txt.textContent = label;
+      chip.append(txt);
+      if (count > 1) {
+        const cnt = document.createElement("span");
+        cnt.className = "weak-chip-count num";
+        cnt.textContent = `×${count}`;
+        chip.append(cnt);
+      }
+      chip.addEventListener("click", () => {
+        setDrawerOpen(false);
+        openPracticeTestDialog(`Target missed concept: ${label}`);
+      });
+      chips.append(chip);
+    }
+    weakWrap.append(weakLbl, chips);
+    container.append(weakWrap);
+  }
+
+  container.hidden = false;
+}
+
 function renderArtifacts() {
   els.artifactTabs.replaceChildren();
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
@@ -1308,6 +1762,7 @@ function renderArtifacts() {
 
   const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
   const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
+  renderTestMasteryStrip(practiceTests);
 
   if (practiceTests.length === 0) {
     const emptyLi = document.createElement("li");
@@ -1432,8 +1887,34 @@ function renderArtifacts() {
     if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
     els.artifactExpandBtn.hidden = true;
     els.artifactReloadBtn.hidden = true;
+    syncUploadPreviewActions();
     setArtifactExpanded(false);
     setArtifactPaneCollapsed(true);
+  }
+}
+
+function syncUploadPreviewActions() {
+  const isUpload = Boolean(state.activePreviewPath && state.activePreviewPath.startsWith("uploads/"));
+  if (els.artifactAttachBtn) {
+    els.artifactAttachBtn.hidden = !isUpload;
+    if (isUpload) {
+      const fname = state.activePreviewPath.slice("uploads/".length);
+      const attached = state.pendingAttachments.includes(fname);
+      els.artifactAttachBtn.textContent = attached ? "Attached ✓" : "Attach to Chat";
+      els.artifactAttachBtn.setAttribute("aria-pressed", attached ? "true" : "false");
+    }
+  }
+  if (els.artifactDownloadBtn) {
+    els.artifactDownloadBtn.hidden = !isUpload;
+    if (isUpload) {
+      const fname = state.activePreviewPath.slice("uploads/".length);
+      const rec = state.uploads.find((u) => u.filename === fname);
+      const dlHref = rec && state.activeTopicId
+        ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/uploads/${encodeURIComponent(rec.id)}/download`
+        : previewUrl(state.activePreviewPath);
+      els.artifactDownloadBtn.href = dlHref || "#";
+      els.artifactDownloadBtn.setAttribute("download", rec?.original_name || fname);
+    }
   }
 }
 
@@ -1496,7 +1977,7 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
     if (!ok) return false;
   }
   state.activePreviewPath = relPath;
-  state.artifactContext = "";
+  state.artifactContext = relPath.startsWith("uploads/") ? `Viewing uploaded file: ${relPath}` : "";
   state.activeTestDraft = null;
   const url = previewUrl(relPath, cacheBust);
   if (!url) return false;
@@ -1508,6 +1989,7 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
     const isHtmlArtifact = relPath.startsWith("artifacts/") && relPath.toLowerCase().endsWith(".html");
     els.artifactPrintBtn.hidden = !isHtmlArtifact;
   }
+  syncUploadPreviewActions();
   els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
@@ -1697,7 +2179,7 @@ function formatElapsed(ms) {
 
 function renderTurnElement(turn) {
   const wrap = document.createElement("article");
-  wrap.className = "turn-block";
+  wrap.className = "turn-block" + (turn.is_pinned ? " is-pinned" : "");
   wrap.dataset.turnId = turn.id;
 
   const userBubble = document.createElement("div");
@@ -1847,6 +2329,40 @@ function renderTurnElement(turn) {
     }
   });
 
+  const pinBtn = document.createElement("button");
+  pinBtn.type = "button";
+  pinBtn.className = "chat-action-btn chat-pin-btn";
+  const syncPinBtn = (isPinned) => {
+    const pinned = Boolean(isPinned);
+    pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+    pinBtn.textContent = pinned ? "★ Pinned" : "☆ Pin";
+    pinBtn.setAttribute("aria-label", pinned ? "Unpin this explanation" : "Pin this explanation");
+    wrap.classList.toggle("is-pinned", pinned);
+  };
+  syncPinBtn(turn.is_pinned);
+  pinBtn.addEventListener("click", async () => {
+    if (!state.activeTopicId || !turn.id || turn.id === "live") return;
+    const nextPinned = !Boolean(turn.is_pinned);
+    pinBtn.disabled = true;
+    try {
+      const res = await api(`/api/topics/${state.activeTopicId}/turns/${encodeURIComponent(turn.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_pinned: nextPinned }),
+      });
+      const updatedPinned = Boolean(res?.turn?.is_pinned ?? nextPinned);
+      turn.is_pinned = updatedPinned;
+      const stored = state.turns.find((x) => x.id === turn.id);
+      if (stored) stored.is_pinned = updatedPinned;
+      syncPinBtn(updatedPinned);
+      renderPinnedPopover();
+      announceToast(updatedPinned ? "Pinned explanation" : "Removed pin", false);
+    } catch (err) {
+      showToast(err.message || "Could not update pin.", { tone: "danger" });
+    } finally {
+      pinBtn.disabled = false;
+    }
+  });
+
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
   retryBtn.className = "chat-action-btn chat-retry-btn";
@@ -1886,6 +2402,10 @@ function renderTurnElement(turn) {
 
     const finalized = t.status !== "RUNNING";
     if (finalized) {
+      if (t.id && t.id !== "live") {
+        syncPinBtn(t.is_pinned);
+        actionsWrap.append(pinBtn);
+      }
       if ((t.response_md || "").trim() || (t.error || "").trim()) {
         actionsWrap.append(copyBtn);
       }
@@ -1915,6 +2435,79 @@ function syncRetryButtonsState() {
   }
 }
 
+let _turnHighlightTimer = null;
+
+function scrollToAndHighlightTurn(turnId) {
+  if (!turnId) return;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(String(turnId))
+    : String(turnId).replace(/"/g, '\\"');
+  const el = els.turnList.querySelector(`article.turn-block[data-turn-id="${escaped}"]`);
+  if (!el) return;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+  for (const prev of els.turnList.querySelectorAll(".turn-block.turn-highlight")) {
+    prev.classList.remove("turn-highlight");
+  }
+  el.classList.add("turn-highlight");
+  if (_turnHighlightTimer !== null) clearTimeout(_turnHighlightTimer);
+  _turnHighlightTimer = setTimeout(() => {
+    el.classList.remove("turn-highlight");
+    _turnHighlightTimer = null;
+  }, 2200);
+}
+
+function firstCleanLine(mdText, maxLen = 110) {
+  const clean = sanitizeDefensiveStream(mdText || "", { isFinal: true }).text;
+  const line = clean
+    .split("\n")
+    .map((l) => l.replace(/^#+\s*/, "").replace(/[*_`>]+/g, "").trim())
+    .find((l) => l.length > 0) || "";
+  return line.length > maxLen ? `${line.slice(0, maxLen - 1)}…` : line;
+}
+
+function renderPinnedPopover() {
+  const btn = els.pinnedTurnsBtn;
+  const countEl = els.pinnedTurnsCount;
+  const list = els.pinnedTurnsList;
+  if (!btn || !countEl || !list) return;
+  list.replaceChildren();
+  const pinned = state.activeTopicId ? (state.turns || []).filter((t) => Boolean(t.is_pinned)) : [];
+  countEl.textContent = String(pinned.length);
+  btn.hidden = pinned.length === 0;
+  if (pinned.length === 0) {
+    closePopover(els.pinnedTurnsPopover);
+    return;
+  }
+  for (const t of pinned) {
+    const li = document.createElement("li");
+    const itemBtn = document.createElement("button");
+    itemBtn.type = "button";
+    itemBtn.className = "pinned-turn-item";
+    const title = document.createElement("span");
+    title.className = "pinned-turn-title";
+    title.textContent = String(t.user_prompt || "Pinned explanation").replace(/\s+/g, " ").trim().slice(0, 80);
+    const snippet = document.createElement("span");
+    snippet.className = "pinned-turn-snippet";
+    snippet.textContent = firstCleanLine(t.response_md || t.error || "");
+    itemBtn.append(title);
+    if (snippet.textContent) itemBtn.append(snippet);
+    itemBtn.addEventListener("click", () => {
+      closePopover(els.pinnedTurnsPopover);
+      setMobileView("chat");
+      scrollToAndHighlightTurn(t.id);
+    });
+    li.append(itemBtn);
+    list.append(li);
+  }
+}
+
+els.exportPinnedBtn?.addEventListener("click", () => {
+  if (!state.activeTopicId) return;
+  closePopover(els.pinnedTurnsPopover);
+  window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`;
+});
+
 function renderTurns() {
   els.turnList.replaceChildren();
   els.starterCards.hidden = state.turns.length > 0;
@@ -1924,6 +2517,7 @@ function renderTurns() {
     els.turnList.append(renderTurnElement(turnWithFlag).wrap);
   });
   syncRetryButtonsState();
+  renderPinnedPopover();
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 }
 
@@ -2033,20 +2627,29 @@ function startRunningTopicPoll(topicId, turns = []) {
   bgPollTimer = setTimeout(pollOnce, 2500);
 }
 
+let selectTopicSeq = 0;
+
 async function selectTopic(topicId, { force = false, initialPreview = "", pushHistory = false } = {}) {
   if (!force && topicId !== state.activeTopicId) {
     const ok = await confirmLeavePracticeTestIfNeeded("");
     if (!ok) return false;
   }
+  const reqSeq = ++selectTopicSeq;
   await flushPendingToastCommit();
+  if (reqSeq !== selectTopicSeq || !state.user) return false;
   stopRunningTopicPoll();
+  hideSelectionPopover();
+  closePopover(els.pinnedTurnsPopover);
+  closePopover(els.newArtifactPopover);
   state.activeTopicId = topicId;
+  state.activeTopic = null;
   state.activePreviewPath = "";
   state.artifactContext = "";
   state.activeTestDraft = null;
   state.pendingAttachments = [];
   clearStagedFiles();
   const data = await api(`/api/topics/${topicId}`);
+  if (reqSeq !== selectTopicSeq || !state.user) return false;
   state.activeTopic = data.topic;
   state.turns = data.turns;
   state.uploads = data.uploads;
@@ -2097,6 +2700,7 @@ async function selectTopic(topicId, { force = false, initialPreview = "", pushHi
     } else if (matchedUpload) {
       await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
     }
+    if (reqSeq !== selectTopicSeq || !state.user) return false;
   }
 
   renderArtifacts();
@@ -2544,6 +3148,8 @@ async function streamTurnRequest({
         } else if (evName === "done") {
           cancelRenderTimer();
           liveTurn.id = payload.turn_id;
+          liveTurn.is_pinned = false;
+          ui.wrap.dataset.turnId = payload.turn_id;
           liveTurn.status = payload.status;
           liveTurn.model = payload.model || liveTurn.model || els.modelSelect.value;
           stopLiveIndicators();
@@ -2592,6 +3198,7 @@ async function streamTurnRequest({
           }
           renderArtifacts();
           state.turns.push(liveTurn);
+          renderPinnedPopover();
           updateComposerPlaceholder();
           refreshMemberQuota();
         }
@@ -2686,6 +3293,33 @@ async function generatePracticeTest({ questionCount, difficulty, questionMix, fo
     badgeLabel: "Practice Test",
     doneToast: "Practice test ready in Study Tool pane",
   });
+}
+
+async function retakePracticeTest({ slug, mode = "missed" }) {
+  if (!state.activeTopicId || !slug) return;
+  try {
+    const res = await api(`/api/topics/${state.activeTopicId}/tests/${encodeURIComponent(slug)}/retake`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    });
+    state.artifacts = Array.isArray(res.artifacts) ? res.artifacts : state.artifacts;
+    state.artifactToken = res.artifact_token || state.artifactToken;
+    await openPreview(res.path, res.title || res.slug, Date.now(), { force: true });
+    renderArtifacts();
+    setMobileView("artifact");
+    const qCount = Number(res.question_count || 0);
+    showToast(
+      `Ready: instant retake (${qCount} question${qCount === 1 ? "" : "s"})`,
+      { tone: "ok" },
+    );
+  } catch (err) {
+    const msg = err?.message || "Could not create retake test.";
+    showToast(msg, { tone: "danger" });
+    els.artifactFrame.contentWindow?.postMessage(
+      { type: "study-studio:retake-failed", reason: msg },
+      "*",
+    );
+  }
 }
 
 async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], retry = false }) {
@@ -3206,6 +3840,7 @@ els.artifactPrintBtn?.addEventListener("click", () => {
 });
 
 const ARTIFACT_CREATE_PROMPTS = {
+  "formula-sheet": "Build a clean, compact, printable Formula & Cheat Sheet artifact for this topic organizing the essential equations, definitions, identities, edge cases, and common pitfalls with rendered LaTeX math.",
   flashcards: "Build an interactive spaced-repetition flashcards artifact for this topic covering the key definitions, formulas, and common pitfalls from our discussion and uploaded materials.",
   "study-guide": "Build a clean, printable interactive study guide artifact for this topic with structured summaries, worked examples, and quick self-check questions.",
   visualizer: "Build an interactive concept visualizer / formula explorer artifact for this topic with intuitive controls so I can experiment with how the concepts behave.",
@@ -3214,6 +3849,8 @@ const ARTIFACT_CREATE_PROMPTS = {
 for (const chipBtn of document.querySelectorAll("[data-create-tool]")) {
   chipBtn.addEventListener("click", async () => {
     if (!state.activeTopicId) return;
+    closePopover(els.newArtifactPopover);
+    setDrawerOpen(false);
     const tool = chipBtn.dataset.createTool;
     if (tool === "practice-test") {
       openPracticeTestDialog("");
@@ -3233,14 +3870,272 @@ for (const chipBtn of document.querySelectorAll("[data-create-tool]")) {
   });
 }
 
+els.artifactAttachBtn?.addEventListener("click", () => {
+  if (!state.activePreviewPath || !state.activePreviewPath.startsWith("uploads/")) return;
+  const fname = state.activePreviewPath.slice("uploads/".length);
+  if (!fname) return;
+  if (!state.pendingAttachments.includes(fname)) {
+    state.pendingAttachments.push(fname);
+    renderPendingAttachments();
+    showToast(`Attached "${fname}" to chat`, { tone: "ok", durationMs: 2600 });
+  } else {
+    showToast(`"${fname}" is already attached`, { durationMs: 2000 });
+  }
+  setMobileView("chat");
+  els.promptInput.focus();
+});
+
 els.artifactReloadBtn.addEventListener("click", async () => {
   if (!state.activePreviewPath) return;
   const ok = await confirmLeavePracticeTestIfNeeded(state.activePreviewPath, { isReload: true });
   if (!ok) return;
-  state.artifactContext = "";
+  state.artifactContext = state.activePreviewPath.startsWith("uploads/")
+    ? `Viewing uploaded file: ${state.activePreviewPath}`
+    : "";
   state.activeTestDraft = null;
   els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now());
 });
+
+/* St3: Highlight-to-Ask Floating Popover with LaTeX extraction */
+function extractSelectionWithLatex(selection) {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return "";
+  const range = selection.getRangeAt(0);
+  const startNode = range.startContainer;
+  const endNode = range.endContainer;
+  const startEl = startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement;
+  const endEl = endNode.nodeType === Node.ELEMENT_NODE ? endNode : endNode.parentElement;
+  if (!startEl || !endEl) return "";
+
+  // Case 1: entire selection lies inside a single rendered KaTeX math element
+  const startMath = startEl.closest(".math-block, .math-inline, .katex-display, .katex");
+  const endMath = endEl.closest(".math-block, .math-inline, .katex-display, .katex");
+  if (startMath && startMath === endMath) {
+    const ann = startMath.querySelector('annotation[encoding="application/x-tex"]');
+    if (ann?.textContent) {
+      const tex = ann.textContent.trim();
+      const isDisplay = startMath.classList.contains("math-block")
+        || startMath.classList.contains("katex-display")
+        || Boolean(startMath.closest(".math-block, .katex-display"));
+      return isDisplay ? `$$${tex}$$` : `$${tex}$`;
+    }
+  }
+
+  // Case 2: general selection spanning prose and possibly multiple KaTeX nodes
+  const frag = range.cloneContents();
+  const wrapper = document.createElement("div");
+  wrapper.append(frag);
+
+  for (const chrome of wrapper.querySelectorAll(".code-block-header, .code-copy-btn")) {
+    chrome.remove();
+  }
+
+  for (const mathEl of wrapper.querySelectorAll(".math-block, .math-inline, .katex-display, .katex")) {
+    if (!wrapper.contains(mathEl)) continue;
+    const ann = mathEl.querySelector('annotation[encoding="application/x-tex"]');
+    if (!ann?.textContent) continue;
+    const tex = ann.textContent.trim();
+    const isDisplay = mathEl.classList.contains("math-block")
+      || mathEl.classList.contains("katex-display")
+      || Boolean(mathEl.closest(".math-block, .katex-display"));
+    mathEl.replaceWith(document.createTextNode(isDisplay ? `$$${tex}$$` : `$${tex}$`));
+  }
+
+  // Clean up any partial math fragment that kept .katex-mathml or .katex-html
+  for (const mathml of wrapper.querySelectorAll(".katex-mathml")) {
+    if (!wrapper.contains(mathml)) continue;
+    const ann = mathml.querySelector('annotation[encoding="application/x-tex"]');
+    if (ann?.textContent) {
+      mathml.replaceWith(document.createTextNode(`$${ann.textContent.trim()}$`));
+    } else {
+      mathml.remove();
+    }
+  }
+  for (const htmlFallback of wrapper.querySelectorAll(".katex-html")) {
+    if (wrapper.contains(htmlFallback)) htmlFallback.remove();
+  }
+
+  const text = (wrapper.textContent || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text.slice(0, 1200);
+}
+
+function selectionInsideAssistantProse(selection) {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+  const range = selection.getRangeAt(0);
+  const nodeToEl = (n) => (n?.nodeType === Node.ELEMENT_NODE ? n : n?.parentElement);
+  const startEl = nodeToEl(range.startContainer);
+  const endEl = nodeToEl(range.endContainer);
+  if (!startEl || !endEl) return false;
+  const startProse = startEl.closest("#turn-list .assistant-card .prose");
+  const endProse = endEl.closest("#turn-list .assistant-card .prose");
+  if (!startProse || !endProse || startProse !== endProse) return false;
+  if (startEl.closest(".code-block-header, button") && endEl.closest(".code-block-header, button")) {
+    return false;
+  }
+  return true;
+}
+
+let selectionCheckTimer = null;
+
+function hideSelectionPopover() {
+  if (selectionCheckTimer !== null) {
+    clearTimeout(selectionCheckTimer);
+    selectionCheckTimer = null;
+  }
+  state.selectionSnippet = "";
+  if (els.selectionAskPopover) {
+    els.selectionAskPopover.hidden = true;
+  }
+}
+
+function positionSelectionPopover(range) {
+  const pop = els.selectionAskPopover;
+  if (!pop || !range) return;
+  let rect = range.getBoundingClientRect();
+  if ((!rect || (rect.width === 0 && rect.height === 0)) && range.getClientRects().length > 0) {
+    rect = range.getClientRects()[0];
+  }
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    hideSelectionPopover();
+    return;
+  }
+
+  const busy = Boolean(state.streaming || state.bgRunning);
+  for (const b of pop.querySelectorAll("[data-sel-action]")) {
+    b.disabled = busy && b.dataset.selAction !== "quote";
+  }
+
+  pop.hidden = false;
+  const popW = pop.offsetWidth || 280;
+  const popH = pop.offsetHeight || 40;
+  const anchorCenterX = rect.left + rect.width / 2;
+  const left = Math.max(8, Math.min(window.innerWidth - popW - 8, anchorCenterX - popW / 2));
+  let top = rect.top - popH - 10;
+  if (top < 8) {
+    top = Math.min(window.innerHeight - popH - 8, rect.bottom + 10);
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(Math.max(8, top))}px`;
+}
+
+function syncSelectionPopover() {
+  if (els.appShell.hidden || !state.activeTopicId || document.querySelector("dialog[open]")) {
+    hideSelectionPopover();
+    return;
+  }
+  const sel = window.getSelection();
+  if (!selectionInsideAssistantProse(sel)) {
+    hideSelectionPopover();
+    return;
+  }
+  const snippet = extractSelectionWithLatex(sel);
+  if (!snippet || snippet.length < 2) {
+    hideSelectionPopover();
+    return;
+  }
+  state.selectionSnippet = snippet;
+  positionSelectionPopover(sel.getRangeAt(0));
+}
+
+function scheduleSelectionCheck(delay = 60) {
+  if (selectionCheckTimer !== null) clearTimeout(selectionCheckTimer);
+  selectionCheckTimer = setTimeout(() => {
+    selectionCheckTimer = null;
+    syncSelectionPopover();
+  }, delay);
+}
+
+if (els.selectionAskPopover) {
+  els.selectionAskPopover.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+  });
+  els.selectionAskPopover.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+  });
+
+  // Roving tabindex fallback for toolbar when native focusgroup is unsupported
+  if (!("focusGroup" in HTMLElement.prototype)) {
+    const items = Array.from(els.selectionAskPopover.querySelectorAll("button"));
+    items.forEach((b, i) => { b.tabIndex = i === 0 ? 0 : -1; });
+    els.selectionAskPopover.addEventListener("focusin", ({ target }) => {
+      if (items.includes(target)) {
+        items.forEach((b) => { b.tabIndex = b === target ? 0 : -1; });
+      }
+    });
+    els.selectionAskPopover.addEventListener("keydown", (e) => {
+      const idx = items.indexOf(document.activeElement);
+      if (idx < 0) return;
+      const rtl = getComputedStyle(els.selectionAskPopover).direction === "rtl";
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + (rtl ? -1 : 1) + items.length) % items.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx + (rtl ? 1 : -1) + items.length) % items.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        items[nextIdx].focus();
+      }
+    });
+  }
+
+  for (const btn of els.selectionAskPopover.querySelectorAll("[data-sel-action]")) {
+    btn.addEventListener("click", async () => {
+      const snippet = (state.selectionSnippet || "").trim();
+      const action = btn.dataset.selAction;
+      hideSelectionPopover();
+      try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+      if (!snippet) return;
+
+      const quoted = snippet.split("\n").map((line) => `> ${line}`).join("\n");
+      if (action === "quote") {
+        const cur = els.promptInput.value;
+        const sep = cur && !cur.endsWith("\n") ? "\n\n" : "";
+        els.promptInput.value = `${cur}${sep}${quoted}\n\n`;
+        syncComposerAutoGrowFallback();
+        els.promptInput.focus();
+        const end = els.promptInput.value.length;
+        els.promptInput.selectionStart = els.promptInput.selectionEnd = end;
+        return;
+      }
+
+      if (state.streaming || state.bgRunning) {
+        showToast("Wait for the current response to finish first.");
+        return;
+      }
+      const prompts = {
+        simpler: `Explain this part more simply with an intuitive analogy:\n\n${quoted}`,
+        example: `Give me a concrete worked example illustrating this:\n\n${quoted}`,
+        quiz: `Ask me one short check-for-understanding question about this (wait for my answer before explaining):\n\n${quoted}`,
+      };
+      const prompt = prompts[action];
+      if (prompt) {
+        await sendPrompt(prompt);
+      }
+    });
+  }
+
+  els.turnList.addEventListener("mouseup", () => scheduleSelectionCheck(20));
+  els.turnList.addEventListener("touchend", () => scheduleSelectionCheck(120), { passive: true });
+  els.turnList.addEventListener("keyup", () => scheduleSelectionCheck(40));
+  document.addEventListener("selectionchange", () => scheduleSelectionCheck(120));
+  els.chatScroll.addEventListener("scroll", hideSelectionPopover, { passive: true });
+  window.addEventListener("resize", hideSelectionPopover, { passive: true });
+  window.addEventListener("blur", hideSelectionPopover);
+  document.addEventListener("pointerdown", (e) => {
+    if (!els.selectionAskPopover.hidden && !els.selectionAskPopover.contains(e.target)) {
+      hideSelectionPopover();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && !els.selectionAskPopover.hidden) {
+      hideSelectionPopover();
+    }
+  });
+}
 
 els.turnList.addEventListener("click", async (event) => {
   const copyCodeBtn = event.target.closest(".code-copy-btn");
@@ -3294,6 +4189,7 @@ window.addEventListener("hashchange", async () => {
       if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
       els.artifactExpandBtn.hidden = true;
       els.artifactReloadBtn.hidden = true;
+      syncUploadPreviewActions();
       setArtifactExpanded(false);
       setArtifactPaneCollapsed(true);
     }
@@ -3347,6 +4243,13 @@ window.addEventListener("message", (event) => {
     openPracticeTestDialog(String(event.data.focus || "").trim().slice(0, 300));
     return;
   }
+  if (event.data.type === "study-studio:retake-test") {
+    retakePracticeTest({
+      slug: String(event.data.slug || ""),
+      mode: String(event.data.mode || "missed"),
+    });
+    return;
+  }
   if (event.data.type === "study-studio:submit-test") {
     submitPracticeTestFromIframe({
       slug: String(event.data.slug || ""),
@@ -3382,6 +4285,9 @@ async function handleLogout() {
   stopRunningTopicPoll();
   clearStagedFiles();
   state.activeTestDraft = null;
+  state.topicSearchQuery = "";
+  state.searchResults = null;
+  if (els.topicSearchInput) els.topicSearchInput.value = "";
   try {
     await api("/api/auth/logout", { method: "POST" });
   } catch { /* ignore */ }
@@ -3540,6 +4446,7 @@ async function bootAuthenticated() {
     els.chatScroll.hidden = true;
     els.composer.hidden = false;
     renderPendingAttachments();
+    renderPinnedPopover();
     setArtifactPaneCollapsed(true);
     syncUrlHash({ replace: true });
   }

@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS turns (
     thinking_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
     duration_seconds REAL NOT NULL DEFAULT 0.0,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -126,6 +127,7 @@ class Database:
             ("users", "default_level", "TEXT NOT NULL DEFAULT 'college'"),
             ("topics", "level", "TEXT NOT NULL DEFAULT 'college'"),
             ("turns", "level", "TEXT NOT NULL DEFAULT ''"),
+            ("turns", "is_pinned", "INTEGER NOT NULL DEFAULT 0"),
         )
         for table, column, col_def in migrations:
             existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -245,19 +247,55 @@ class Database:
             )
             return cur.rowcount > 0
 
-    def list_turns(self, topic_id: str) -> list[dict[str, Any]]:
+    def list_turns(self, topic_id: str, *, pinned_only: bool = False) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM turns WHERE topic_id = ? ORDER BY created_at ASC, rowid ASC",
-                (topic_id,),
-            ).fetchall()
+            if pinned_only:
+                rows = conn.execute(
+                    "SELECT * FROM turns WHERE topic_id = ? AND is_pinned = 1 ORDER BY created_at ASC, rowid ASC",
+                    (topic_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM turns WHERE topic_id = ? ORDER BY created_at ASC, rowid ASC",
+                    (topic_id,),
+                ).fetchall()
             out = []
             for r in rows:
                 d = dict(r)
                 d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
                 d["steps"] = json.loads(d.pop("steps_json") or "[]")
+                d["is_pinned"] = bool(d.get("is_pinned"))
                 out.append(d)
             return out
+
+    def set_turn_pinned(
+        self,
+        topic_id: str,
+        turn_id: str,
+        user_id: str,
+        is_pinned: bool,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            topic = conn.execute(
+                "SELECT id FROM topics WHERE id = ? AND user_id = ?",
+                (topic_id, user_id),
+            ).fetchone()
+            if not topic:
+                return None
+            cur = conn.execute(
+                "UPDATE turns SET is_pinned = ? WHERE id = ? AND topic_id = ?",
+                (1 if is_pinned else 0, turn_id, topic_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
+            d["steps"] = json.loads(d.pop("steps_json") or "[]")
+            d["is_pinned"] = bool(d.get("is_pinned"))
+            return d
 
     def last_turn_level(self, topic_id: str) -> str:
         with self.connect() as conn:
@@ -292,6 +330,7 @@ class Database:
             d = dict(row)
             d["attachments"] = attachments
             d["steps"] = []
+            d["is_pinned"] = bool(d.get("is_pinned"))
             return d
 
     def finish_turn(
@@ -361,6 +400,14 @@ class Database:
                 (topic_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_upload(self, upload_id: str, topic_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM uploads WHERE id = ? AND topic_id = ?",
+                (upload_id, topic_id),
+            ).fetchone()
+            return dict(row) if row else None
 
     def delete_upload(self, upload_id: str, topic_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -549,3 +596,115 @@ class Database:
         if current not in months:
             months.insert(0, current)
         return months
+
+    @staticmethod
+    def _escape_like(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @staticmethod
+    def _build_snippet(text: str, query: str, max_len: int = 140) -> str:
+        collapsed = " ".join((text or "").split()).strip()
+        if not collapsed:
+            return ""
+        idx = collapsed.lower().find(query.lower())
+        if idx < 0:
+            return collapsed[:max_len] + ("…" if len(collapsed) > max_len else "")
+        half = max(24, (max_len - len(query)) // 2)
+        start = max(0, idx - half)
+        end = min(len(collapsed), idx + len(query) + half)
+        if start > 0:
+            sp = collapsed.find(" ", start, idx)
+            if sp != -1 and sp < idx:
+                start = sp + 1
+        if end < len(collapsed):
+            sp = collapsed.rfind(" ", idx + len(query), end)
+            if sp != -1 and sp > idx + len(query):
+                end = sp
+        prefix = "…" if start > 0 else ""
+        suffix = "…" if end < len(collapsed) else ""
+        return f"{prefix}{collapsed[start:end]}{suffix}"
+
+    def search_user_content(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        q = " ".join((query or "").split()).strip()
+        if len(q) < 2:
+            return {"query": q, "topics": [], "turns": [], "uploads": []}
+        pattern = f"%{self._escape_like(q.lower())}%"
+        capped = max(1, min(50, int(limit or 20)))
+        topic_lim = min(capped, 10)
+        turn_lim = min(capped, 15)
+        upload_lim = min(capped, 10)
+
+        with self.connect() as conn:
+            topic_rows = conn.execute(
+                """
+                SELECT id, title, description, updated_at
+                FROM topics
+                WHERE user_id = ?
+                  AND (LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\')
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (user_id, pattern, pattern, topic_lim),
+            ).fetchall()
+
+            turn_rows = conn.execute(
+                """
+                SELECT tr.id, tr.topic_id, t.title AS topic_title,
+                       tr.user_prompt, tr.response_md, tr.is_pinned, tr.created_at
+                FROM turns tr
+                JOIN topics t ON t.id = tr.topic_id
+                WHERE t.user_id = ?
+                  AND (LOWER(tr.user_prompt) LIKE ? ESCAPE '\\' OR LOWER(tr.response_md) LIKE ? ESCAPE '\\')
+                ORDER BY tr.created_at DESC
+                LIMIT ?
+                """,
+                (user_id, pattern, pattern, turn_lim),
+            ).fetchall()
+
+            upload_rows = conn.execute(
+                """
+                SELECT u.id, u.topic_id, t.title AS topic_title,
+                       u.filename, u.original_name, u.mime_type, u.size_bytes, u.created_at
+                FROM uploads u
+                JOIN topics t ON t.id = u.topic_id
+                WHERE t.user_id = ?
+                  AND (LOWER(u.filename) LIKE ? ESCAPE '\\' OR LOWER(u.original_name) LIKE ? ESCAPE '\\')
+                ORDER BY u.created_at DESC
+                LIMIT ?
+                """,
+                (user_id, pattern, pattern, upload_lim),
+            ).fetchall()
+
+        q_lower = q.lower()
+        turns_out: list[dict[str, Any]] = []
+        for r in turn_rows:
+            prompt_text = str(r["user_prompt"] or "")
+            resp_text = str(r["response_md"] or "")
+            if q_lower in prompt_text.lower():
+                matched_in = "prompt"
+                snippet = self._build_snippet(prompt_text, q)
+            else:
+                matched_in = "response"
+                snippet = self._build_snippet(resp_text, q)
+            turns_out.append({
+                "id": r["id"],
+                "topic_id": r["topic_id"],
+                "topic_title": r["topic_title"],
+                "matched_in": matched_in,
+                "snippet": snippet,
+                "is_pinned": bool(r["is_pinned"]),
+                "created_at": r["created_at"],
+            })
+
+        return {
+            "query": q,
+            "topics": [dict(r) for r in topic_rows],
+            "turns": turns_out,
+            "uploads": [dict(r) for r in upload_rows],
+        }
