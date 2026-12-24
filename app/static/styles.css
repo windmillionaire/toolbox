@@ -851,14 +851,14 @@ button, .ghost-btn {
 .quota-bar-track {
   width: 100%;
   height: 6px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--surface-2);
   overflow: hidden;
 }
 .quota-bar-fill {
   height: 100%;
   width: 0%;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--ok);
   transition: width 180ms ease;
 }
@@ -1171,19 +1171,20 @@ button, .ghost-btn {
   align-items: center;
   gap: 0.25rem;
   max-width: 100%;
-  padding: 0.16rem 0.46rem;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--border));
-  background: var(--warm-soft);
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warm) 32%, var(--border));
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
   color: var(--warm);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  line-height: 1.25;
-  min-block-size: var(--target-size);
+  line-height: 1.2;
+  min-height: auto;
+  white-space: nowrap;
 }
 .weak-concept-chip:hover {
   border-color: var(--warm);
-  background: color-mix(in srgb, var(--warm) 22%, transparent);
+  background: color-mix(in srgb, var(--warm) 20%, var(--surface));
 }
 .weak-chip-text {
   overflow: hidden;
@@ -1191,8 +1192,8 @@ button, .ghost-btn {
   white-space: nowrap;
 }
 .weak-chip-count {
-  opacity: 0.8;
-  font-size: 0.68rem;
+  opacity: 0.85;
+  font-size: 0.7rem;
 }
 
 /* St6: Full-Text Search Hits in Sidebar */
@@ -1502,11 +1503,29 @@ button, .ghost-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  font-size: 0.78rem;
-  padding: 0.18rem 0.5rem;
-  background: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  white-space: nowrap;
+  background: var(--surface-2);
+  color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 6px;
+}
+.user-bubble .file-chip {
+  background: var(--surface);
+}
+button.file-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.file-chip .upload-del {
+  padding: 0 0.15rem;
+  min-block-size: 18px;
+  min-inline-size: 18px;
+  line-height: 1;
 }
 
 .assistant-card {
@@ -1733,22 +1752,18 @@ progress.loading-spinner:indeterminate {
 }
 
 .turn-model-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.14rem 0.5rem;
-  border-radius: 999px;
+  display: inline-block;
+  text-align: center;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;
-}
-@supports (text-box: trim-both cap alphabetic) {
-  .turn-model-pill {
-    padding-block: 0.24rem;
-    text-box: trim-both cap alphabetic;
-  }
+  min-height: auto;
+  white-space: nowrap;
 }
 
 .chat-actions {
@@ -1992,8 +2007,8 @@ progress.loading-spinner:indeterminate {
 }
 
 .file-chip-thumb {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 4px;
   object-fit: cover;
   flex-shrink: 0;
@@ -2021,19 +2036,23 @@ progress.loading-spinner:indeterminate {
 }
 
 .attachment-action-chip {
-  padding: 0.24rem 0.62rem;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
-  background: var(--accent-soft);
+  display: inline-block;
+  text-align: center;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  min-block-size: var(--target-size);
+  line-height: 1.2;
+  min-height: auto;
+  white-space: nowrap;
 }
 
 .attachment-action-chip:hover {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
 }
 
 .composer textarea {
@@ -2166,20 +2185,24 @@ progress.loading-spinner:indeterminate {
 }
 
 .artifact-chip-btn {
-  padding: 0.38rem 0.75rem;
-  border-radius: 999px;
+  display: inline-block;
+  text-align: center;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
-  font-size: 0.84rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  min-block-size: var(--target-size);
+  line-height: 1.2;
+  min-height: auto;
+  white-space: nowrap;
 }
 
 .artifact-chip-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 
 .artifact-frame {
@@ -2313,10 +2336,19 @@ dialog h1 {
 }
 
 .count-pill {
-  font-size: 0.75rem;
+  display: inline-block;
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  min-width: 1.25rem;
+  min-height: auto;
+  white-space: nowrap;
   background: var(--surface-2);
+  color: var(--text);
   border: 1px solid var(--border);
-  padding: 0 0.38rem;
+  padding: 0.12rem 0.4rem;
   border-radius: 999px;
 }
 
@@ -2606,14 +2638,16 @@ dialog h1 {
 
 .bridge-badge {
   display: inline-block;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  line-height: 1.2;
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  border-radius: 999px;
-  padding: 0.1rem 0.5rem;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 6px;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  white-space: nowrap;
   margin-bottom: 0.35rem;
 }
 
@@ -2818,49 +2852,75 @@ dialog h1 {
 
 .test-status-pill {
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  font-size: 0.72rem;
+  display: inline-block;
+  text-align: center;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;
-  padding: 0.18rem 0.45rem;
-  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  white-space: nowrap;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  color: var(--muted);
+  color: var(--text);
+}
+
+.test-status-pill.ready {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.test-status-pill.correct {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+}
+
+.test-status-pill.partial {
+  color: var(--warm);
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
+}
+
+.test-status-pill.incorrect {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
 }
 
 @supports (text-box: trim-both cap alphabetic) {
   .test-status-pill,
   .bridge-badge,
-  .count-pill {
+  .turn-model-pill,
+  .weak-concept-chip,
+  .file-chip,
+  .attachment-action-chip,
+  .artifact-chip-btn {
     padding-block: 0.28rem;
     text-box: trim-both cap alphabetic;
   }
-}
 
-.test-status-pill.ready {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: var(--accent-soft);
-}
+  .test-status-pill > span,
+  .bridge-badge > span,
+  .turn-model-pill > span,
+  .weak-concept-chip > span,
+  .file-chip > span,
+  .attachment-action-chip > span,
+  .artifact-chip-btn > span {
+    text-box: trim-both cap alphabetic;
+  }
 
-.test-status-pill.correct {
-  color: var(--ok);
-  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
-  background: var(--ok-soft);
-}
+  .count-pill {
+    padding-block: 0.22rem;
+    text-box: trim-both cap alphabetic;
+  }
 
-.test-status-pill.partial {
-  color: var(--warm);
-  border-color: color-mix(in srgb, var(--warm) 40%, transparent);
-  background: var(--warm-soft);
-}
-
-.test-status-pill.incorrect {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-  background: var(--danger-soft);
+  .count-pill > span {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 @media (pointer: coarse) {
@@ -2871,16 +2931,28 @@ dialog h1 {
   .icon-btn,
   .tab-btn,
   .upload-del,
+  .file-chip .upload-del,
   .artifact-del-btn,
   .text-btn,
   .chat-action-btn,
   .code-copy-btn,
   .weak-concept-chip,
+  button.file-chip,
+  .attachment-action-chip,
+  .artifact-chip-btn,
   .selection-ask-btn {
     min-block-size: 44px;
   }
 
+  .attachment-action-chip,
+  .artifact-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .upload-del,
+  .file-chip .upload-del,
   .artifact-del-btn,
   .text-btn,
   .icon-btn {

@@ -517,7 +517,7 @@ def _write_test_files(
     elif status == "grading":
         summary = f"{q_count} questions · Grading…"
     elif status == "grading_failed":
-        summary = f"{q_count} questions · Grading interrupted (retry available)"
+        summary = f"{q_count} questions · Grading Interrupted (retry available)"
     else:
         summary = f"{q_count} questions · {total_pts} pts · Ready"
 
@@ -991,43 +991,41 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       color: var(--muted);
     }
     .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.3rem;
-      padding: 0.22rem 0.55rem;
-      border-radius: 999px;
-      font-size: 0.78rem;
+      display: inline-block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
       font-weight: 600;
       line-height: 1.2;
+      min-height: auto;
+      white-space: nowrap;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
     }
-    @supports (text-box: trim-both cap alphabetic) {
-      .badge {
-        padding: 0.34rem 0.55rem;
-        text-box: trim-both cap alphabetic;
-      }
-    }
     .badge.accent {
       color: var(--accent);
-      border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+      background: color-mix(in srgb, var(--accent) 12%, var(--surface));
     }
     .badge.correct {
       color: var(--success);
-      border-color: color-mix(in srgb, var(--success) 40%, transparent);
-      background: color-mix(in srgb, var(--success) 13%, transparent);
+      border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+      background: color-mix(in srgb, var(--success) 12%, var(--surface));
     }
     .badge.partial {
       color: var(--warning);
-      border-color: color-mix(in srgb, var(--warning) 40%, transparent);
-      background: color-mix(in srgb, var(--warning) 13%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 32%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--surface));
     }
     .badge.incorrect {
       color: var(--danger);
-      border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-      background: color-mix(in srgb, var(--danger) 13%, transparent);
+      border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+      background: color-mix(in srgb, var(--danger) 12%, var(--surface));
     }
     .instructions {
       margin: 0;
@@ -1049,28 +1047,29 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       align-items: center;
       flex-wrap: wrap;
       gap: 0.35rem;
-      padding: 0.22rem 0.55rem;
-      border-radius: 999px;
+      padding: 0.2rem 0.45rem;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--surface-2);
-      font-size: 0.82rem;
+      font-size: 0.75rem;
     }
     .exam-timer.running {
-      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-      background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+      border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+      background: color-mix(in srgb, var(--accent) 12%, var(--surface));
     }
     .exam-timer.low {
-      border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
+      border-color: color-mix(in srgb, var(--warning) 32%, var(--border));
       background: color-mix(in srgb, var(--warning) 12%, var(--surface));
     }
     .exam-timer.expired {
-      border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+      border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
       background: color-mix(in srgb, var(--danger) 12%, var(--surface));
     }
     .timer-readout {
       font-weight: 700;
-      font-size: 0.86rem;
-      min-inline-size: 3.4rem;
+      font-size: 0.82rem;
+      line-height: 1.2;
+      min-inline-size: 3.2rem;
       text-align: center;
       color: var(--text);
     }
@@ -1078,15 +1077,20 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       color: var(--danger);
     }
     .timer-ctrl-btn {
+      display: inline-block;
+      text-align: center;
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 0.14rem 0.55rem;
-      font-size: 0.76rem;
+      border-radius: 6px;
+      padding: 0.2rem 0.5rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      min-block-size: var(--target-size);
-      min-inline-size: var(--target-size);
+      line-height: 1.2;
+      min-height: auto;
+      min-block-size: auto;
+      min-inline-size: auto;
+      white-space: nowrap;
     }
     .timer-ctrl-btn:hover {
       border-color: var(--accent);
@@ -1111,19 +1115,20 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       min-inline-size: 0;
     }
     .q-nav-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.22rem;
-      padding: 0.24rem 0.55rem;
-      border-radius: 999px;
+      display: inline-block;
+      text-align: center;
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-2);
       color: var(--muted);
-      font-size: 0.78rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      min-block-size: var(--target-size);
-      min-inline-size: 2.3rem;
+      line-height: 1.2;
+      min-height: auto;
+      min-block-size: auto;
+      min-inline-size: 2.2rem;
+      white-space: nowrap;
     }
     .q-nav-btn:hover {
       border-color: var(--accent);
@@ -1131,28 +1136,28 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     }
     .q-nav-btn.is-answered {
       color: var(--accent);
-      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-      background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+      border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+      background: color-mix(in srgb, var(--accent) 12%, var(--surface));
     }
     .q-nav-btn.is-flagged {
       color: var(--warning);
-      border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
-      background: color-mix(in srgb, var(--warning) 14%, var(--bg));
+      border-color: color-mix(in srgb, var(--warning) 32%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--surface));
     }
     .q-nav-btn.correct {
       color: var(--success);
-      border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-      background: color-mix(in srgb, var(--success) 12%, var(--bg));
+      border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+      background: color-mix(in srgb, var(--success) 12%, var(--surface));
     }
     .q-nav-btn.partial {
       color: var(--warning);
-      border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
-      background: color-mix(in srgb, var(--warning) 12%, var(--bg));
+      border-color: color-mix(in srgb, var(--warning) 32%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--surface));
     }
     .q-nav-btn.incorrect {
       color: var(--danger);
-      border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-      background: color-mix(in srgb, var(--danger) 12%, var(--bg));
+      border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+      background: color-mix(in srgb, var(--danger) 12%, var(--surface));
     }
     .q-nav-btn.is-filtered-out {
       opacity: 0.45;
@@ -1166,14 +1171,19 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       color: var(--muted);
     }
     .filter-toggle-btn {
-      background: var(--bg);
+      display: inline-block;
+      text-align: center;
+      background: var(--surface-2);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 0.24rem 0.68rem;
-      font-size: 0.78rem;
+      border-radius: 6px;
+      padding: 0.2rem 0.5rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      min-block-size: var(--target-size);
+      line-height: 1.2;
+      min-height: auto;
+      min-block-size: auto;
+      white-space: nowrap;
     }
     .filter-toggle-btn:hover {
       border-color: var(--accent);
@@ -1190,17 +1200,19 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       flex-wrap: wrap;
     }
     .flag-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      background: transparent;
+      display: inline-block;
+      text-align: center;
+      background: var(--surface-2);
       color: var(--muted);
       border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 0.16rem 0.55rem;
-      font-size: 0.76rem;
+      border-radius: 6px;
+      padding: 0.2rem 0.5rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      min-block-size: var(--target-size);
+      line-height: 1.2;
+      min-height: auto;
+      min-block-size: auto;
+      white-space: nowrap;
     }
     .flag-btn:hover {
       border-color: var(--warning);
@@ -1208,8 +1220,38 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     }
     .flag-btn[aria-pressed="true"] {
       color: var(--warning);
-      border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
-      background: color-mix(in srgb, var(--warning) 14%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 32%, var(--border));
+      background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+    }
+    @supports (text-box: trim-both cap alphabetic) {
+      .badge,
+      .timer-ctrl-btn,
+      .q-nav-btn,
+      .filter-toggle-btn,
+      .flag-btn {
+        padding-block: 0.28rem;
+        text-box: trim-both cap alphabetic;
+      }
+      .badge > span,
+      .timer-readout,
+      .timer-ctrl-btn > span,
+      .q-nav-btn > span,
+      .filter-toggle-btn > span,
+      .flag-btn > span {
+        text-box: trim-both cap alphabetic;
+      }
+    }
+    @media (pointer: coarse) {
+      .timer-ctrl-btn,
+      .q-nav-btn,
+      .filter-toggle-btn,
+      .flag-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-block-size: 44px;
+        min-inline-size: 44px;
+      }
     }
     .q-card.is-flagged {
       border-left: 4px solid var(--warning);
@@ -1494,7 +1536,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       min-inline-size: 24px;
       width: 24px;
       height: 24px;
-      border-radius: 999px;
+      border-radius: 50%;
       border: none;
       background: rgb(0 0 0 / 0.75);
       color: #ffffff;
@@ -2494,7 +2536,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         statusBadge.textContent = "Grading…";
       } else if (status === "grading_failed") {
         statusBadge.className = "badge partial";
-        statusBadge.textContent = "Grading interrupted";
+        statusBadge.textContent = "Grading Interrupted";
       } else {
         statusBadge.className = "badge accent";
         statusBadge.textContent = "Ready";
@@ -2702,9 +2744,10 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
             const qRes = resultsById.get(q.id);
             const st = qRes?.status || "incorrect";
             const icon = st === "correct" ? "✓" : st === "partial" ? "◐" : "✗";
+            const stLabel = st === "correct" ? "Correct" : st === "partial" ? "Partial" : "Missed";
             pill.classList.add(st);
             pill.textContent = `Q${idx + 1} ${icon}`;
-            pill.setAttribute("aria-label", `Jump to Question ${idx + 1} (${st})`);
+            pill.setAttribute("aria-label", `Jump to Question ${idx + 1} (${stLabel})`);
           } else {
             pill.textContent = `Q${idx + 1}`;
             pill.setAttribute("aria-label", `Jump to Question ${idx + 1}`);
@@ -2805,11 +2848,12 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
 
         const scoreBadge = document.createElement("span");
         if (res) {
-          scoreBadge.className = `badge ${res.status}`;
+          scoreBadge.className = `badge num ${res.status}`;
           const icon = res.status === "correct" ? "✓" : res.status === "partial" ? "◐" : "✗";
-          scoreBadge.textContent = `${icon} ${res.earned_points}/${res.max_points} pts`;
+          const statusLabel = res.status === "correct" ? "Correct" : res.status === "partial" ? "Partial" : "Missed";
+          scoreBadge.textContent = `${icon} ${statusLabel} · ${res.earned_points}/${res.max_points} pts`;
         } else {
-          scoreBadge.className = "badge";
+          scoreBadge.className = "badge num";
           scoreBadge.textContent = `${q.points} pts`;
         }
         headRight.append(scoreBadge);

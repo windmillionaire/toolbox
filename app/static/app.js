@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=5";
+import { renderMarkdown } from "/static/markdown.js?v=6";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -2191,7 +2191,14 @@ function renderTurnElement(turn) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "file-chip";
-      chip.textContent = `📎 ${f}`;
+      chip.title = f;
+      const iconSpan = document.createElement("span");
+      iconSpan.setAttribute("aria-hidden", "true");
+      iconSpan.textContent = "📎";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "file-chip-name";
+      nameSpan.textContent = f;
+      chip.append(iconSpan, nameSpan);
       chip.addEventListener("click", async () => {
         const opened = await openPreview(`uploads/${f}`, f);
         if (opened) setMobileView("artifact");
@@ -2203,7 +2210,7 @@ function renderTurnElement(turn) {
   if (turn.badgeLabel || turn.fromArtifact) {
     const badge = document.createElement("span");
     badge.className = "bridge-badge";
-    badge.textContent = turn.badgeLabel || "From study tool";
+    badge.textContent = turn.badgeLabel || "From Study Tool";
     userBubble.append(badge);
   }
   const promptText = document.createElement("div");

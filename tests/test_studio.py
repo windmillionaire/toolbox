@@ -1282,8 +1282,8 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     # Stage 3+ asset version & UI smoke check
     idx = client.get("/")
     assert idx.status_code == 200
-    assert "/static/styles.css?v=5" in idx.text
-    assert "/static/app.js?v=5" in idx.text
+    assert "/static/styles.css?v=6" in idx.text
+    assert "/static/app.js?v=6" in idx.text
     assert 'id="composer" class="composer" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
     assert 'id="sidebar-test-mastery"' in idx.text
@@ -1497,6 +1497,10 @@ def test_st2_exam_mode_html_smoke_ready_and_graded(tmp_path: Path) -> None:
     assert "Retake Missed" in graded_html
     assert "missed-only-toggle" in graded_html
     assert "Missed only" in graded_html
+    assert "border-radius: 6px;" in graded_html
+    assert "border-radius: 999px;" not in graded_html
+    assert "text-box: trim-both cap alphabetic;" in graded_html
+    assert "Grading Interrupted" in graded_html
 
 
 def test_st4_mastery_trend_meta_and_legacy_fallback(tmp_path: Path) -> None:
