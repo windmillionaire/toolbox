@@ -1051,13 +1051,13 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v14 sync
-    assert '/static/styles.css?v=11"' in html
+    # Cache busting & SW v15 sync
+    assert '/static/styles.css?v=12"' in html
     assert '/static/app.js?v=10"' in html
     assert 'from "./charts.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v14"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v15"' in sw_js
     for asset in (
-        '"/static/styles.css?v=11"',
+        '"/static/styles.css?v=12"',
         '"/static/markdown.js?v=2"',
         '"/static/charts.js?v=2"',
         '"/static/app.js?v=10"',
@@ -1249,6 +1249,40 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
     assert "summary.textContent = formatBpReading(v.systolic, v.diastolic, v.pulse);" in app_js
     assert "summary.textContent = formatSleepSummary(v);" in app_js
     assert "${v.systolic}/${v.diastolic} mmHg" not in app_js
+
+
+def test_main_pane_tabs_bar_flex_shrink_guard() -> None:
+    import re
+
+    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    tabs_match = re.search(r"(?m)^\.tabs-bar\s*\{([^}]*)\}", styles_css)
+    assert tabs_match, ".tabs-bar rule missing in styles.css"
+    tabs_block = tabs_match.group(1)
+    for decl in (
+        "position: sticky;",
+        "top: 0;",
+        "z-index: 10;",
+        "flex: 0 0 auto;",
+        "flex-shrink: 0;",
+        "overflow-x: auto;",
+        "overflow-y: hidden;",
+        "scroll-snap-type: inline proximity;",
+    ):
+        assert decl in tabs_block, f"Missing {decl!r} in .tabs-bar"
+
+    tab_btn_match = re.search(r'(?m)^\.tabs-bar \[role="tab"\]\s*\{([^}]*)\}', styles_css)
+    assert tab_btn_match, '.tabs-bar [role="tab"] rule missing in styles.css'
+    assert "flex: none;" in tab_btn_match.group(1)
+
+    main_children_match = re.search(r"(?m)^\.workspace-main > \*,\s*\.main-pane > \*\s*\{([^}]*)\}", styles_css)
+    assert main_children_match, ".workspace-main > *, .main-pane > * rule missing in styles.css"
+    assert "flex-shrink: 0;" in main_children_match.group(1)
+
+    banner_match = re.search(r"(?m)^\.alert-banner, \.sample-banner\s*\{([^}]*)\}", styles_css)
+    assert banner_match, ".alert-banner, .sample-banner rule missing in styles.css"
+    assert "flex-shrink: 0;" in banner_match.group(1)
+
 
 
 

@@ -1,14 +1,14 @@
 /* Service Worker for Health Tracker hybrid desktop + mobile PWA.
  * Resilient to BOTH offline mode AND sleeping host servers (Cloudflare 530 or 302 -> Wake Hub).
  */
-const SHELL_CACHE = "health-tracker-shell-v14";
+const SHELL_CACHE = "health-tracker-shell-v15";
 const DATA_CACHE = "health-tracker-data-v1";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=11",
+  "/static/styles.css?v=12",
   "/static/markdown.js?v=2",
   "/static/offline_queue.js",
   "/static/charts.js?v=2",
