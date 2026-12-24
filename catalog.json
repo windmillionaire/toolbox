@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "suite_name": "Personal Toolbox",
+  "repo_url": "https://github.com/windmillionaire/toolbox",
+  "sandbox": {
+    "image": "study-agent:latest",
+    "image_aliases": ["suite-agent:latest"],
+    "network": "study_sandbox_net",
+    "dockerfile": "docker/agent.Dockerfile",
+    "firewall_script": "host/setup-firewall.sh"
+  },
+  "apps": {
+    "study": {
+      "name": "Study Studio",
+      "tagline": "Private family & student AI tutor with Python math verification, photo-graded practice tests, and isolated HTML study tools",
+      "category": "learning",
+      "path": "apps/study-studio",
+      "group": "studio",
+      "accent": {
+        "name": "Steel Navy",
+        "light": "#1e4e79",
+        "dark": "#6cb2eb"
+      },
+      "ports": {
+        "main": 8080,
+        "artifacts": 8081
+      },
+      "subdomains": {
+        "main": "study",
+        "artifacts": "artifacts"
+      },
+      "env_prefix": "STUDY",
+      "origin_env": "STUDY_ORIGIN",
+      "extra_origin_envs": {
+        "artifacts": "ARTIFACT_ORIGIN"
+      },
+      "port_env": "STUDIO_PORT",
+      "run_module": "app.run_servers",
+      "service_name": "study-studio",
+      "runtime_dir": "study-studio",
+      "activity_env": "STUDY_ACTIVITY_FILE",
+      "dev_bypass_env": "STUDY_DEV_BYPASS_EMAIL",
+      "agent_image_env": "STUDY_AGENT_IMAGE",
+      "sandbox_network_env": "STUDY_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/studio.db",
+        "include_globs": ["data/users/*/topics/**"],
+        "exclude_globs": ["data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["study_levels", "token_caps"]
+    },
+    "travel": {
+      "name": "Travel Planner",
+      "tagline": "Collaborative multi-stage trip workbench with voting boards, Leaflet maps, and offline pocket itinerary PWA",
+      "category": "planning",
+      "path": "apps/travel-planner",
+      "group": "studio",
+      "accent": {
+        "name": "Terracotta",
+        "light": "#a84624",
+        "dark": "#f09471"
+      },
+      "ports": {
+        "main": 8090
+      },
+      "subdomains": {
+        "main": "travel"
+      },
+      "env_prefix": "TRAVEL",
+      "origin_env": "TRAVEL_ORIGIN",
+      "port_env": "TRAVEL_PORT",
+      "run_module": "app.run_server",
+      "service_name": "travel-planner",
+      "runtime_dir": "travel-planner",
+      "activity_env": "TRAVEL_ACTIVITY_FILE",
+      "dev_bypass_env": "TRAVEL_DEV_BYPASS_EMAIL",
+      "agent_image_env": "TRAVEL_AGENT_IMAGE",
+      "sandbox_network_env": "TRAVEL_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/travel.db",
+        "include_globs": ["data/trips/**"],
+        "exclude_globs": ["data/users/**"]
+      },
+      "customization_hooks": ["trip_templates", "caps_and_models"]
+    },
+    "portfolio": {
+      "name": "Portfolio Planner",
+      "tagline": "Privacy-first asset allocation, tax-aware rebalancing, What-If flyer sizing, and AI Portfolio Advisor",
+      "category": "finance",
+      "path": "apps/portfolio-planner",
+      "group": "advisor",
+      "accent": {
+        "name": "Forest",
+        "light": "#1e663b",
+        "dark": "#6ed494"
+      },
+      "ports": {
+        "main": 8100
+      },
+      "subdomains": {
+        "main": "portfolio"
+      },
+      "env_prefix": "PORTFOLIO",
+      "origin_env": "PORTFOLIO_ORIGIN",
+      "port_env": "PORTFOLIO_PORT",
+      "run_module": "app.run_server",
+      "service_name": "portfolio-planner",
+      "runtime_dir": "portfolio-planner",
+      "activity_env": "PORTFOLIO_ACTIVITY_FILE",
+      "dev_bypass_env": "PORTFOLIO_DEV_BYPASS_EMAIL",
+      "agent_image_env": "PORTFOLIO_AGENT_IMAGE",
+      "sandbox_network_env": "PORTFOLIO_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["TIINGO_API_KEY"],
+      "provides_bridge": {
+        "name": "portfolio_context",
+        "token_env": "INTERNAL_CONTEXT_TOKEN",
+        "url_template": "http://127.0.0.1:{port}/internal/context"
+      },
+      "backup": {
+        "sqlite_db": "data/portfolio.db",
+        "include_globs": ["data/users/*/statements/**", "data/custom_*.py"],
+        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["brokerage_csv_parsers", "asset_targets_and_ips"]
+    },
+    "spending": {
+      "name": "Spending Tracker",
+      "tagline": "Local CSV personal & business spending ledger, AI merchant categorizer, and AI Finance Advisor",
+      "category": "finance",
+      "path": "apps/spending-tracker",
+      "group": "advisor",
+      "accent": {
+        "name": "Plum",
+        "light": "#7d2e5c",
+        "dark": "#e38ec0"
+      },
+      "ports": {
+        "main": 8110
+      },
+      "subdomains": {
+        "main": "spending"
+      },
+      "env_prefix": "SPENDING",
+      "origin_env": "SPENDING_ORIGIN",
+      "port_env": "SPENDING_PORT",
+      "run_module": "app.run_server",
+      "service_name": "spending-tracker",
+      "runtime_dir": "spending-tracker",
+      "activity_env": "SPENDING_ACTIVITY_FILE",
+      "dev_bypass_env": "SPENDING_DEV_BYPASS_EMAIL",
+      "agent_image_env": "SPENDING_AGENT_IMAGE",
+      "sandbox_network_env": "SPENDING_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "consumes_bridge": {
+        "from_app": "portfolio",
+        "url_env": "PORTFOLIO_BRIDGE_URL",
+        "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+      },
+      "backup": {
+        "sqlite_db": "data/spending.db",
+        "include_globs": ["data/custom_*.py"],
+        "exclude_globs": [
+          "data/users/*/workspace/**",
+          "data/users/*/categorize-jobs/**",
+          "data/users/*/gemini-state/**"
+        ]
+      },
+      "customization_hooks": [
+        "bank_csv_parsers",
+        "business_scope_and_categories",
+        "transfer_heuristics"
+      ]
+    },
+    "health": {
+      "name": "Health Tracker",
+      "tagline": "Offline-capable quick health logger, screenshot & lab PDF extractor, habit experiments, and AI Health Advisor",
+      "category": "wellbeing",
+      "path": "apps/health-tracker",
+      "group": "advisor",
+      "accent": {
+        "name": "Pine Teal",
+        "light": "#11645c",
+        "dark": "#5cd3c5"
+      },
+      "ports": {
+        "main": 8120
+      },
+      "subdomains": {
+        "main": "health"
+      },
+      "env_prefix": "HEALTH",
+      "origin_env": "HEALTH_ORIGIN",
+      "port_env": "HEALTH_PORT",
+      "run_module": "app.run_server",
+      "service_name": "health-tracker",
+      "runtime_dir": "health-tracker",
+      "activity_env": "HEALTH_ACTIVITY_FILE",
+      "dev_bypass_env": "HEALTH_DEV_BYPASS_EMAIL",
+      "agent_image_env": "HEALTH_AGENT_IMAGE",
+      "sandbox_network_env": "HEALTH_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/health.db",
+        "include_globs": ["data/users/*/lab-files/**"],
+        "exclude_globs": ["data/users/*/parse-jobs/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["daily_habits_and_metrics"]
+    },
+    "focus": {
+      "name": "Focus Lab",
+      "tagline": "Timestamped focus/mood/energy/meds notebook, 7-day habit experiments deck, and AI Coach sidebar",
+      "category": "wellbeing",
+      "path": "apps/focus-lab",
+      "group": "advisor",
+      "accent": {
+        "name": "Indigo",
+        "light": "#4a3b96",
+        "dark": "#a89cf2"
+      },
+      "ports": {
+        "main": 8130
+      },
+      "subdomains": {
+        "main": "focus"
+      },
+      "env_prefix": "FOCUS",
+      "origin_env": "FOCUS_ORIGIN",
+      "port_env": "FOCUS_PORT",
+      "run_module": "app.run_server",
+      "service_name": "focus",
+      "runtime_dir": "focus",
+      "activity_env": "FOCUS_ACTIVITY_FILE",
+      "dev_bypass_env": "FOCUS_DEV_BYPASS_EMAIL",
+      "agent_image_env": "FOCUS_AGENT_IMAGE",
+      "sandbox_network_env": "FOCUS_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/focus.db",
+        "include_globs": [],
+        "exclude_globs": ["data/users/**"]
+      },
+      "customization_hooks": ["context_tags_and_experiment_deck"]
+    }
+  }
+}

@@ -25,7 +25,7 @@ SUBCOMMANDS = frozenset({"install", "doctor", "secrets", "build-image", "users"}
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    # Allow --agent / --json / --answers before OR after the subcommand (Lagniappe style).
+    # Allow --agent / --json / --answers before OR after the subcommand.
     command = "install"
     rest: list[str] = []
     seen_cmd = False

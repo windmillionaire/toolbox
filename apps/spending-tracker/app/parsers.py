@@ -2,10 +2,67 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import importlib.util
 import io
+import logging
+import os
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger(__name__)
+_CUSTOM_CACHE: dict[str, Any] = {"path": None, "mtime": None, "data": None}
+
+
+def _load_custom_parsers() -> dict[str, Any]:
+    """Load optional gitignored local bank parsers from data/custom_parsers.py (mtime-cached)."""
+    env_override = os.environ.get("SPENDING_CUSTOM_PARSERS_FILE", "").strip()
+    path = (
+        Path(env_override).expanduser()
+        if env_override
+        else Path(__file__).resolve().parents[1] / "data" / "custom_parsers.py"
+    )
+    if not path.is_file():
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}})
+        return {}
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    if _CUSTOM_CACHE["path"] == str(path) and _CUSTOM_CACHE["mtime"] == mtime and _CUSTOM_CACHE["data"] is not None:
+        return _CUSTOM_CACHE["data"]
+    data: dict[str, Any] = {}
+    try:
+        spec = importlib.util.spec_from_file_location("spending_custom_parsers", path)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            raw_dialects = getattr(mod, "CUSTOM_CSV_DIALECTS", ()) or ()
+            data["dialects"] = [
+                d for d in raw_dialects if isinstance(d, dict) and callable(d.get("match")) and callable(d.get("parse_row"))
+            ]
+            raw_xfers = getattr(mod, "CUSTOM_TRANSFER_PATTERNS", ()) or ()
+            data["transfers"] = [
+                p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE) for p in raw_xfers
+            ]
+            raw_prefixes = getattr(mod, "CUSTOM_NOISE_PREFIXES", ()) or ()
+            data["prefixes"] = [
+                p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE) for p in raw_prefixes
+            ]
+            raw_hints = getattr(mod, "CUSTOM_MERCHANT_HINTS", {}) or {}
+            hints: dict[str, list[tuple[re.Pattern[str], str]]] = {"personal": [], "llc": []}
+            if isinstance(raw_hints, dict):
+                for scope in ("personal", "llc"):
+                    for pat, slug in raw_hints.get(scope, ()) or ():
+                        rx = pat if isinstance(pat, re.Pattern) else re.compile(str(pat), re.IGNORECASE)
+                        hints[scope].append((rx, str(slug)))
+            data["hints"] = hints
+    except Exception as exc:
+        _logger.warning("Failed to load custom parsers from %s: %s", path, exc)
+        data = {}
+    _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": data})
+    return data
 
 # ── PII Scrubbing (before anything ever touches AI) ───────────────────────────
 
@@ -143,6 +200,9 @@ def normalize_merchant(raw_description: str) -> tuple[str, str]:
     m_orig = _ORIG_CO_RE.search(raw)
     work = m_orig.group(1).strip() if m_orig else raw
 
+    custom = _load_custom_parsers()
+    for rx in custom.get("prefixes", ()):
+        work = rx.sub("", work).strip()
     for rx in _NOISE_PREFIX_RES:
         work = rx.sub("", work).strip()
 
@@ -262,33 +322,41 @@ def _norm_header(h: str | None) -> str:
     return re.sub(r"\s+", " ", str(h or "").lstrip("\ufeff").strip().lower())
 
 
-def _find_header_index(rows: list[list[str]]) -> tuple[int, str]:
+def _find_header_index(rows: list[list[str]]) -> tuple[int, str, dict[str, Any] | None]:
     """Scan first 15 rows to locate header row and identify CSV dialect."""
+    custom_dialects = _load_custom_parsers().get("dialects", ())
     for idx, row in enumerate(rows[:15]):
         cols = {_norm_header(c) for c in row if str(c or "").strip()}
         if not cols:
             continue
+        # Custom drop-in dialects (e.g. Amex, BofA, Capital One in data/custom_parsers.py)
+        for dialect in custom_dialects:
+            try:
+                if dialect["match"](cols):
+                    return idx, f"custom:{dialect.get('name', 'custom')}", dialect
+            except Exception:
+                continue
         # Chase Credit Card
         if {"transaction date", "post date", "description", "amount"}.issubset(cols):
-            return idx, "chase_credit_card"
+            return idx, "chase_credit_card", None
         # Chase Checking (Personal or Business)
         if {"details", "posting date", "description", "amount"}.issubset(cols):
-            return idx, "chase_checking"
+            return idx, "chase_checking", None
         if {"posting date", "description", "debit", "credit"}.issubset(cols):
-            return idx, "chase_checking"
+            return idx, "chase_checking", None
         # Schwab Bank Investor Checking
         if {"date", "description", "withdrawal", "deposit"}.issubset(cols):
-            return idx, "schwab_checking"
+            return idx, "schwab_checking", None
         # Schwab Brokerage Cash / History
         if {"date", "action", "description", "amount"}.issubset(cols) and ("symbol" in cols or "fees & comm" in cols):
-            return idx, "schwab_brokerage_cash"
+            return idx, "schwab_brokerage_cash", None
         # Generic fallback
         has_date = bool(cols & {"date", "tx date", "transaction date", "posting date", "post date"})
         has_desc = bool(cols & {"description", "merchant", "payee", "name", "memo", "details"})
         has_amt = ("amount" in cols) or ({"debit", "credit"}.issubset(cols)) or ({"withdrawal", "deposit"}.issubset(cols))
         if has_date and has_desc and has_amt:
-            return idx, "generic_csv"
-    return -1, ""
+            return idx, "generic_csv", None
+    return -1, "", None
 
 
 _SCHWAB_INVESTMENT_ACTIONS = {
@@ -330,7 +398,7 @@ def parse_transactions_csv(
     if not all_rows:
         raise ValueError("CSV file is empty.")
 
-    hdr_idx, fmt = _find_header_index(all_rows)
+    hdr_idx, fmt, custom_dialect = _find_header_index(all_rows)
     if hdr_idx < 0:
         raise ValueError(
             "Could not recognize CSV headers. Expected Chase Checking, Chase Credit Card, Schwab Checking/History, or standard Date/Description/Amount columns."
@@ -345,7 +413,20 @@ def parse_transactions_csv(
         # Handle Chase's famous trailing comma safely by zipping up to len(headers)
         rec = {headers[i]: (row[i].strip() if i < len(row) else "") for i in range(len(headers)) if headers[i]}
 
-        if fmt == "chase_credit_card":
+        if custom_dialect is not None:
+            parsed_custom = custom_dialect["parse_row"](rec)
+            if not parsed_custom:
+                rows_skipped += 1
+                continue
+            tx_date = parsed_custom.get("tx_date")
+            posted_date = parsed_custom.get("posted_date") or tx_date
+            desc = str(parsed_custom.get("raw_description") or "")
+            amt = parsed_custom.get("amount_usd")
+            src_cat = str(parsed_custom.get("source_category") or "")
+            src_type = str(parsed_custom.get("source_type") or "")
+            memo = str(parsed_custom.get("memo") or "")
+            check_no = str(parsed_custom.get("check_number") or "")
+        elif fmt == "chase_credit_card":
             tx_date = parse_date(rec.get("transaction date", "")) or parse_date(rec.get("post date", ""))
             posted_date = parse_date(rec.get("post date", "")) or tx_date
             desc = rec.get("description", "")
@@ -720,7 +801,12 @@ def classify_transaction(
             "categorized_by": "heuristic",
         }
 
-    if src_type_low == "acct_xfer" or _INTERNAL_XFER_RE.search(combined_text):
+    custom_transfers = _load_custom_parsers().get("transfers", ())
+    if (
+        src_type_low == "acct_xfer"
+        or _INTERNAL_XFER_RE.search(combined_text)
+        or any(rx.search(combined_text) for rx in custom_transfers)
+    ):
         subtype = "internal_transfer"
         if account_scope == "llc":
             subtype = "llc_funding" if amount_usd > 0 else "llc_draw"
@@ -818,6 +904,10 @@ def classify_transaction(
 
 
 def _match_merchant_hint(raw_description: str, entity_scope: str) -> str:
+    custom_hints = (_load_custom_parsers().get("hints") or {}).get(entity_scope, ())
+    for rx, slug in custom_hints:
+        if rx.search(raw_description):
+            return slug
     hints = _LLC_MERCHANT_HINTS if entity_scope == "llc" else _PERSONAL_MERCHANT_HINTS
     for rx, slug in hints:
         if rx.search(raw_description):

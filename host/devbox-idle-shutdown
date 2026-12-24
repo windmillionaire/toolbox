@@ -8,6 +8,7 @@ IDLE_LIMIT="${DEVBOX_IDLE_LIMIT:-9}"          # 9 x 5 min = 45 minutes idle
 BOOT_GRACE_SEC="${DEVBOX_BOOT_GRACE_SEC:-900}" # 15 minutes after boot
 EXTRA_ACTIVITY_PATHS="${DEVBOX_ACTIVITY_PATHS:-}"
 DOCKER_NAME_REGEX="${DEVBOX_DOCKER_NAME_REGEX:-^(study-run-|app-run-)}"
+PRE_SHUTDOWN_BACKUP_HOOK="${DEVBOX_PRE_SHUTDOWN_BACKUP_HOOK:-/usr/local/bin/toolbox-pre-shutdown-backup}"
 
 uptime_sec=$(awk '{printf "%d", $1}' /proc/uptime)
 if [ "$uptime_sec" -lt "$BOOT_GRACE_SEC" ]; then
@@ -21,6 +22,11 @@ if [ -e /run/devbox-no-autostop ] || compgen -G "/home/*/.no-autostop" >/dev/nul
 fi
 
 is_busy() {
+  # Active backup lock
+  if [ -e /run/suite-backup/active.lock ] || pgrep -f 'python.*-m suite backup' >/dev/null 2>&1; then
+    return 0
+  fi
+
   # Active SSH / direct HTTP(S) sessions
   if [ -n "$(ss -Htn state established '( sport = :22 or sport = :80 or sport = :443 )' 2>/dev/null)" ]; then
     return 0
@@ -85,6 +91,10 @@ count=$((count + 1))
 echo "$count" > "$STATE_FILE"
 
 if [ "$count" -ge "$IDLE_LIMIT" ]; then
+  if [ -x "$PRE_SHUTDOWN_BACKUP_HOOK" ]; then
+    logger -t devbox-idle-shutdown "Running pre-shutdown Toolbox backup hook..."
+    "$PRE_SHUTDOWN_BACKUP_HOOK" || logger -t devbox-idle-shutdown "Pre-shutdown backup hook failed (continuing shutdown)."
+  fi
   logger -t devbox-idle-shutdown "Idle for $((count * 5)) minutes; powering off."
   /usr/bin/systemctl poweroff
 fi

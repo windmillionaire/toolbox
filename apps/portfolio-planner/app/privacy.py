@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import calendar
 import csv
+import importlib.util
+import logging
+import os
 import re
 import subprocess
 from datetime import date
@@ -9,6 +12,41 @@ from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader
+
+_logger = logging.getLogger(__name__)
+_CUSTOM_BROKER_CACHE: dict[str, Any] = {"path": None, "mtime": None, "parsers": ()}
+
+
+def _load_custom_broker_parsers() -> tuple[Any, ...]:
+    """Load optional gitignored local brokerage CSV parsers from data/custom_broker_parsers.py."""
+    env_override = os.environ.get("PORTFOLIO_CUSTOM_PARSERS_FILE", "").strip()
+    path = (
+        Path(env_override).expanduser()
+        if env_override
+        else Path(__file__).resolve().parents[1] / "data" / "custom_broker_parsers.py"
+    )
+    if not path.is_file():
+        _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": None, "parsers": ()})
+        return ()
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return ()
+    if _CUSTOM_BROKER_CACHE["path"] == str(path) and _CUSTOM_BROKER_CACHE["mtime"] == mtime:
+        return _CUSTOM_BROKER_CACHE["parsers"]
+    loaded: list[Any] = []
+    try:
+        spec = importlib.util.spec_from_file_location("portfolio_custom_broker_parsers", path)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            raw = getattr(mod, "CUSTOM_BROKER_CSV_PARSERS", ()) or ()
+            loaded = [fn for fn in raw if callable(fn)]
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("Failed to load custom broker parsers from %s: %s", path, exc)
+    result = tuple(loaded)
+    _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": mtime, "parsers": result})
+    return result
 
 # ── PII Scrubbing ─────────────────────────────────────────────────────────────
 
@@ -390,6 +428,14 @@ def _account_name_from_filename(filename: str) -> str:
 
 def parse_csv_statement(raw_bytes: bytes, filename: str = "statement.csv") -> dict[str, Any]:
     """Deterministically parse brokerage position CSVs (including Schwab All-Accounts multi-section exports) locally."""
+    for custom_fn in _load_custom_broker_parsers():
+        try:
+            custom_result = custom_fn(raw_bytes, filename)
+            if isinstance(custom_result, dict) and custom_result.get("accounts") is not None:
+                return custom_result
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("Custom broker parser %s failed: %s", getattr(custom_fn, "__name__", custom_fn), exc)
+
     text = ""
     for enc in ("utf-8-sig", "utf-8", "latin-1"):
         try:

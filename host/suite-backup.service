@@ -1,0 +1,12 @@
+[Unit]
+Description=Personal Toolbox WAL-Safe Backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=YOUR_USER
+Group=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/toolbox
+RuntimeDirectory=suite-backup
+ExecStart=/home/YOUR_USER/toolbox/.venv/bin/python -m suite backup --if-changed --json
