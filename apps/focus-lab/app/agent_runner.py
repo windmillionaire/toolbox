@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from app.config import Settings
+
+
+def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
+    tool_name = str(step.get("tool_name") or (step.get("tool_info") or {}).get("name") or "tool")
+    info = step.get("tool_info") or {}
+    params = info.get("parameters") or {}
+    detail = ""
+    for key in ("Path", "path", "CommandLine", "query", "url"):
+        val = params.get(key)
+        if isinstance(val, str) and val.strip():
+            detail = val.strip()
+            break
+    if len(detail) > 140:
+        detail = detail[:137] + "..."
+    return {
+        "index": step.get("step_index", 0),
+        "state": step.get("state", "DONE"),
+        "tool": tool_name,
+        "detail": detail,
+        "duration": round(float(step.get("duration_seconds") or 0.0), 2),
+        "has_error": bool(info.get("error")),
+    }
+
+
+def _normalize_usage(raw: dict[str, Any] | None) -> dict[str, int]:
+    u = raw or {}
+    return {
+        "input_tokens": int(u.get("input_tokens") or 0),
+        "output_tokens": int(u.get("output_tokens") or 0),
+        "cached_tokens": int(u.get("cache_read_tokens") or u.get("cached_tokens") or 0),
+    }
+
+
+def _prepare_isolated_oauth_dir(src_gemini_dir: Path, dst_gemini_dir: Path) -> None:
+    dst_cli = dst_gemini_dir / "antigravity-cli"
+    dst_cfg = dst_gemini_dir / "config"
+    dst_cli.mkdir(parents=True, exist_ok=True)
+    dst_cfg.mkdir(parents=True, exist_ok=True)
+
+    src_cli = src_gemini_dir / "antigravity-cli"
+    for fname in (
+        "antigravity-oauth-token-unified",
+        "antigravity-oauth-token-unified-session",
+        "installation_id",
+        "jetski_state.pbtxt",
+    ):
+        sp = src_cli / fname
+        if sp.is_file():
+            dp = dst_cli / fname
+            shutil.copy2(sp, dp)
+            os.chmod(dp, 0o600)
+
+    src_cfg = src_gemini_dir / "config"
+    for fname in ("config.json", ".migrated", "mcp_config.json"):
+        sp = src_cfg / fname
+        if sp.is_file():
+            dp = dst_cfg / fname
+            shutil.copy2(sp, dp)
+
+
+class DockerCoachRunner:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._active_containers: dict[str, dict[str, Any]] = {}
+
+    def is_running(self, scope_key: str) -> bool:
+        return scope_key in self._active_containers
+
+    async def cancel(self, scope_key: str) -> bool:
+        info = self._active_containers.get(scope_key)
+        if not info:
+            return False
+        info["cancelled"] = True
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "kill",
+            info["container"],
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        return True
+
+    def auth_mode_for_role(self, user_role: str) -> str:
+        if user_role == "admin" and self.settings.admin_auth_mode != "api_key":
+            return "subscription"
+        return "api_key"
+
+    def _build_docker_cmd(
+        self,
+        *,
+        container_name: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path,
+        prompt: str,
+        model: str,
+        effort: str,
+        conversation_id: str = "",
+        timeout_str: str = "4m",
+        memory: str = "1536m",
+        cpus: str = "1.5",
+    ) -> tuple[list[str], Path | None, str]:
+        use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
+        env_file_path: Path | None = None
+
+        if use_admin_oauth:
+            gemini_dir = self.settings.admin_gemini_dir
+            gemini_dir.mkdir(parents=True, exist_ok=True)
+            agy_settings: dict[str, Any] = {
+                "showThinking": True,
+                "disableSlashCommands": True,
+            }
+        else:
+            if not self.settings.gemini_api_key:
+                raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
+            gemini_dir = self.settings.users_dir / user_id / "gemini-state"
+            gemini_dir.mkdir(parents=True, exist_ok=True)
+            agy_settings = {
+                "modelProvider": "gemini",
+                "showThinking": True,
+                "disableSlashCommands": True,
+                "customModelsConfig": {
+                    "customModels": {
+                        f"gemini-helium-{tier}": {
+                            "modelName": "gemini-api://gemini-helium",
+                            "label": f"gemini-helium-{tier}",
+                        }
+                        for tier in ("low", "medium", "high", "xhigh")
+                    }
+                },
+            }
+            fd, tmp_name = tempfile.mkstemp(prefix="focus-env-", suffix=".env")
+            env_file_path = Path(tmp_name)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
+
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "--name",
+            container_name,
+            "--label",
+            "wake-hub.keep-awake=true",
+            "--network",
+            self.settings.sandbox_network,
+            "--dns",
+            "1.1.1.1",
+            "--dns",
+            "8.8.8.8",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--memory={memory}",
+            f"--cpus={cpus}",
+            "--pids-limit=256",
+            "-v",
+            f"{workspace_dir}:/workspace",
+            "-v",
+            f"{gemini_dir}:/home/student/.gemini",
+        ]
+        if env_file_path is not None:
+            cmd.extend(["--env-file", str(env_file_path)])
+
+        cmd.extend(
+            [
+                self.settings.agent_image,
+                "agy",
+                "-p",
+                prompt,
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--print-timeout",
+                timeout_str,
+                "--settings",
+                json.dumps(agy_settings),
+            ]
+        )
+        if conversation_id:
+            cmd.extend(["--conversation", conversation_id])
+        if model:
+            cmd.extend(["--model", model])
+        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
+        has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
+        if is_api_helium and has_tier_suffix:
+            cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
+        elif effort and not has_tier_suffix:
+            cmd.extend(["--effort", effort])
+
+        return cmd, env_file_path, ("subscription" if use_admin_oauth else "api_key")
+
+    async def run_turn(
+        self,
+        *,
+        scope_key: str,
+        turn_id: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path,
+        prompt: str,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+    ) -> AsyncIterator[dict[str, Any]]:
+        if scope_key in self._active_containers:
+            yield {"type": "error", "error": "Another advisor turn is already running."}
+            return
+
+        container_name = f"app-run-focus-{turn_id}"
+        turn_started = time.monotonic()
+        self._active_containers[scope_key] = {
+            "container": container_name,
+            "turn_id": turn_id,
+            "cancelled": False,
+        }
+        env_file_path: Path | None = None
+
+        try:
+            cmd, env_file_path, auth_mode = self._build_docker_cmd(
+                container_name=container_name,
+                user_id=user_id,
+                user_role=user_role,
+                workspace_dir=workspace_dir,
+                prompt=prompt,
+                model=model,
+                effort=effort,
+                conversation_id=conversation_id,
+            )
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,
+            )
+            assert proc.stdout is not None
+            assert proc.stderr is not None
+
+            stderr_chunks: list[str] = []
+
+            async def _drain_stderr() -> None:
+                assert proc.stderr is not None
+                while True:
+                    chunk = await proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
+
+            stderr_task = asyncio.create_task(_drain_stderr())
+
+            accumulated = ""
+            final_text = ""
+            conv_id = conversation_id
+            resolved_model = model
+            usage: dict[str, int] = {}
+            steps_by_idx: dict[int, dict[str, Any]] = {}
+            result_error = ""
+
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                kind = ev.get("event")
+                if kind == "init":
+                    if ev.get("conversation_id"):
+                        conv_id = str(ev["conversation_id"])
+                    init_model = (ev.get("init") or {}).get("model")
+                    if init_model:
+                        resolved_model = str(init_model)
+                elif kind == "step_update":
+                    su = ev.get("step_update") or {}
+                    step_type = su.get("step_type")
+                    if step_type == "agent_response" and su.get("text_delta"):
+                        accumulated += str(su["text_delta"])
+                        yield {"type": "delta", "content": accumulated}
+                    elif step_type == "tool":
+                        step_summary = _summarize_tool_step(su)
+                        idx = int(step_summary.get("index") or len(steps_by_idx))
+                        is_new = idx not in steps_by_idx
+                        steps_by_idx[idx] = step_summary
+                        if is_new or step_summary.get("state") == "DONE":
+                            yield {"type": "step", "step": step_summary}
+                elif kind == "result":
+                    res = ev.get("result") or {}
+                    if res.get("conversation_id"):
+                        conv_id = str(res["conversation_id"])
+                    if isinstance(res.get("response"), str) and res["response"]:
+                        final_text = res["response"]
+                    usage = _normalize_usage(res.get("usage"))
+                    if res.get("status") == "ERROR" or res.get("error"):
+                        result_error = str(res.get("error") or "Advisor returned an error.")
+
+            await stderr_task
+            rc = await proc.wait()
+            elapsed = round(time.monotonic() - turn_started, 2)
+            out_text = final_text or accumulated
+            was_cancelled = bool((self._active_containers.get(scope_key) or {}).get("cancelled"))
+
+            if was_cancelled or (rc in {137, 143, -9, -15} and not out_text and not result_error):
+                yield {
+                    "type": "cancelled",
+                    "content": out_text,
+                    "duration_seconds": elapsed,
+                }
+                return
+
+            if result_error and not out_text:
+                yield {"type": "error", "error": result_error}
+                return
+            if rc != 0 and not out_text:
+                err_txt = "".join(stderr_chunks).strip()
+                yield {"type": "error", "error": (err_txt[-400:] if err_txt else "Advisor run did not complete.")}
+                return
+
+            yield {
+                "type": "done",
+                "content": out_text,
+                "conversation_id": conv_id,
+                "usage": usage,
+                "steps": [steps_by_idx[k] for k in sorted(steps_by_idx)],
+                "model": resolved_model,
+                "auth_mode": auth_mode,
+                "duration_seconds": elapsed,
+            }
+        except Exception as exc:
+            yield {"type": "error", "error": str(exc)}
+        finally:
+            self._active_containers.pop(scope_key, None)
+            if env_file_path is not None:
+                try:
+                    env_file_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
