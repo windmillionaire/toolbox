@@ -1,0 +1,19 @@
+# Copy to /etc/systemd/system/travel-planner.service and replace YOUR_USER / /path/to/travel-planner
+[Unit]
+Description=Travel Planner Collaborative Web App
+After=network-online.target docker.service study-sandbox-firewall.service
+Requires=docker.service study-sandbox-firewall.service
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_GROUP
+WorkingDirectory=/path/to/travel-planner
+RuntimeDirectory=travel-planner
+Environment=TRAVEL_ACTIVITY_FILE=/run/travel-planner/last-active
+ExecStart=/path/to/travel-planner/.venv/bin/python -m app.run_server
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Travel Planner">
+  <rect width="128" height="128" rx="28" fill="#a84624"/>
+  <circle cx="64" cy="64" r="38" fill="none" stroke="#f8f7f4" stroke-width="6"/>
+  <polygon points="64,30 76,64 64,98 52,64" fill="#f09471"/>
+  <polygon points="64,30 76,64 64,64" fill="#f8f7f4"/>
+  <circle cx="64" cy="64" r="5" fill="#a84624"/>
+</svg>
