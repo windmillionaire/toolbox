@@ -585,7 +585,7 @@ def compute_overview(
             "uncategorized_total_count": global_uncategorized,
             "opaque_pending_count": global_opaque_pending,
             "total_count": len(triage_items),
-            "items": triage_items[:120],
+            "items": triage_items[:500],
         },
         "available_years": available_years,
         "available_months": available_months,

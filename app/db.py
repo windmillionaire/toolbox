@@ -664,6 +664,83 @@ class Database:
             ).fetchone()
             return self._hydrate_rule(dict(row))
 
+    def update_rule(
+        self,
+        user_id: str,
+        rule_id: str,
+        *,
+        pattern: str,
+        match_type: str = "contains",
+        account_scope: str = "any",
+        clean_merchant: str = "",
+        category_id: str | None = None,
+        flow_kind: str = "",
+        entity_scope: str = "",
+        is_one_off: bool | None = None,
+        priority: int = 100,
+        source: str = "user",
+    ) -> dict[str, Any] | None:
+        now = utc_now()
+        clean_pat = pattern.strip()
+        mtype = match_type if match_type in {"contains", "exact", "regex"} else "contains"
+        ascope = account_scope if account_scope in {"any", "personal", "llc"} else "any"
+        fkind = flow_kind if flow_kind in {"", "expense", "tax", "transfer", "income", "refund"} else ""
+        escope = entity_scope if entity_scope in {"", "personal", "llc"} else ""
+        one_off_val = None if is_one_off is None else (1 if is_one_off else 0)
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT id FROM merchant_rules WHERE id = ? AND user_id = ?",
+                (rule_id, user_id),
+            ).fetchone()
+            if not existing:
+                return None
+            conflict = conn.execute(
+                """
+                SELECT id FROM merchant_rules
+                WHERE user_id = ? AND id != ?
+                  AND LOWER(pattern) = LOWER(?) AND match_type = ? AND account_scope = ?
+                """,
+                (user_id, rule_id, clean_pat, mtype, ascope),
+            ).fetchone()
+            if conflict:
+                raise ValueError(
+                    f"Another rule already exists for pattern '{clean_pat}' in scope '{ascope}'."
+                )
+            conn.execute(
+                """
+                UPDATE merchant_rules
+                SET pattern = ?, match_type = ?, account_scope = ?, clean_merchant = ?,
+                    category_id = ?, flow_kind = ?, entity_scope = ?, is_one_off = ?,
+                    priority = ?, source = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    clean_pat,
+                    mtype,
+                    ascope,
+                    clean_merchant.strip()[:120],
+                    category_id,
+                    fkind,
+                    escope,
+                    one_off_val,
+                    int(priority),
+                    source,
+                    now,
+                    rule_id,
+                    user_id,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT r.*, c.name AS category_name, c.slug AS category_slug, c.color AS category_color
+                FROM merchant_rules r
+                LEFT JOIN categories c ON c.id = r.category_id
+                WHERE r.id = ?
+                """,
+                (rule_id,),
+            ).fetchone()
+            return self._hydrate_rule(dict(row)) if row else None
+
     def delete_rule(self, user_id: str, rule_id: str) -> bool:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM merchant_rules WHERE id = ? AND user_id = ?", (rule_id, user_id))
@@ -806,6 +883,8 @@ class Database:
         merchant_key: str = "",
         only_uncategorized: bool = False,
         only_one_off: bool = False,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
     ) -> tuple[str, list[Any]]:
         where = " WHERE t.user_id = ?"
         params: list[Any] = [user_id]
@@ -836,6 +915,12 @@ class Database:
             params.append(merchant_key)
         if only_one_off:
             where += " AND t.is_one_off = 1"
+        if min_amount is not None:
+            where += " AND ABS(t.amount_usd) >= ?"
+            params.append(float(min_amount))
+        if max_amount is not None:
+            where += " AND ABS(t.amount_usd) <= ?"
+            params.append(float(max_amount))
         if search.strip():
             like = f"%{search.strip()}%"
             where += " AND (t.merchant_name LIKE ? OR t.raw_description LIKE ? OR t.memo LIKE ? OR COALESCE(c.name, '') LIKE ?)"
@@ -873,6 +958,8 @@ class Database:
         merchant_key: str = "",
         only_uncategorized: bool = False,
         only_one_off: bool = False,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
     ) -> int:
         where, params = self._build_tx_filters(
             user_id,
@@ -886,6 +973,8 @@ class Database:
             merchant_key=merchant_key,
             only_uncategorized=only_uncategorized,
             only_one_off=only_one_off,
+            min_amount=min_amount,
+            max_amount=max_amount,
         )
         with self._conn() as conn:
             row = conn.execute(
@@ -914,6 +1003,8 @@ class Database:
         merchant_key: str = "",
         only_uncategorized: bool = False,
         only_one_off: bool = False,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
         sort_by: str = "date",
         sort_dir: str = "desc",
         limit: int = 5000,
@@ -931,6 +1022,8 @@ class Database:
             merchant_key=merchant_key,
             only_uncategorized=only_uncategorized,
             only_one_off=only_one_off,
+            min_amount=min_amount,
+            max_amount=max_amount,
         )
         order_by = self._resolve_tx_order_by(sort_by, sort_dir)
         with self._conn() as conn:
@@ -951,6 +1044,74 @@ class Database:
             """
             params.extend([limit, offset])
             return [self._hydrate_tx(dict(r)) for r in conn.execute(sql, params).fetchall()]
+
+    def create_manual_transaction(
+        self,
+        user_id: str,
+        *,
+        account_id: str,
+        tx_date: str,
+        merchant_name: str,
+        merchant_key: str,
+        amount_usd: float,
+        flow_kind: str = "expense",
+        entity_scope: str = "personal",
+        category_id: str | None = None,
+        is_one_off: bool = False,
+        memo: str = "",
+        raw_description: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        tx_id = new_id("tx")
+        fkind = flow_kind if flow_kind in {"expense", "tax", "transfer", "income", "refund"} else "expense"
+        escope = entity_scope if entity_scope in {"personal", "llc"} else "personal"
+        cat_id = None if (fkind in {"transfer", "tax", "income"} or not category_id) else str(category_id)
+        clean_name = merchant_name.strip()[:140]
+        raw_desc = (raw_description or clean_name).strip()[:300]
+        mkey = (merchant_key or clean_name).strip().upper()[:120]
+        with self._conn() as conn:
+            if cat_id:
+                cat_row = conn.execute(
+                    "SELECT entity_scope FROM categories WHERE id = ? AND user_id = ?",
+                    (cat_id, user_id),
+                ).fetchone()
+                if not cat_row:
+                    cat_id = None
+                elif cat_row["entity_scope"] in {"personal", "llc"}:
+                    escope = cat_row["entity_scope"]
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, import_id, tx_fingerprint, tx_date, posted_date,
+                    raw_description, merchant_name, merchant_key, amount_usd, flow_kind,
+                    transfer_subtype, entity_scope, category_id, source_category, source_type,
+                    check_number, is_one_off, is_opaque, triage_reviewed, manual_lock,
+                    categorized_by, memo, created_at, updated_at
+                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', 'MANUAL', '', ?, 0, 1, 1, 'manual', ?, ?, ?)
+                """,
+                (
+                    tx_id,
+                    user_id,
+                    account_id,
+                    f"manual:{tx_id}",
+                    tx_date,
+                    tx_date,
+                    raw_desc,
+                    clean_name,
+                    mkey,
+                    round(float(amount_usd), 2),
+                    fkind,
+                    escope,
+                    cat_id,
+                    1 if is_one_off else 0,
+                    memo.strip()[:400],
+                    now,
+                    now,
+                ),
+            )
+        created = self.get_transaction(user_id, tx_id)
+        assert created is not None
+        return created
 
     def get_transaction(self, user_id: str, tx_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -1085,6 +1246,13 @@ class Database:
             return 0
         filtered["updated_at"] = utc_now()
         with self._conn() as conn:
+            if filtered.get("category_id") and "entity_scope" not in filtered:
+                cat_row = conn.execute(
+                    "SELECT entity_scope FROM categories WHERE id = ? AND user_id = ?",
+                    (filtered["category_id"], user_id),
+                ).fetchone()
+                if cat_row and cat_row["entity_scope"] in {"personal", "llc"}:
+                    filtered["entity_scope"] = cat_row["entity_scope"]
             cols = ", ".join(f"{k} = ?" for k in filtered)
             placeholders = ",".join("?" for _ in tx_ids)
             cur = conn.execute(

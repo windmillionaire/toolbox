@@ -70,6 +70,29 @@ function isBlockStarter(line) {
   return false;
 }
 
+function copyCodeText(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.append(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch {
+    // ignore
+  }
+  ta.remove();
+}
+
 export function renderMarkdown(container, source) {
   container.replaceChildren();
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
@@ -88,11 +111,27 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      const codeText = codeLines.join("\n");
+      const wrap = document.createElement("div");
+      wrap.className = "code-block-wrap";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "copy-code-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.setAttribute("aria-label", "Copy code block");
+      copyBtn.addEventListener("click", async () => {
+        await copyCodeText(codeText);
+        copyBtn.textContent = "Copied ✓";
+        window.setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1600);
+      });
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = codeLines.join("\n");
+      code.textContent = codeText;
       pre.append(code);
-      container.append(pre);
+      wrap.append(copyBtn, pre);
+      container.append(wrap);
       continue;
     }
 

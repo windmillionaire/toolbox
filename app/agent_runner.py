@@ -76,6 +76,7 @@ class DockerAgyRunner:
         self.settings = settings
         self._active_containers: dict[str, dict[str, Any]] = {}
         self._active_swarms: dict[str, set[str]] = {}
+        self._cancelled_scopes: set[str] = set()
 
     def is_running(self, scope_key: str) -> bool:
         return scope_key in self._active_containers
@@ -84,6 +85,7 @@ class DockerAgyRunner:
         info = self._active_containers.get(scope_key)
         if not info:
             return False
+        self._cancelled_scopes.add(scope_key)
         proc = await asyncio.create_subprocess_exec(
             "docker",
             "kill",
@@ -247,6 +249,7 @@ class DockerAgyRunner:
 
         container_name = f"app-run-spending-{turn_id}"
         turn_started = time.monotonic()
+        self._cancelled_scopes.discard(scope_key)
         self._active_containers[scope_key] = {
             "container": container_name,
             "turn_id": turn_id,
@@ -341,6 +344,9 @@ class DockerAgyRunner:
             elapsed = round(time.monotonic() - turn_started, 2)
             out_text = final_text or accumulated
 
+            if scope_key in self._cancelled_scopes and not out_text:
+                yield {"type": "error", "error": "Advisor turn cancelled."}
+                return
             if result_error and not out_text:
                 yield {"type": "error", "error": result_error}
                 return
@@ -366,6 +372,7 @@ class DockerAgyRunner:
             yield {"type": "error", "error": str(exc)}
         finally:
             self._active_containers.pop(scope_key, None)
+            self._cancelled_scopes.discard(scope_key)
             if env_file_path is not None:
                 try:
                     env_file_path.unlink(missing_ok=True)

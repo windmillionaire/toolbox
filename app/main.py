@@ -5,21 +5,22 @@ import csv
 import io
 import json
 import logging
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent_runner import DockerAgyRunner
 from app.analytics import compute_overview, find_cross_account_transfer_matches
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
-from app.config import Settings, load_settings
+from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
+from app.extractor import HELIUM_MODEL, MAX_EXTRACT_BYTES, ExtractionError, GeminiReceiptExtractor
 from app.parsers import (
     classify_transaction,
     is_generic_rule_pattern,
@@ -28,7 +29,11 @@ from app.parsers import (
     scrub_text,
 )
 from app.portfolio_bridge import fetch_portfolio_context
-from app.prompts import build_advisor_prompt, extract_proposals_from_response
+from app.prompts import (
+    StreamingProposalSanitizer,
+    build_advisor_prompt,
+    extract_proposals_from_response,
+)
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -91,6 +96,19 @@ class RuleUpsertRequest(BaseModel):
     is_one_off: bool | None = None
     priority: int = 100
     apply_to_existing: bool = True
+
+
+class TransactionCreateRequest(BaseModel):
+    account_id: str = Field(..., min_length=1)
+    tx_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    merchant_name: str = Field(..., min_length=1, max_length=140)
+    amount_usd: float
+    flow_kind: str = Field(default="expense")
+    entity_scope: str = Field(default="")
+    category_id: str | None = None
+    is_one_off: bool = False
+    memo: str = Field(default="", max_length=400)
+    raw_description: str = Field(default="", max_length=300)
 
 
 class TransactionUpdateRequest(BaseModel):
@@ -401,17 +419,19 @@ def _write_sanitized_advisor_workspace(
 # ── App Factory ───────────────────────────────────────────────────────────────
 
 
-def create_spending_app(settings: Settings | None = None) -> FastAPI:
+def create_spending_app(settings: Settings | None = None, extractor: Any | None = None) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     db.renormalize_all_users_merchant_keys(normalize_merchant)
     signer = TokenSigner(cfg.app_secret_key)
     runner = DockerAgyRunner(cfg)
+    receipt_extractor = extractor if extractor is not None else GeminiReceiptExtractor(cfg)
 
     app = FastAPI(title="Spending Tracker", version="0.1.0")
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = runner
+    app.state.extractor = receipt_extractor
 
     allowed_origin_parsed = urlparse(cfg.spending_origin)
 
@@ -492,12 +512,31 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
     def favicon() -> Response:
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" rx="8" fill="#1e5c84"/>'
+            '<rect width="32" height="32" rx="8" fill="#7d2e5c"/>'
             '<text x="16" y="22" text-anchor="middle" fill="#ffffff" '
             'font-family="system-ui,sans-serif" font-size="18" font-weight="700">S</text>'
             "</svg>"
         )
         return Response(content=svg, media_type="image/svg+xml")
+
+    @app.get("/manifest.json")
+    def manifest_json() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "manifest.json",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js")
+    def service_worker_js() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
@@ -551,7 +590,14 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/me")
     def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return {"user": user}
+        suite = get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="spending",
+        )
+        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
+        return {"user": user, "suite": suite}
 
     # ── Overview & Portfolio Context Bridge ───────────────────────────────────
 
@@ -712,6 +758,43 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
         xfer["reclassified_count"] = reclassified
         return xfer
 
+    @app.patch("/api/rules/{rule_id}")
+    def update_rule(
+        rule_id: str,
+        body: RuleUpsertRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if is_generic_rule_pattern(body.pattern):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Pattern '{body.pattern.strip()}' is too generic (e.g. checks or bare payment rails) and would match unrelated transactions.",
+            )
+        cat_id = body.category_id
+        if not cat_id and body.category_slug:
+            cats = {c["slug"]: c["id"] for c in db.list_categories(user["id"])}
+            cat_id = cats.get(body.category_slug)
+        try:
+            rule = db.update_rule(
+                user["id"],
+                rule_id,
+                pattern=body.pattern,
+                match_type=body.match_type,
+                account_scope=body.account_scope,
+                clean_merchant=body.clean_merchant,
+                category_id=cat_id,
+                flow_kind=body.flow_kind,
+                entity_scope=body.entity_scope,
+                is_one_off=body.is_one_off,
+                priority=body.priority,
+                source="user",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not rule:
+            raise HTTPException(status_code=404, detail="Rule not found.")
+        reapplied = _reapply_rules_to_user_transactions(db, user["id"]) if body.apply_to_existing else 0
+        return {"rule": rule, "reapplied_count": reapplied}
+
     @app.delete("/api/rules/{rule_id}")
     def delete_rule(rule_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
         if not db.delete_rule(user["id"], rule_id):
@@ -831,6 +914,8 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
         merchant_key: str = Query(default=""),
         only_uncategorized: bool = Query(default=False),
         only_one_off: bool = Query(default=False),
+        min_amount: float | None = Query(default=None, ge=0.0),
+        max_amount: float | None = Query(default=None, ge=0.0),
         sort_by: str = Query(default="date", pattern="^(date|amount|merchant|account|category|flow)$"),
         sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
         limit: int = Query(default=300, ge=1, le=2000),
@@ -848,6 +933,8 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
             merchant_key=merchant_key,
             only_uncategorized=only_uncategorized,
             only_one_off=only_one_off,
+            min_amount=min_amount,
+            max_amount=max_amount,
         )
         rows = db.list_transactions(
             user["id"],
@@ -859,6 +946,98 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
         )
         total_count = db.count_transactions(user["id"], **filter_kwargs)
         return {"transactions": rows, "count": len(rows), "total_count": total_count}
+
+    @app.post("/api/transactions")
+    def create_transaction(
+        body: TransactionCreateRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        account = db.get_account(user["id"], body.account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        fkind = body.flow_kind if body.flow_kind in {"expense", "tax", "transfer", "income", "refund"} else "expense"
+        escope = (
+            body.entity_scope
+            if body.entity_scope in {"personal", "llc"}
+            else (account.get("entity_scope") or "personal")
+        )
+        raw_desc = (body.raw_description or body.merchant_name).strip()
+        _, norm_key = normalize_merchant(raw_desc)
+        mkey = norm_key or body.merchant_name.strip().upper()
+        tx = db.create_manual_transaction(
+            user["id"],
+            account_id=account["id"],
+            tx_date=body.tx_date,
+            merchant_name=body.merchant_name,
+            merchant_key=mkey,
+            amount_usd=body.amount_usd,
+            flow_kind=fkind,
+            entity_scope=escope,
+            category_id=body.category_id,
+            is_one_off=body.is_one_off,
+            memo=body.memo,
+            raw_description=raw_desc,
+        )
+        return {"transaction": tx}
+
+    @app.post("/api/transactions/extract-receipt")
+    async def extract_receipt_transaction(
+        file: UploadFile = File(...),
+        scope: str = Form(default=""),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        limits = cfg.effective_limits()
+        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
+            used = db.monthly_token_usage(user["id"])
+            if used >= limits["member_monthly_token_limit"]:
+                raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
+
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded receipt file is empty.")
+        if len(raw_bytes) > MAX_EXTRACT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Receipt file is too large for instant extraction (12 MiB max).",
+            )
+
+        categories = db.list_categories(user["id"])
+        user_settings = db.get_settings(user["id"])
+        llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
+        default_scope = scope if scope in {"personal", "llc"} else "personal"
+
+        try:
+            result = await asyncio.to_thread(
+                receipt_extractor.extract,
+                raw_bytes=raw_bytes,
+                mime_type=file.content_type or "",
+                filename=file.filename or "",
+                categories=categories,
+                llc_label=llc_lbl,
+                default_scope=default_scope,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=getattr(exc, "status_code", 400), detail=str(exc)) from exc
+
+        usage = result.get("usage") or {}
+        if usage.get("input_tokens") or usage.get("output_tokens"):
+            db.record_usage(
+                user_id=user["id"],
+                email=user["email"],
+                user_role=user["role"],
+                auth_mode="api_key",
+                workflow="receipt_extract",
+                model=str(result.get("model") or HELIUM_MODEL),
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_tokens=0,
+                duration_seconds=0.0,
+            )
+
+        return {
+            "extracted": result.get("extracted") or {},
+            "model": str(result.get("model") or HELIUM_MODEL),
+        }
 
     @app.patch("/api/transactions/{tx_id}")
     def update_transaction(
@@ -907,7 +1086,181 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, int]:
         patch = body.model_dump(exclude={"tx_ids"}, exclude_unset=True)
         updated = db.bulk_update_transactions(user["id"], body.tx_ids, patch, mark_manual=True)
+        db.prune_resolved_ai_suggestions(user["id"])
         return {"updated_count": updated}
+
+    @app.get("/api/export")
+    def export_data(
+        format: str = Query(default="json", pattern="^(json|csv|tax_csv)$"),
+        scope: str = Query(default="combined", pattern="^(combined|personal|llc)$"),
+        timeframe: str = Query(default="all", pattern="^(12m|ytd|full_year|month|all|custom)$"),
+        year: int | None = Query(default=None),
+        month: str = Query(default=""),
+        account_id: str = Query(default=""),
+        category_id: str = Query(default=""),
+        flow_kind: str = Query(default=""),
+        date_from: str = Query(default=""),
+        date_to: str = Query(default=""),
+        search: str = Query(default=""),
+        only_uncategorized: bool = Query(default=False),
+        only_one_off: bool = Query(default=False),
+        min_amount: float | None = Query(default=None, ge=0.0),
+        max_amount: float | None = Query(default=None, ge=0.0),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> Response:
+        now_utc = datetime.now(UTC)
+        today_str = now_utc.strftime("%Y-%m-%d")
+        base_headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+
+        if format == "json":
+            payload = {
+                "schema_version": 1,
+                "app": "spending",
+                "exported_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "user": {"id": user["id"], "email": user["email"]},
+                "data": {
+                    "settings": db.get_settings(user["id"]),
+                    "accounts": db.list_accounts(user["id"], include_archived=True),
+                    "categories": db.list_categories(user["id"]),
+                    "rules": db.list_rules(user["id"]),
+                    "transactions": db.list_transactions(user["id"], limit=25000),
+                },
+            }
+            return Response(
+                content=json.dumps(payload, indent=2),
+                media_type="application/json; charset=utf-8",
+                headers={
+                    **base_headers,
+                    "Content-Disposition": f'attachment; filename="spending-export-{today_str}.json"',
+                },
+            )
+
+        if format == "csv":
+            rows = db.list_transactions(
+                user["id"],
+                scope=scope,
+                account_id=account_id,
+                category_id=category_id,
+                flow_kind=flow_kind,
+                date_from=date_from,
+                date_to=date_to,
+                search=search,
+                only_uncategorized=only_uncategorized,
+                only_one_off=only_one_off,
+                min_amount=min_amount,
+                max_amount=max_amount,
+                limit=25000,
+            )
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(
+                [
+                    "Date",
+                    "Merchant",
+                    "Account",
+                    "Scope",
+                    "Flow",
+                    "Category",
+                    "One-Off",
+                    "Amount USD",
+                    "Memo",
+                    "Raw Description",
+                ]
+            )
+            for t in rows:
+                writer.writerow(
+                    [
+                        t["tx_date"],
+                        t.get("merchant_name") or "",
+                        t.get("account_name") or "",
+                        t.get("entity_scope") or "personal",
+                        t.get("flow_kind") or "expense",
+                        t.get("category_name") or "",
+                        "Yes" if t.get("is_one_off") else "No",
+                        f"{float(t.get('amount_usd') or 0.0):.2f}",
+                        t.get("memo") or "",
+                        t.get("raw_description") or "",
+                    ]
+                )
+            return Response(
+                content=buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    **base_headers,
+                    "Content-Disposition": f'attachment; filename="spending-transactions-{today_str}.csv"',
+                },
+            )
+
+        # format == "tax_csv": CPA-ready tax & business summary for the requested window
+        all_txs = db.list_transactions(user["id"], limit=25000)
+        accounts = db.list_accounts(user["id"])
+        categories = db.list_categories(user["id"])
+        user_settings = db.get_settings(user["id"])
+        ov = compute_overview(
+            all_transactions=all_txs,
+            accounts=accounts,
+            categories=categories,
+            user_settings=user_settings,
+            scope="combined",
+            timeframe=timeframe,
+            year=year,
+            month=month,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
+        win_from = ov.get("date_from") or ""
+        win_to = ov.get("date_to") or ""
+        in_win = [
+            t
+            for t in all_txs
+            if (not win_from or t["tx_date"] >= win_from) and (not win_to or t["tx_date"] <= win_to)
+        ]
+        tax_rows = [t for t in in_win if t.get("flow_kind") == "tax"]
+        llc_cats = [c for c in (ov.get("categories") or []) if c.get("entity_scope") == "llc" and c.get("total_usd", 0) > 0]
+        k = ov.get("kpis") or {}
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Section", "Date", "Scope", "Category / Item", "Account", "Amount USD", "Notes"])
+        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Gross)", "", f"{float(k.get('taxes_paid_gross_usd') or 0.0):.2f}", ov.get("timeframe_label") or ""])
+        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Tax Refunds", "", f"{float(k.get('tax_refunds_usd') or 0.0):.2f}", ""])
+        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Net)", "", f"{float(k.get('taxes_usd') or 0.0):.2f}", ""])
+        for c in llc_cats:
+            writer.writerow(
+                [
+                    f"{llc_lbl.upper()}_CATEGORY",
+                    f"{win_from}..{win_to}",
+                    "llc",
+                    c["name"],
+                    "",
+                    f"{float(c['total_usd']):.2f}",
+                    f"Baseline ${float(c.get('baseline_usd') or 0.0):.2f}, One-offs ${float(c.get('one_off_usd') or 0.0):.2f}, {c.get('tx_count', 0)} txs",
+                ]
+            )
+        for t in sorted(tax_rows, key=lambda x: x["tx_date"]):
+            writer.writerow(
+                [
+                    "TAX_TX",
+                    t["tx_date"],
+                    t.get("entity_scope") or "personal",
+                    t.get("merchant_name") or t.get("raw_description") or "",
+                    t.get("account_name") or "",
+                    f"{float(t.get('amount_usd') or 0.0):.2f}",
+                    t.get("memo") or "",
+                ]
+            )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                **base_headers,
+                "Content-Disposition": f'attachment; filename="spending-tax-summary-{today_str}.csv"',
+            },
+        )
 
     @app.delete("/api/transactions/{tx_id}")
     def delete_transaction(tx_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
@@ -1240,6 +1593,7 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
         turn_id = new_id("trn")
 
         async def event_gen():
+            sanitizer = StreamingProposalSanitizer("spending-proposal")
             yield _sse("meta", {"thread_id": thread["id"], "thread_title": thread["title"], "user_message_id": user_msg["id"], "model": model})
             async for ev in runner.run_turn(
                 scope_key=f"advisor:{user['id']}",
@@ -1252,7 +1606,12 @@ def create_spending_app(settings: Settings | None = None) -> FastAPI:
                 model=model,
                 effort=effort,
             ):
-                if ev["type"] == "done":
+                if ev["type"] == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield _sse("delta", {"content": safe_content})
+                    if prop_ev:
+                        yield _sse("proposal_building", prop_ev)
+                elif ev["type"] == "done":
                     raw_content = ev.get("content") or ""
                     clean_content, parsed_props = extract_proposals_from_response(raw_content)
                     if ev.get("conversation_id"):
