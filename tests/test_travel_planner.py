@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -1785,16 +1786,136 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v6
+    # Verify static cache-busters & sw.js v7
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v6" in sw_text
-    assert "/static/travel_utils.js?v=6" in sw_text
-    assert "?v=5" not in sw_text
+    assert "travel-plan-shell-v7" in sw_text
+    assert "/static/travel_utils.js?v=7" in sw_text
+    assert not re.search(r"\?v=[1-6]\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=6" in index_html
-    assert "/static/app.js?v=6" in index_html
-    assert "?v=5" not in index_html
+    assert "/static/styles.css?v=7" in index_html
+    assert "/static/app.js?v=7" in index_html
+    assert not re.search(r"\?v=[1-6]\b", index_html)
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=6" in plan_html
-    assert "/static/plan.js?v=6" in plan_html
-    assert "?v=5" not in plan_html
+    assert "/static/plan.css?v=7" in plan_html
+    assert "/static/plan.js?v=7" in plan_html
+    assert not re.search(r"\?v=[1-6]\b", plan_html)
+
+
+def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. Decision dialog DOM structure & progressive disclosure elements
+    dec_dialog_match = re.search(
+        r'<dialog id="decision-dialog"[^>]*>(.*?)</dialog>',
+        index_html,
+        flags=re.DOTALL,
+    )
+    assert dec_dialog_match, "#decision-dialog missing from index.html"
+    dec_dialog_html = dec_dialog_match.group(1)
+
+    for required_id in (
+        'id="dec-title-input"',
+        'id="dec-summary-input"',
+        'id="dec-apply-legs-box"',
+        'id="dec-apply-legs-check"',
+        'id="dec-start-date-wrap"',
+        'id="dec-start-date-input"',
+        'id="dec-meta-row"',
+        'id="dec-booking-details"',
+    ):
+        assert required_id in dec_dialog_html, f"{required_id} missing from #decision-dialog"
+
+    details_match = re.search(
+        r'<details id="dec-booking-details"[^>]*class="decision-booking-details"[^>]*>(.*?)</details>',
+        dec_dialog_html,
+        flags=re.DOTALL,
+    )
+    assert details_match, '<details id="dec-booking-details" class="decision-booking-details"> missing'
+    details_html = details_match.group(1)
+    assert "<summary>Booking &amp; confirmation details (optional)</summary>" in details_html
+    for nested_id in (
+        'id="dec-extract-zone"',
+        'id="dec-conf-input"',
+        'id="dec-cost-input"',
+        'id="dec-currency-select"',
+        'id="dec-url-input"',
+        'id="dec-attach-select"',
+    ):
+        assert nested_id in details_html, f"{nested_id} must live inside #dec-booking-details"
+
+    # Non-auth autofill suppression on #decision-form & its text/number/url/date inputs
+    assert '<form id="decision-form" method="dialog" autocomplete="off">' in dec_dialog_html
+    for inp_id in (
+        "dec-title-input",
+        "dec-summary-input",
+        "dec-start-date-input",
+        "dec-conf-input",
+        "dec-cost-input",
+        "dec-url-input",
+    ):
+        tag_m = re.search(rf'<input[^>]*id="{inp_id}"[^>]*>', dec_dialog_html)
+        assert tag_m, f"input #{inp_id} not found"
+        tag = tag_m.group(0)
+        for attr in (
+            'autocomplete="off"',
+            'data-1p-ignore="true"',
+            'data-lpignore="true"',
+            'data-bwignore="true"',
+            'data-form-type="other"',
+        ):
+            assert attr in tag, f"input #{inp_id} missing {attr}"
+
+    # 2. CSS overflow prevention & .decision-booking-details styling
+    assert re.search(
+        r"\.field-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\);",
+        styles_css,
+        flags=re.DOTALL,
+    ), ".field-row must use minmax(0, 1fr) minmax(0, 1fr)"
+    assert re.search(
+        r"\.field-row\.three\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);",
+        styles_css,
+        flags=re.DOTALL,
+    ), ".field-row.three must use repeat(3, minmax(0, 1fr))"
+    assert re.search(
+        r"\.field\s*\{[^}]*min-width:\s*0;",
+        styles_css,
+        flags=re.DOTALL,
+    ), ".field must set min-width: 0"
+    assert re.search(
+        r"\.cost-currency-row\s*\{[^}]*min-width:\s*0;",
+        styles_css,
+        flags=re.DOTALL,
+    ), ".cost-currency-row must set min-width: 0"
+    assert re.search(
+        r"\.field input,\s*\.field select,\s*\.field textarea\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;",
+        styles_css,
+        flags=re.DOTALL,
+    ), ".field inputs/selects/textareas must set min-width: 0 and max-width: 100%"
+    assert re.search(
+        r"dialog\s*\{[^}]*overflow-x:\s*hidden;",
+        styles_css,
+        flags=re.DOTALL,
+    ), "dialog must prevent horizontal overflow"
+    assert ".decision-booking-details {" in styles_css
+
+    # 3. JS progressive disclosure & extractor guards in openDecisionDialog / decisionDialog
+    assert 'resolvedStage === "destinations"' in app_js
+    assert "decMetaRow.hidden = isDestinationStage" in app_js
+    assert "decBookingDetails.hidden = isDestinationStage" in app_js
+    assert "decBookingDetails.open = Boolean(decision) || !option" in app_js
+    assert 'decStatusSelect.value === "booked"' in app_js
+    assert "decStartDateWrap.hidden = !decApplyLegsCheck.checked" in app_js
+    assert 'zone.closest("[hidden]")' in app_js
+    assert 'zone?.closest("details")' in app_js
+
+    # 4. Zero stale cache-busters (?v=1..6) across all static HTML/JS files
+    for static_file in sorted(static_dir.iterdir()):
+        if static_file.suffix not in {".html", ".js"}:
+            continue
+        text = static_file.read_text(encoding="utf-8")
+        stale = re.findall(r"\?v=[1-6]\b", text)
+        assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
+    assert "travel-plan-shell-v7" in (static_dir / "sw.js").read_text(encoding="utf-8")

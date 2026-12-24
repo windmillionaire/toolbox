@@ -1,15 +1,15 @@
-import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=6";
-import { renderMarkdown } from "/static/markdown.js?v=6";
-import { invalidateMapSize } from "/static/map_view.js?v=6";
-import { renderStageBoard } from "/static/boards.js?v=6";
-import { renderScheduleStage } from "/static/schedule.js?v=6";
+import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=7";
+import { renderMarkdown } from "/static/markdown.js?v=7";
+import { invalidateMapSize } from "/static/map_view.js?v=7";
+import { renderStageBoard } from "/static/boards.js?v=7";
+import { renderScheduleStage } from "/static/schedule.js?v=7";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=6";
+} from "/static/travel_utils.js?v=7";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -3481,8 +3481,19 @@ function createScreenshotExtractor({
     });
   }
 
+  function isZoneDisabled() {
+    return !zone || zone.hidden || Boolean(zone.closest("[hidden]"));
+  }
+
+  function ensureZoneDisclosed() {
+    const parentDetails = zone?.closest("details");
+    if (parentDetails && !parentDetails.open) {
+      parentDetails.open = true;
+    }
+  }
+
   window.addEventListener("paste", (event) => {
-    if (!dialog.open) return;
+    if (!dialog.open || isZoneDisabled()) return;
     const dt = event.clipboardData;
     if (!dt) return;
     let imageFile = null;
@@ -3511,6 +3522,7 @@ function createScreenshotExtractor({
         && zone.contains(event.target)
         && event.target !== snippetInputEl
       ) {
+        ensureZoneDisclosed();
         event.preventDefault();
         snippetInputEl.value = plainText.slice(0, 2000);
         runExtraction({ snippetText: plainText.slice(0, 2000) });
@@ -3518,32 +3530,38 @@ function createScreenshotExtractor({
       return;
     }
     if (plainText && !zone.contains(event.target)) return;
+    ensureZoneDisclosed();
     event.preventDefault();
     runExtraction({ file: imageFile });
   });
 
   dialog.addEventListener("dragenter", (event) => {
+    if (isZoneDisabled()) return;
     if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
     event.preventDefault();
     dragDepth += 1;
     zone.classList.add("drag-over");
   });
   dialog.addEventListener("dragover", (event) => {
+    if (isZoneDisabled()) return;
     if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   });
   dialog.addEventListener("dragleave", (event) => {
+    if (isZoneDisabled()) return;
     if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) zone.classList.remove("drag-over");
   });
   dialog.addEventListener("drop", (event) => {
+    if (isZoneDisabled()) return;
     const files = event.dataTransfer?.files;
     if (!files?.length) return;
     event.preventDefault();
     dragDepth = 0;
     zone.classList.remove("drag-over");
+    ensureZoneDisclosed();
     const candidate = Array.from(files).find(isExtractableFile);
     if (candidate) {
       runExtraction({ file: candidate });
@@ -3689,9 +3707,39 @@ const decExtractor = createScreenshotExtractor({
   },
 });
 
+const decForm = document.getElementById("decision-form");
+const decApplyLegsBox = document.getElementById("dec-apply-legs-box");
+const decApplyLegsCheck = document.getElementById("dec-apply-legs-check");
+const decStartDateWrap = document.getElementById("dec-start-date-wrap");
+const decMetaRow = document.getElementById("dec-meta-row");
+const decStatusSelect = document.getElementById("dec-status-select");
+const decBookingDetails = document.getElementById("dec-booking-details");
+
+decApplyLegsCheck?.addEventListener("change", () => {
+  if (decStartDateWrap) decStartDateWrap.hidden = !decApplyLegsCheck.checked;
+});
+
+decStatusSelect?.addEventListener("change", () => {
+  if (decStatusSelect.value === "booked" && decBookingDetails && !decBookingDetails.hidden) {
+    decBookingDetails.open = true;
+  }
+});
+
+decForm?.addEventListener(
+  "invalid",
+  (event) => {
+    if (decBookingDetails && !decBookingDetails.hidden && !decBookingDetails.open && decBookingDetails.contains(event.target)) {
+      decBookingDetails.open = true;
+    }
+  },
+  true,
+);
+
 function openDecisionDialog({ stage = state.activeStage, artifact = null, option = null, decision = null } = {}) {
+  const resolvedStage = decision?.stage || stage;
+  const isDestinationStage = resolvedStage === "destinations";
   decisionCtx = {
-    stage: decision?.stage || stage,
+    stage: resolvedStage,
     artifact,
     option,
     decision,
@@ -3710,18 +3758,41 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
   const summary = decision?.summary || option?.tagline || option?.summary || option?.neighborhood || option?.carrier || "";
   document.getElementById("dec-title-input").value = title;
   document.getElementById("dec-summary-input").value = summary;
-  legSel.value = decision?.leg_id || artifact?.leg_id || "";
-  document.getElementById("dec-status-select").value = decision?.booking_status || "decided";
-  document.getElementById("dec-conf-input").value = decision?.confirmation_code || "";
-  document.getElementById("dec-cost-input").value =
-    decision?.estimated_cost ?? option?.total_estimate ?? option?.estimated_price ?? option?.nightly_rate ?? "";
-  setCurrencySelectValue(document.getElementById("dec-currency-select"), decision?.currency || option?.currency || "USD");
-  document.getElementById("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
-  fillAttachmentSelect(document.getElementById("dec-attach-select"), decision?.attachment_filename || "");
 
-  const canApplyLegs = !decision && decisionCtx.stage === "destinations" && artifact && ["destination_comparison", "route_options"].includes(artifact.template_type);
-  document.getElementById("dec-apply-legs-box").hidden = !canApplyLegs;
-  document.getElementById("dec-apply-legs-check").checked = canApplyLegs;
+  if (decMetaRow) decMetaRow.hidden = isDestinationStage;
+  if (decBookingDetails) decBookingDetails.hidden = isDestinationStage;
+
+  if (isDestinationStage) {
+    legSel.value = "";
+    decStatusSelect.value = "decided";
+    document.getElementById("dec-conf-input").value = "";
+    document.getElementById("dec-cost-input").value = "";
+    setCurrencySelectValue(document.getElementById("dec-currency-select"), "USD");
+    document.getElementById("dec-url-input").value = "";
+    fillAttachmentSelect(document.getElementById("dec-attach-select"), "");
+    if (decBookingDetails) decBookingDetails.open = false;
+  } else {
+    legSel.value = decision?.leg_id || artifact?.leg_id || "";
+    decStatusSelect.value = decision?.booking_status || "decided";
+    document.getElementById("dec-conf-input").value = decision?.confirmation_code || "";
+    document.getElementById("dec-cost-input").value =
+      decision?.estimated_cost ?? option?.total_estimate ?? option?.estimated_price ?? option?.nightly_rate ?? "";
+    setCurrencySelectValue(document.getElementById("dec-currency-select"), decision?.currency || option?.currency || "USD");
+    document.getElementById("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
+    fillAttachmentSelect(document.getElementById("dec-attach-select"), decision?.attachment_filename || "");
+    // Exploratory option from a board starts collapsed; editing a saved decision or adding manually starts expanded.
+    if (decBookingDetails) decBookingDetails.open = Boolean(decision) || !option;
+  }
+
+  const canApplyLegs = Boolean(
+    !decision
+    && isDestinationStage
+    && artifact
+    && ["destination_comparison", "route_options"].includes(artifact.template_type),
+  );
+  decApplyLegsBox.hidden = !canApplyLegs;
+  decApplyLegsCheck.checked = canApplyLegs;
+  if (decStartDateWrap) decStartDateWrap.hidden = !decApplyLegsCheck.checked;
   document.getElementById("dec-start-date-input").value = "";
 
   decExtractor.reset();
@@ -3733,27 +3804,57 @@ decisionDialog.addEventListener("close", async () => {
   decisionDialog.returnValue = "";
   decExtractor.reset();
   if (rv !== "save" || !state.activeTripId) return;
+  const isDestinationStage = decisionCtx.stage === "destinations";
+  const prev = decisionCtx.decision;
   const costVal = document.getElementById("dec-cost-input").value;
   const extraDetails = decisionCtx.extractedDetails || {};
   const mergedDetails = Object.keys(extraDetails).length
-    ? { ...(decisionCtx.decision?.details || {}), ...extraDetails }
+    ? { ...(prev?.details || {}), ...extraDetails }
     : undefined;
-  const base = {
-    title: document.getElementById("dec-title-input").value.trim(),
-    summary: document.getElementById("dec-summary-input").value.trim(),
-    leg_id: document.getElementById("dec-leg-select").value,
-    booking_status: document.getElementById("dec-status-select").value,
-    confirmation_code: document.getElementById("dec-conf-input").value.trim(),
-    estimated_cost: costVal !== "" ? Number(costVal) : null,
-    currency: document.getElementById("dec-currency-select").value || "USD",
-    booking_url: document.getElementById("dec-url-input").value.trim(),
-    attachment_filename: document.getElementById("dec-attach-select").value,
-    ...(mergedDetails ? { details: mergedDetails } : {}),
-  };
+  let base;
+  if (isDestinationStage) {
+    base = prev
+      ? {
+          title: document.getElementById("dec-title-input").value.trim(),
+          summary: document.getElementById("dec-summary-input").value.trim(),
+          leg_id: prev.leg_id || "",
+          booking_status: prev.booking_status || "decided",
+          confirmation_code: prev.confirmation_code || "",
+          estimated_cost: prev.estimated_cost ?? null,
+          currency: prev.currency || "USD",
+          booking_url: prev.booking_url || "",
+          attachment_filename: prev.attachment_filename || "",
+        }
+      : {
+          title: document.getElementById("dec-title-input").value.trim(),
+          summary: document.getElementById("dec-summary-input").value.trim(),
+          leg_id: "",
+          booking_status: "decided",
+          confirmation_code: "",
+          estimated_cost: null,
+          currency: "USD",
+          booking_url: "",
+          attachment_filename: "",
+        };
+  } else {
+    base = {
+      title: document.getElementById("dec-title-input").value.trim(),
+      summary: document.getElementById("dec-summary-input").value.trim(),
+      leg_id: document.getElementById("dec-leg-select").value,
+      booking_status: document.getElementById("dec-status-select").value,
+      confirmation_code: document.getElementById("dec-conf-input").value.trim(),
+      estimated_cost: costVal !== "" ? Number(costVal) : null,
+      currency: document.getElementById("dec-currency-select").value || "USD",
+      booking_url: document.getElementById("dec-url-input").value.trim(),
+      attachment_filename: document.getElementById("dec-attach-select").value,
+      ...(mergedDetails ? { details: mergedDetails } : {}),
+    };
+  }
+  const applyLegs = !decApplyLegsBox.hidden && decApplyLegsCheck.checked;
   try {
     let bundle;
-    if (decisionCtx.decision) {
-      bundle = await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/decisions/${encodeURIComponent(decisionCtx.decision.id)}`, {
+    if (prev) {
+      bundle = await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/decisions/${encodeURIComponent(prev.id)}`, {
         method: "PATCH",
         body: JSON.stringify(base),
       });
@@ -3766,8 +3867,8 @@ decisionDialog.addEventListener("close", async () => {
           artifact_id: decisionCtx.artifact?.id || "",
           option_id: decisionCtx.option?.id || "",
           replace_existing: decisionCtx.stage !== "flights",
-          apply_legs: !document.getElementById("dec-apply-legs-box").hidden && document.getElementById("dec-apply-legs-check").checked,
-          trip_start_date: document.getElementById("dec-start-date-input").value,
+          apply_legs: applyLegs,
+          trip_start_date: applyLegs ? document.getElementById("dec-start-date-input").value : "",
         }),
       });
     }

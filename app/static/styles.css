@@ -2536,6 +2536,7 @@ a.tag-chip:hover {
 dialog {
   width: min(560px, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--surface);
   color: var(--text);
@@ -2759,6 +2760,7 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   gap: 0.25rem;
   margin-bottom: 0.75rem;
   font-size: 0.88rem;
+  min-width: 0;
 }
 .field > span { font-weight: 600; }
 .field input, .field select, .field textarea {
@@ -2769,13 +2771,15 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
+  min-width: 0;
+  max-width: 100%;
 }
 .field-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0.65rem;
 }
-.field-row.three { grid-template-columns: 1fr 1fr 1fr; }
+.field-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .field-group {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -2809,6 +2813,10 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  min-width: 0;
+}
+.checkbox-box .field:last-child {
+  margin-bottom: 0;
 }
 .checkbox-inline {
   display: inline-flex;
@@ -2817,13 +2825,73 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
   font-size: 0.88rem;
   font-weight: 600;
 }
+.decision-booking-details {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.65rem 0.75rem;
+  background: var(--surface-2);
+  margin-bottom: 0.75rem;
+  min-width: 0;
+}
+.decision-booking-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text);
+  min-block-size: var(--target-size);
+  user-select: none;
+}
+.decision-booking-details > summary::-webkit-details-marker {
+  display: none;
+}
+.decision-booking-details > summary::before {
+  content: "";
+  inline-size: 0.45rem;
+  block-size: 0.45rem;
+  flex-shrink: 0;
+  margin-inline-start: 0.1rem;
+  border-inline-end: 2px solid var(--muted);
+  border-block-end: 2px solid var(--muted);
+  rotate: -45deg;
+  translate: -1px 0;
+}
+.decision-booking-details[open] > summary::before {
+  rotate: 45deg;
+  translate: 0 -1px;
+  border-color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .decision-booking-details > summary::before {
+    transition: rotate 0.18s ease, translate 0.18s ease, border-color 0.18s ease;
+  }
+}
+.decision-booking-details[open] > summary {
+  margin-bottom: 0.7rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--border);
+}
+.decision-booking-details > summary:hover {
+  color: var(--accent);
+}
+.decision-booking-details .extract-zone {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.decision-booking-details .field-row:last-child,
+.decision-booking-details .field-row:last-child .field {
+  margin-bottom: 0;
+}
 .cost-currency-row {
   display: flex;
   align-items: stretch;
   gap: 0.35rem;
+  min-width: 0;
 }
 .cost-currency-row input {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
 }
 .currency-select {
@@ -3075,7 +3143,7 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
     box-shadow: none;
   }
   .field-row, .field-row.three, .pros-cons, .starter-checklist-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -505,26 +505,6 @@
   <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
     <h1 id="decision-dialog-title">Save Trip Decision</h1>
     <form id="decision-form" method="dialog" autocomplete="off">
-      <div id="dec-extract-zone" class="extract-zone">
-        <div class="extract-zone-row">
-          <img id="dec-extract-thumb" class="extract-thumb" alt="Confirmation screenshot preview" hidden>
-          <div class="extract-zone-copy">
-            <div class="extract-zone-title">✦ Paste confirmation screenshot (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>) or drop image/PDF</div>
-            <div class="muted-small">Gemini Helium fills in the details and attaches the screenshot automatically.</div>
-          </div>
-          <div class="extract-zone-actions">
-            <button id="dec-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
-            <button id="dec-extract-attach-btn" type="button" class="ghost-btn small" hidden>✦ Read attachment</button>
-          </div>
-        </div>
-        <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden>
-        <div id="dec-extract-loading" class="extract-loading" hidden>
-          <progress aria-label="Reading confirmation with Gemini Helium"></progress>
-          <span class="muted-small">Reading with Gemini Helium…</span>
-        </div>
-        <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
-        <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
-      </div>
       <label class="field" for="dec-title-input">
         <span>Decision title</span>
         <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
@@ -538,12 +518,12 @@
           <input id="dec-apply-legs-check" type="checkbox" checked>
           <span>Populate trip stops (legs) from this choice</span>
         </label>
-        <label class="field" for="dec-start-date-input">
+        <label id="dec-start-date-wrap" class="field" for="dec-start-date-input">
           <span>Trip start date (optional — auto-fills calendar dates)</span>
           <input id="dec-start-date-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
-      <div class="field-row">
+      <div id="dec-meta-row" class="field-row">
         <label class="field" for="dec-leg-select" id="dec-leg-wrap">
           <span>Leg / stop</span>
           <select id="dec-leg-select" name="leg_id"></select>
@@ -557,42 +537,65 @@
           </select>
         </label>
       </div>
-      <div class="field-row">
-        <label class="field" for="dec-conf-input">
-          <span>Confirmation code (optional)</span>
-          <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <div class="field">
-          <span>Estimated / paid cost</span>
-          <div class="cost-currency-row">
-            <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated or paid cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            <select id="dec-currency-select" name="currency" class="currency-select" aria-label="Currency">
-              <option value="USD">USD</option>
-              <option value="EUR">EUR</option>
-              <option value="GBP">GBP</option>
-              <option value="JPY">JPY</option>
-              <option value="CAD">CAD</option>
-              <option value="AUD">AUD</option>
-              <option value="CHF">CHF</option>
-              <option value="MXN">MXN</option>
-              <option value="THB">THB</option>
-              <option value="KRW">KRW</option>
-              <option value="SGD">SGD</option>
-              <option value="NZD">NZD</option>
-            </select>
+      <details id="dec-booking-details" class="decision-booking-details">
+        <summary>Booking &amp; confirmation details (optional)</summary>
+        <div id="dec-extract-zone" class="extract-zone">
+          <div class="extract-zone-row">
+            <img id="dec-extract-thumb" class="extract-thumb" alt="Confirmation screenshot preview" hidden>
+            <div class="extract-zone-copy">
+              <div class="extract-zone-title">✦ Paste confirmation screenshot (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>) or drop image/PDF</div>
+              <div class="muted-small">Gemini Helium fills in the details and attaches the screenshot automatically.</div>
+            </div>
+            <div class="extract-zone-actions">
+              <button id="dec-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
+              <button id="dec-extract-attach-btn" type="button" class="ghost-btn small" hidden>✦ Read attachment</button>
+            </div>
+          </div>
+          <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden>
+          <div id="dec-extract-loading" class="extract-loading" hidden>
+            <progress aria-label="Reading confirmation with Gemini Helium"></progress>
+            <span class="muted-small">Reading with Gemini Helium…</span>
+          </div>
+          <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+          <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
+        </div>
+        <div class="field-row">
+          <label class="field" for="dec-conf-input">
+            <span>Confirmation code (optional)</span>
+            <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <div class="field">
+            <span>Estimated / paid cost</span>
+            <div class="cost-currency-row">
+              <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated or paid cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <select id="dec-currency-select" name="currency" class="currency-select" aria-label="Currency">
+                <option value="USD">USD</option>
+                <option value="EUR">EUR</option>
+                <option value="GBP">GBP</option>
+                <option value="JPY">JPY</option>
+                <option value="CAD">CAD</option>
+                <option value="AUD">AUD</option>
+                <option value="CHF">CHF</option>
+                <option value="MXN">MXN</option>
+                <option value="THB">THB</option>
+                <option value="KRW">KRW</option>
+                <option value="SGD">SGD</option>
+                <option value="NZD">NZD</option>
+              </select>
+            </div>
           </div>
         </div>
-      </div>
-      <div class="field-row">
-        <label class="field" for="dec-url-input">
-          <span>Booking URL</span>
-          <input id="dec-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="dec-attach-select">
-          <span>Attached confirmation file</span>
-          <select id="dec-attach-select" name="attachment_filename"></select>
-        </label>
-      </div>
+        <div class="field-row">
+          <label class="field" for="dec-url-input">
+            <span>Booking URL</span>
+            <input id="dec-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="dec-attach-select">
+            <span>Attached confirmation file</span>
+            <select id="dec-attach-select" name="attachment_filename"></select>
+          </label>
+        </div>
+      </details>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
         <button type="submit" value="save" class="primary-btn">Save Decision</button>
@@ -797,6 +800,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=6"></script>
+  <script type="module" src="/static/app.js?v=7"></script>
 </body>
 </html>

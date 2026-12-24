@@ -6,7 +6,7 @@
  * - Plain-text / Markdown itinerary digest generator
  */
 
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=6";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=7";
 
 // ── Editorial Badge Label Formatters (Consistent Title Case) ────────────
 

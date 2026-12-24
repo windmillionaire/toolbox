@@ -7,7 +7,7 @@ import {
   formatShortDuration,
   getTripTimingStatus,
   parseTimeMinutes,
-} from "/static/dates.js?v=6";
+} from "/static/dates.js?v=7";
 import {
   appleMapsDirectionsUrl,
   buildItineraryDigest,
@@ -21,7 +21,7 @@ import {
   googleMapsMultiStopRouteUrl,
   googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=6";
+} from "/static/travel_utils.js?v=7";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
