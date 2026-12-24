@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hmac
+import io
 import json
 import logging
 import os
 import re
-from datetime import date
+import time
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,9 +21,10 @@ from pydantic import BaseModel, Field
 
 from app.agent_runner import DockerAgyRunner
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
-from app.config import Settings, load_settings
+from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id, normalize_symbol_key
-from app.market_data import MarketDataService
+from app.extractor import ExtractionError, GeminiHoldingExtractor, normalize_screenshot_bytes
+from app.market_data import MarketDataService, _is_quotable_symbol
 from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
@@ -35,6 +39,7 @@ from app.privacy import (
     suggest_classification,
 )
 from app.prompts import (
+    StreamingProposalSanitizer,
     build_advisor_prompt,
     build_statement_extraction_prompt,
     extract_proposals_from_response,
@@ -186,6 +191,16 @@ class StagedImportCommitRequest(BaseModel):
     delete_raw_on_commit: bool | None = None
 
 
+class StageRowsRequest(BaseModel):
+    account_name: str = Field(default="Quick Paste Import", max_length=120)
+    existing_account_id: str = ""
+    institution: str = Field(default="", max_length=80)
+    as_of_date: str = Field(default_factory=lambda: date.today().isoformat())
+    tax_bucket: str = "taxable"
+    source_label: str = Field(default="Quick Paste", max_length=120)
+    holdings: list[HoldingPayload] = Field(..., min_length=1)
+
+
 class RebalancePreviewRequest(BaseModel):
     mode: str = "full_tax_aware"
     new_cash_usd: float = Field(default=0.0, ge=0.0)
@@ -221,6 +236,7 @@ class RebalanceActionCreateRequest(BaseModel):
 
 
 class RebalanceActionUpdateRequest(BaseModel):
+    account_id: str | None = None
     is_completed: bool | None = None
     executed_amount_usd: float | None = None
     amount_usd: float | None = Field(default=None, gt=0.0)
@@ -369,12 +385,14 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     signer = TokenSigner(cfg.app_secret_key)
     market = MarketDataService(db, tiingo_api_key=cfg.tiingo_api_key)
     runner = DockerAgyRunner(cfg)
+    extractor = GeminiHoldingExtractor(cfg)
 
     app = FastAPI(title="Portfolio Planner", version="0.1.0")
     app.state.settings = cfg
     app.state.db = db
     app.state.market = market
     app.state.runner = runner
+    app.state.extractor = extractor
 
     allowed_origin_parsed = urlparse(cfg.portfolio_origin)
 
@@ -556,7 +574,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     def favicon() -> Response:
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" rx="8" fill="#146356"/>'
+            '<rect width="32" height="32" rx="8" fill="#1e663b"/>'
             '<text x="16" y="22" text-anchor="middle" fill="#ffffff" '
             'font-family="system-ui,sans-serif" font-size="18" font-weight="700">P</text>'
             "</svg>"
@@ -582,6 +600,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     def public_config() -> dict[str, Any]:
         return _public_boot_config()
 
+    def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        suite = get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="portfolio",
+        )
+        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
+        return suite
+
     @app.post("/api/auth/google")
     def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
         try:
@@ -596,7 +624,14 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         )
         _set_session_cookie(response, user)
         _touch_activity(cfg)
-        return {"user": user}
+        suite = _suite_for_user(user)
+        return {
+            "user": user,
+            "suite": suite,
+            "suite_apps": suite["suite_apps"],
+            "wake_origin": suite["wake_origin"],
+            "is_admin": suite["is_admin"],
+        }
 
     @app.post("/api/auth/dev-login")
     def auth_dev_login(body: DevLoginRequest, response: Response) -> dict[str, Any]:
@@ -607,7 +642,14 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         user = db.upsert_user(email=email, name=email.split("@")[0].title(), picture="", role=role)
         _set_session_cookie(response, user)
         _touch_activity(cfg)
-        return {"user": user}
+        suite = _suite_for_user(user)
+        return {
+            "user": user,
+            "suite": suite,
+            "suite_apps": suite["suite_apps"],
+            "wake_origin": suite["wake_origin"],
+            "is_admin": suite["is_admin"],
+        }
 
     @app.post("/api/auth/logout")
     def auth_logout(response: Response) -> dict[str, bool]:
@@ -616,7 +658,15 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/me")
     def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return {"user": user, "market_data_provider": market.primary_provider}
+        suite = _suite_for_user(user)
+        return {
+            "user": user,
+            "market_data_provider": market.primary_provider,
+            "suite": suite,
+            "suite_apps": suite["suite_apps"],
+            "wake_origin": suite["wake_origin"],
+            "is_admin": suite["is_admin"],
+        }
 
     @app.get("/api/market/treasury-curve")
     async def get_treasury_curve(
@@ -626,6 +676,64 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         _ = user
         curve = await asyncio.to_thread(market.get_treasury_yield_curve, force=force)
         return {"curve": curve}
+
+    @app.get("/api/market/quote")
+    async def lookup_market_quote(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Lightweight single-ticker quote & metadata lookup for manual holding entry."""
+        sym = re.sub(r"[^A-Za-z0-9.\-]", "", ticker.strip()).upper()
+        if not sym or not _is_quotable_symbol(sym):
+            return {
+                "ticker": sym or ticker.strip().upper(),
+                "available": False,
+                "name": "",
+                "price_usd": None,
+                "currency": "USD",
+                "sector": "",
+                "quote_type": "",
+                "quote_as_of": "",
+                "source": app.state.market.primary_provider,
+                "suggested_asset_kind": "other",
+                "error": "Not a quotable ticker symbol.",
+            }
+
+        mkt = app.state.market
+        cached = mkt.get_cached([sym])
+        rec: dict[str, Any] = dict(cached.get(sym) or {})
+        fetch_error = ""
+        try:
+            refreshed = await asyncio.to_thread(
+                mkt.refresh_symbols,
+                [sym],
+                force=False,
+                include_analytics=False,
+            )
+            if refreshed and sym in refreshed:
+                rec = dict(refreshed[sym])
+        except Exception as exc:
+            logger.warning("Single-ticker quote lookup failed for %s: %s", sym, exc)
+            fetch_error = str(exc)
+
+        name = str(rec.get("name") or "").strip()
+        price_usd = rec.get("quote_price")
+        target_buckets = db.list_target_buckets(user["id"])
+        sugg = suggest_classification(sym, name or sym, False, target_buckets)
+        available = price_usd is not None or bool(name)
+        return {
+            "ticker": sym,
+            "available": available,
+            "name": name,
+            "price_usd": price_usd,
+            "currency": str(rec.get("currency") or "USD"),
+            "sector": str(rec.get("sector") or ""),
+            "quote_type": str(rec.get("quote_type") or ""),
+            "quote_as_of": str(rec.get("quote_as_of") or ""),
+            "source": mkt.primary_provider,
+            "suggested_asset_kind": sugg["asset_kind"],
+            "error": "" if available else (fetch_error or f"No market quote found for {sym}."),
+        }
 
     # ── Portfolio Overview, Prices & Reminders ────────────────────────────────
 
@@ -672,6 +780,126 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             content=ics_body,
             media_type="text/calendar; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="portfolio-review-reminder.ics"'},
+        )
+
+    @app.get("/api/export")
+    def export_portfolio_data(
+        format: str = Query(default="json", pattern="^(json|csv)$"),
+        pricing_mode: str = Query(default="statement", pattern="^(statement|live)$"),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> Response:
+        """Authenticated, strictly user-scoped data portability export (JSON or holdings CSV)."""
+        overview = _build_full_overview(db, market, user["id"], pricing_mode=pricing_mode)
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        base_headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+
+        if format == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(
+                [
+                    "account_name",
+                    "institution",
+                    "account_mask",
+                    "tax_bucket",
+                    "as_of_date",
+                    "ticker",
+                    "name",
+                    "asset_kind",
+                    "splits",
+                    "rebalance_policy",
+                    "daf_priority",
+                    "is_cash",
+                    "has_short_term_lots",
+                    "shares",
+                    "price_usd",
+                    "market_value_usd",
+                    "cost_basis_usd",
+                    "unrealized_gain_usd",
+                ]
+            )
+            acc_map = {a["id"]: a for a in (overview.get("accounts") or [])}
+            for h in overview.get("holdings") or []:
+                acc = acc_map.get(h.get("account_id"), {})
+                splits_str = "; ".join(
+                    f"{s.get('bucket_name', '')} {round(float(s.get('weight_pct') or 0), 2)}%"
+                    for s in (h.get("splits") or [])
+                )
+                writer.writerow(
+                    [
+                        h.get("account_name") or acc.get("name", ""),
+                        h.get("institution") or acc.get("institution", ""),
+                        acc.get("account_mask", ""),
+                        h.get("tax_bucket") or acc.get("tax_bucket", ""),
+                        acc.get("as_of_date", ""),
+                        h.get("ticker", ""),
+                        h.get("name", ""),
+                        h.get("asset_kind", ""),
+                        splits_str,
+                        h.get("rebalance_policy", "normal"),
+                        bool(h.get("daf_priority")),
+                        bool(h.get("is_cash")),
+                        bool(h.get("has_short_term_lots")),
+                        "" if h.get("shares") is None else h.get("shares"),
+                        "" if h.get("effective_price_usd") is None else h.get("effective_price_usd"),
+                        h.get("effective_value_usd", h.get("market_value_usd", "")),
+                        "" if h.get("cost_basis_usd") is None else h.get("cost_basis_usd"),
+                        "" if h.get("unrealized_gain_usd") is None else h.get("unrealized_gain_usd"),
+                    ]
+                )
+            return Response(
+                content=buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    **base_headers,
+                    "Content-Disposition": f'attachment; filename="portfolio-export-{today}.csv"',
+                },
+            )
+
+        # Sanitize snapshots & accounts so internal disk paths are never leaked in exports
+        sanitized_snapshots = []
+        for snap in db.list_snapshots(user["id"]):
+            clean_snap = {k: v for k, v in snap.items() if k != "raw_file_path"}
+            sanitized_snapshots.append(clean_snap)
+
+        sanitized_accounts = []
+        for acc in overview.get("accounts") or []:
+            clean_acc = dict(acc)
+            if isinstance(clean_acc.get("latest_snapshot"), dict):
+                clean_acc["latest_snapshot"] = {
+                    k: v for k, v in clean_acc["latest_snapshot"].items() if k != "raw_file_path"
+                }
+            sanitized_accounts.append(clean_acc)
+
+        envelope = {
+            "schema_version": 1,
+            "app": "portfolio",
+            "exported_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "user": {"id": user["id"], "email": user["email"]},
+            "data": {
+                "pricing_mode": pricing_mode,
+                "total_value_usd": overview.get("total_value_usd"),
+                "core_value_usd": overview.get("core_value_usd"),
+                "legacy_value_usd": overview.get("legacy_value_usd"),
+                "policy": overview.get("policy"),
+                "target_buckets": overview.get("target_buckets"),
+                "classifications": overview.get("classifications"),
+                "accounts": sanitized_accounts,
+                "snapshots": sanitized_snapshots,
+                "rebalance_plans": db.list_rebalance_plans(user["id"]),
+                "whatif_scenarios": db.list_whatif_scenarios(user["id"]),
+            },
+        }
+        return Response(
+            content=json.dumps(envelope, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={
+                **base_headers,
+                "Content-Disposition": f'attachment; filename="portfolio-export-{today}.json"',
+            },
         )
 
     # ── Accounts, Snapshots & Holdings ────────────────────────────────────────
@@ -795,11 +1023,205 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Holding not found.")
         return {"ok": True}
 
+    @app.post("/api/holdings/extract-screenshot")
+    async def extract_holding_screenshot(
+        file: UploadFile = File(...),
+        stage: bool = Form(default=False),
+        mode: str = Form(default="table"),
+        existing_account_id: str = Form(default=""),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Extract holding row(s) from a brokerage screenshot via Gemini Helium vision."""
+        limits = cfg.effective_limits()
+        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
+            used = db.monthly_token_usage(user["id"])
+            if used >= limits["member_monthly_token_limit"]:
+                raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
+
+        raw_bytes = await file.read()
+        orig_name = _safe_filename(file.filename or "screenshot.png")
+        try:
+            img_bytes, mime_type = normalize_screenshot_bytes(
+                raw_bytes,
+                filename=orig_name,
+                content_type=file.content_type or "",
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        t0 = time.monotonic()
+        try:
+            res = await asyncio.to_thread(
+                app.state.extractor.extract,
+                raw_bytes=img_bytes,
+                mime_type=mime_type,
+                mode="single" if mode == "single" else "table",
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        elapsed = time.monotonic() - t0
+
+        extracted = res.get("extracted") or {}
+        model_used = str(res.get("model") or "gemini-helium")
+        usage = res.get("usage") or {}
+        db.log_usage(
+            user_id=user["id"],
+            email=user["email"],
+            user_role=user["role"],
+            auth_mode="gemini_api",
+            workflow="screenshot_extract",
+            model=model_used,
+            usage=usage,
+            duration_seconds=elapsed,
+        )
+
+        target_buckets = db.list_target_buckets(user["id"])
+        holdings = list(extracted.get("holdings") or [])
+        for h in holdings:
+            sugg = suggest_classification(
+                str(h.get("ticker") or ""),
+                str(h.get("name") or ""),
+                bool(h.get("is_cash")),
+                target_buckets,
+            )
+            h["suggested_asset_kind"] = sugg["asset_kind"]
+            h["suggested_splits"] = sugg["splits"]
+
+        out: dict[str, Any] = {
+            "extracted": extracted,
+            "model": model_used,
+        }
+
+        if stage:
+            if not holdings:
+                raise HTTPException(
+                    status_code=422,
+                    detail="No portfolio holdings could be detected in this screenshot.",
+                )
+            existing_acc = None
+            clean_acc_id = (existing_account_id or "").strip()
+            if clean_acc_id and clean_acc_id != "__new__":
+                existing_acc = db.get_account(user["id"], clean_acc_id)
+                if not existing_acc:
+                    raise HTTPException(status_code=404, detail="Selected account not found.")
+
+            acc_name = (
+                existing_acc["name"]
+                if existing_acc
+                else (extracted.get("account_name") or "Screenshot Import")
+            )
+            institution = (
+                existing_acc["institution"]
+                if existing_acc
+                else (extracted.get("institution") or "")
+            )
+            account_mask = (
+                existing_acc["account_mask"]
+                if existing_acc
+                else (extracted.get("account_mask") or "")
+            )
+            inferred_type, inferred_tb = infer_account_classification(acc_name, institution)
+            acc_entry: dict[str, Any] = {
+                "existing_account_id": existing_acc["id"] if existing_acc else "__new__",
+                "account_name": acc_name,
+                "institution": institution,
+                "account_mask": account_mask,
+                "account_type": existing_acc["account_type"] if existing_acc else inferred_type,
+                "tax_bucket": existing_acc["tax_bucket"] if existing_acc else inferred_tb,
+                "is_auto_rebalancing": bool(existing_acc["is_auto_rebalancing"]) if existing_acc else False,
+                "as_of_date": extracted.get("as_of_date") or date.today().isoformat(),
+                "reported_total_usd": round(sum(float(h.get("market_value_usd") or 0.0) for h in holdings), 2),
+                "holdings": holdings,
+                "include_in_import": True,
+            }
+            staged = db.create_staged_import(
+                user["id"],
+                filename=f"Screenshot: {orig_name}",
+                source_type="screenshot",
+                raw_file_path="",
+                scrubbed_preview="",
+                pii_redactions={},
+                status="ready",
+                parsed_payload={
+                    "parser_mode": "gemini_helium_screenshot",
+                    "reconciliation_notes": extracted.get("notes")
+                    or f"Extracted {len(holdings)} holding(s) from screenshot via {model_used}. Verify numbers before committing.",
+                    "accounts": [acc_entry],
+                },
+                delete_raw_on_commit=True,
+            )
+            out["import"] = staged
+
+        return out
+
     # ── Privacy-First Statement Upload & Staged Review Pipeline ───────────────
 
     @app.get("/api/imports")
     def list_imports(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         return {"imports": db.list_staged_imports(user["id"])}
+
+    @app.post("/api/imports/stage-rows")
+    def stage_quick_paste_rows(
+        body: StageRowsRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Stage deterministically parsed pasted rows into the Review & Confirm import flow."""
+        existing_acc = None
+        clean_acc_id = (body.existing_account_id or "").strip()
+        if clean_acc_id and clean_acc_id != "__new__":
+            existing_acc = db.get_account(user["id"], clean_acc_id)
+            if not existing_acc:
+                raise HTTPException(status_code=404, detail="Selected account not found.")
+
+        target_buckets = db.list_target_buckets(user["id"])
+        staged_holdings: list[dict[str, Any]] = []
+        for item in body.holdings:
+            h = item.model_dump()
+            h["ticker"] = re.sub(r"[^A-Za-z0-9.\-]", "", str(h.get("ticker") or "").strip()).upper()[:16]
+            sugg = suggest_classification(h["ticker"], h["name"], bool(h.get("is_cash")), target_buckets)
+            h["suggested_asset_kind"] = sugg["asset_kind"]
+            h["suggested_splits"] = sugg["splits"]
+            staged_holdings.append(h)
+
+        acc_name = existing_acc["name"] if existing_acc else (body.account_name.strip() or "Quick Paste Import")
+        institution = existing_acc["institution"] if existing_acc else body.institution.strip()
+        inferred_type, inferred_tb = infer_account_classification(acc_name, institution)
+        tax_bucket = existing_acc["tax_bucket"] if existing_acc else (
+            body.tax_bucket if body.tax_bucket in {"taxable", "tax_deferred", "tax_free"} else inferred_tb
+        )
+        as_of = body.as_of_date[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "") else date.today().isoformat()
+        total_val = round(sum(float(h.get("market_value_usd") or 0.0) for h in staged_holdings), 2)
+
+        staged = db.create_staged_import(
+            user["id"],
+            filename=f"{body.source_label.strip() or 'Quick Paste'} ({len(staged_holdings)} rows)",
+            source_type="quick_paste",
+            raw_file_path="",
+            scrubbed_preview="",
+            pii_redactions={},
+            status="ready",
+            parsed_payload={
+                "parser_mode": "quick_paste_local",
+                "reconciliation_notes": f"Parsed {len(staged_holdings)} pasted holding row(s) locally without sending data to an AI model.",
+                "accounts": [
+                    {
+                        "existing_account_id": existing_acc["id"] if existing_acc else "__new__",
+                        "account_name": acc_name,
+                        "institution": institution,
+                        "account_mask": existing_acc["account_mask"] if existing_acc else "",
+                        "account_type": existing_acc["account_type"] if existing_acc else inferred_type,
+                        "tax_bucket": tax_bucket,
+                        "is_auto_rebalancing": bool(existing_acc["is_auto_rebalancing"]) if existing_acc else False,
+                        "as_of_date": as_of,
+                        "reported_total_usd": total_val,
+                        "holdings": staged_holdings,
+                        "include_in_import": True,
+                    }
+                ],
+            },
+            delete_raw_on_commit=True,
+        )
+        return {"import": staged}
 
     @app.get("/api/imports/{import_id}")
     def get_import(import_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -1322,7 +1744,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         body: RebalanceActionUpdateRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        act = db.update_rebalance_action(user["id"], action_id, body.model_dump(exclude_none=True))
+        patch = body.model_dump(exclude_none=True)
+        acc_id = patch.pop("account_id", None)
+        if acc_id:
+            acc = db.get_account(user["id"], str(acc_id))
+            if acc:
+                patch["account_id"] = acc["id"]
+                patch["account_name"] = acc["name"]
+                patch["institution"] = acc["institution"]
+                patch["tax_bucket"] = acc["tax_bucket"]
+        act = db.update_rebalance_action(user["id"], action_id, patch)
         if not act:
             raise HTTPException(status_code=404, detail="Action item not found.")
         return {"action": act}
@@ -1497,6 +1928,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             "threads": threads,
             "messages": messages,
             "is_running": runner.is_running(f"chat:{user['id']}"),
+            "default_model": cfg.resolve_auto_model(user["role"], workflow="chat"),
         }
 
     @app.post("/api/chat/reset")
@@ -1685,7 +2117,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             yield _sse("user_message", {"message": user_msg})
             steps: list[dict[str, Any]] = []
             chunks: list[str] = []
+            sanitizer = StreamingProposalSanitizer("portfolio-proposal")
             conv_id = thread.get("agy_conversation_id") or ""
+            active_model = model
             final_text = ""
             error_text = ""
             usage: dict[str, Any] = {}
@@ -1706,10 +2140,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
                         db.update_thread_conversation_id(user["id"], thread["id"], conv_id)
+                    if ev.get("model"):
+                        active_model = str(ev["model"])
                     yield _sse("init", ev)
                 elif kind == "delta":
                     chunks.append(ev["text"])
-                    yield _sse("delta", {"text": ev["text"]})
+                    safe_delta, prop_ev = sanitizer.feed_chunk(ev["text"])
+                    if safe_delta:
+                        yield _sse("delta", {"text": safe_delta})
+                    if prop_ev:
+                        yield _sse("proposal_building", prop_ev)
                 elif kind == "step":
                     steps.append(ev["step"])
                     yield _sse("step", {"step": ev["step"]})
@@ -1731,7 +2171,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 user_role=user["role"],
                 auth_mode=runner.auth_mode_for_role(user["role"]),
                 workflow="chat",
-                model=model,
+                model=active_model,
                 usage=usage,
                 duration_seconds=duration,
             )
@@ -1740,6 +2180,10 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 yield _sse("error", {"error": error_text})
                 return
 
+            tail = sanitizer.flush_chunk()
+            if tail:
+                yield _sse("delta", {"text": tail})
+
             clean_md, parsed_proposals = extract_proposals_from_response(final_text)
             asst_msg = db.add_chat_message(
                 user["id"],
@@ -1747,6 +2191,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 role="assistant",
                 content=clean_md or final_text,
                 steps=steps,
+                context={"model": active_model},
             )
             saved_proposals = []
             for p in parsed_proposals:

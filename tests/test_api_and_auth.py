@@ -5,9 +5,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.config import Settings, derive_suite_app_url, get_suite_apps_for_user
 from app.main import create_portfolio_app
-from app.prompts import build_advisor_prompt, extract_proposals_from_response
+from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 
 
 def _make_settings(
@@ -526,6 +526,509 @@ def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
     assert body["life_context"]["net_outside_equity_usd"] == 800000.0
     assert body["life_context"]["combined_net_worth_usd"] == round(body["total_investable_usd"] + 800000.0, 2)
     assert "5 years" in body["life_context"]["ips_notes"]
+
+
+def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> None:
+    assert derive_suite_app_url("https://wake.example.com", "portfolio") == "https://portfolio.example.com"
+    assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
+    assert derive_suite_app_url("https://hub.example.com", "portfolio") == ""
+    assert derive_suite_app_url("", "portfolio") == ""
+    assert derive_suite_app_url("https://wake.example.com", "../bad") == ""
+
+    allow_dir = tmp_path / "allowlists"
+    allow_dir.mkdir()
+    (allow_dir / "portfolio.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": ["bob@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "focus.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "spending.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": ["bob@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / ".hidden.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "broken.json").write_text("{not-json", encoding="utf-8")
+
+    # Admin sees all authorized apps in canonical order, with portfolio marked current
+    alice_suite = get_suite_apps_for_user(
+        email="ALICE@example.com",
+        allowlist_file=allow_dir / "portfolio.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="portfolio",
+    )
+    assert alice_suite["is_admin"] is True
+    assert alice_suite["wake_origin"] == "https://wake.example.com"
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["focus", "portfolio", "spending"]
+    port_entry = next(a for a in alice_suite["suite_apps"] if a["key"] == "portfolio")
+    assert port_entry["current"] is True
+    assert port_entry["url"] == "https://portfolio.example.com"
+    assert port_entry["color_light"] == "#1e663b"
+    assert port_entry["color_dark"] == "#6ed494"
+
+    # Member sees ONLY apps they are allowlisted in (no Focus) and is_admin is False
+    bob_suite = get_suite_apps_for_user(
+        email="bob@example.com",
+        allowlist_file=allow_dir / "portfolio.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="portfolio",
+    )
+    assert bob_suite["is_admin"] is False
+    assert [a["key"] for a in bob_suite["suite_apps"]] == ["portfolio", "spending"]
+
+    # /api/me exposes suite_apps + wake_origin + is_admin for authenticated users only
+    app = create_portfolio_app(_make_settings(tmp_path, allowlist_file=allow_dir / "portfolio.json"))
+    unauth = TestClient(app)
+    assert unauth.get("/api/me").status_code == 401
+
+    bob_client = TestClient(app)
+    _login(bob_client, "bob@example.com")
+    me_resp = bob_client.get("/api/me")
+    assert me_resp.status_code == 200
+    me_data = me_resp.json()
+    assert me_data["is_admin"] is False
+    assert me_data["wake_origin"] == "https://wake.example.com"
+    assert [a["key"] for a in me_data["suite_apps"]] == ["portfolio", "spending"]
+    assert me_data["suite"]["suite_apps"] == me_data["suite_apps"]
+
+
+def test_streaming_proposal_sanitizer_zero_leak_incremental_and_sse(tmp_path: Path) -> None:
+    full_response = (
+        "Here is a quick check:\n"
+        "```python\n"
+        "print(2 + 2)\n"
+        "```\n"
+        "And here is your 1-click update:\n"
+        "```portfolio-proposal\n"
+        '{"proposal_type": "update_policy", "title": "Raise Flyer Cap to 5%", "summary": "Sets cap to 5%.", "payload": {"max_flyer_sleeve_pct": 5.0}}\n'
+        "```\n"
+        "All done! Keep `VTI` steady."
+    )
+
+    # 1. Character-by-character incremental streaming must never emit raw proposal JSON or fence
+    san = StreamingProposalSanitizer("portfolio-proposal")
+    emitted_parts: list[str] = []
+    building_events: list[dict] = []
+    for ch in full_response:
+        delta, prop_ev = san.feed_chunk(ch)
+        if delta:
+            emitted_parts.append(delta)
+        if prop_ev:
+            building_events.append(prop_ev)
+    tail = san.flush_chunk()
+    if tail:
+        emitted_parts.append(tail)
+
+    streamed_text = "".join(emitted_parts)
+    assert "portfolio-proposal" not in streamed_text
+    assert "max_flyer_sleeve_pct" not in streamed_text
+    assert "```python\nprint(2 + 2)\n```" in streamed_text
+    assert "All done! Keep `VTI` steady." in streamed_text
+    assert building_events
+    assert any("Raise Flyer Cap to 5%" in ev["titles"] for ev in building_events)
+
+    # 2. Trailing non-proposal backticks are flushed cleanly on stream end
+    san2 = StreamingProposalSanitizer("portfolio-proposal")
+    d1, ev1 = san2.feed_chunk("Note: ``")
+    assert d1 == "Note: "
+    assert ev1 is None
+    assert san2.flush_chunk() == "``"
+
+    # 3. End-to-end /api/chat/stream SSE route masks proposal JSON over the wire
+    app = create_portfolio_app(_make_settings(tmp_path))
+
+    async def _fake_run_turn(**_kwargs):
+        yield {"type": "init", "conversation_id": "conv_test", "model": "test-model"}
+        # Split right across the opening fence boundary to test zero-leak chunking
+        for piece in [
+            "Summary before proposal.\n``",
+            '`portfolio-proposal\n{"proposal_type": "update_policy", ',
+            '"title": "Update IPS", "summary": "Updates IPS.", ',
+            '"payload": {"ips_notes": "Stay the course."}}\n```',
+            "\nDone!",
+        ]:
+            yield {"type": "delta", "text": piece}
+        yield {
+            "type": "result",
+            "conversation_id": "conv_test",
+            "status": "SUCCESS",
+            "response": (
+                "Summary before proposal.\n```portfolio-proposal\n"
+                '{"proposal_type": "update_policy", "title": "Update IPS", '
+                '"summary": "Updates IPS.", "payload": {"ips_notes": "Stay the course."}}\n'
+                "```\nDone!"
+            ),
+            "error": "",
+            "usage": {},
+            "duration_seconds": 0.4,
+        }
+
+    app.state.runner.run_turn = _fake_run_turn
+    app.state.market.get_treasury_yield_curve = lambda: {"available": False}
+
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+    resp = client.post("/api/chat/stream", json={"message": "Update my IPS notes."})
+    assert resp.status_code == 200
+    raw_sse = resp.text
+
+    events: list[tuple[str, dict]] = []
+    for block in raw_sse.strip().split("\n\n"):
+        ev_name = ""
+        data_line = ""
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_line += line[5:].strip()
+        if ev_name and data_line:
+            events.append((ev_name, json.loads(data_line)))
+
+    delta_text = "".join(payload["text"] for name, payload in events if name == "delta")
+    assert "Summary before proposal." in delta_text
+    assert "Done!" in delta_text
+    assert "portfolio-proposal" not in delta_text
+    assert "ips_notes" not in delta_text
+
+    prop_events = [payload for name, payload in events if name == "proposal_building"]
+    assert prop_events
+    assert any("Update IPS" in ev["titles"] for ev in prop_events)
+
+    done_events = [payload for name, payload in events if name == "done"]
+    assert len(done_events) == 1
+    assert len(done_events[0]["message"]["proposals"]) == 1
+    assert done_events[0]["message"]["proposals"][0]["title"] == "Update IPS"
+    assert done_events[0]["message"]["context"]["model"] == "test-model"
+
+    # Thread endpoint exposes default_model
+    thr = client.get("/api/chat/thread").json()
+    assert thr["default_model"]
+
+
+def test_export_json_and_csv_strict_user_isolation(tmp_path: Path) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    unauth = TestClient(app)
+    assert unauth.get("/api/export").status_code == 401
+    assert unauth.get("/api/export?format=csv").status_code == 401
+
+    alice = TestClient(app)
+    bob = TestClient(app)
+    _login(alice, "alice@example.com")
+    _login(bob, "bob@example.com")
+
+    assert alice.post("/api/demo/seed").status_code == 200
+
+    # JSON export envelope & security headers
+    r_json = alice.get("/api/export?format=json")
+    assert r_json.status_code == 200
+    assert r_json.headers.get("cache-control") == "no-store"
+    assert r_json.headers.get("x-content-type-options") == "nosniff"
+    assert "portfolio-export-" in r_json.headers.get("content-disposition", "")
+    assert r_json.headers.get("content-disposition", "").endswith('.json"')
+    payload = r_json.json()
+    assert payload["schema_version"] == 1
+    assert payload["app"] == "portfolio"
+    assert payload["user"]["email"] == "alice@example.com"
+    assert len(payload["data"]["accounts"]) == 3
+    assert len(payload["data"]["snapshots"]) == 6
+    assert all("raw_file_path" not in s for s in payload["data"]["snapshots"])
+
+    # CSV export
+    r_csv = alice.get("/api/export?format=csv")
+    assert r_csv.status_code == 200
+    assert r_csv.headers.get("content-type", "").startswith("text/csv")
+    assert r_csv.headers.get("cache-control") == "no-store"
+    assert r_csv.headers.get("content-disposition", "").endswith('.csv"')
+    assert "account_name,institution,account_mask" in r_csv.text
+    assert "VTI" in r_csv.text
+
+    # Strict per-user isolation: Bob's exports contain zero of Alice's holdings/accounts
+    bob_json = bob.get("/api/export?format=json").json()
+    assert bob_json["user"]["email"] == "bob@example.com"
+    assert bob_json["data"]["accounts"] == []
+    assert bob_json["data"]["snapshots"] == []
+    bob_csv = bob.get("/api/export?format=csv").text
+    assert "VTI" not in bob_csv
+
+
+def test_nested_client_temp_id_buckets_and_trade_account_update(tmp_path: Path) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+    _login(alice, "alice@example.com")
+    assert alice.post("/api/demo/seed").status_code == 200
+
+    # Create parent + children in one shot using client temp IDs (no prior save needed)
+    res = alice.put(
+        "/api/targets",
+        json={
+            "buckets": [
+                {"id": "tmp_bkt_1", "parent_id": None, "name": "Equities", "target_pct": 80, "color": "#1e663b"},
+                {"id": "tmp_bkt_2", "parent_id": "tmp_bkt_1", "name": "US Stocks", "target_pct": 55, "color": "#2f7da3"},
+                {"id": "tmp_bkt_3", "parent_id": "tmp_bkt_1", "name": "Intl Stocks", "target_pct": 25, "color": "#58a6ff"},
+                {"id": "tmp_bkt_4", "parent_id": None, "name": "Bonds", "target_pct": 20, "color": "#9e5210"},
+            ]
+        },
+    )
+    assert res.status_code == 200
+    buckets = res.json()["target_buckets"]
+    eq = next(b for b in buckets if b["name"] == "Equities")
+    us = next(b for b in buckets if b["name"] == "US Stocks")
+    intl = next(b for b in buckets if b["name"] == "Intl Stocks")
+    assert us["parent_id"] == eq["id"]
+    assert intl["parent_id"] == eq["id"]
+
+    # Manual trade create + account reassignment via PATCH
+    ov = alice.get("/api/portfolio/overview").json()
+    acc1, acc2 = ov["accounts"][0], ov["accounts"][1]
+    plan = alice.post("/api/rebalance/plans", json={"title": "Manual Test", "empty": True}).json()["plan"]
+    act = alice.post(
+        f"/api/rebalance/plans/{plan['id']}/actions",
+        json={
+            "account_id": acc1["id"],
+            "account_name": acc1["name"],
+            "institution": acc1["institution"],
+            "tax_bucket": acc1["tax_bucket"],
+            "action": "buy",
+            "ticker": "VXUS",
+            "amount_usd": 2500.0,
+        },
+    ).json()["action"]
+    updated = alice.patch(
+        f"/api/rebalance/actions/{act['id']}",
+        json={"account_id": acc2["id"], "amount_usd": 3000.0},
+    ).json()["action"]
+    assert updated["account_id"] == acc2["id"]
+    assert updated["account_name"] == acc2["name"]
+    assert updated["amount_usd"] == 3000.0
+
+
+def test_market_quote_endpoint_cache_lookup_and_graceful_fallback(tmp_path: Path, monkeypatch) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+
+    # Requires auth
+    assert alice.get("/api/market/quote?ticker=VTI").status_code == 401
+    _login(alice, "alice@example.com")
+
+    # Non-quotable CUSIP returns graceful unavailable response
+    cusip_res = alice.get("/api/market/quote?ticker=912828YV6")
+    assert cusip_res.status_code == 200
+    assert cusip_res.json()["available"] is False
+
+    # Fake market refresh returns quote & metadata
+    def fake_refresh(symbols, *, force=False, include_analytics=False):
+        assert symbols == ["VTI"]
+        return {
+            "VTI": {
+                "symbol": "VTI",
+                "name": "Vanguard Total Stock Market ETF",
+                "quote_price": 285.42,
+                "currency": "USD",
+                "sector": "",
+                "quote_type": "ETF",
+                "quote_as_of": "2026-12-24T15:00:00Z",
+            }
+        }
+
+    monkeypatch.setattr(app.state.market, "refresh_symbols", fake_refresh)
+    ok_res = alice.get("/api/market/quote?ticker=vti")
+    assert ok_res.status_code == 200
+    body = ok_res.json()
+    assert body["available"] is True
+    assert body["ticker"] == "VTI"
+    assert body["name"] == "Vanguard Total Stock Market ETF"
+    assert body["price_usd"] == 285.42
+    assert body["suggested_asset_kind"] == "etf"
+
+    # Provider error degrades gracefully without HTTP 500
+    def failing_refresh(symbols, *, force=False, include_analytics=False):
+        raise RuntimeError("Upstream market feed timeout")
+
+    monkeypatch.setattr(app.state.market, "refresh_symbols", failing_refresh)
+    fail_res = alice.get("/api/market/quote?ticker=MSFT")
+    assert fail_res.status_code == 200
+    fail_body = fail_res.json()
+    assert fail_body["available"] is False
+    assert "timeout" in fail_body["error"].lower()
+
+
+def test_screenshot_extract_endpoint_single_staged_and_missing_key(tmp_path: Path, monkeypatch) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+    bob = TestClient(app)
+
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    assert (
+        alice.post(
+            "/api/holdings/extract-screenshot",
+            files={"file": ("shot.png", fake_png, "image/png")},
+        ).status_code
+        == 401
+    )
+
+    _login(alice, "alice@example.com")
+    _login(bob, "bob@example.com")
+
+    # Missing GEMINI_API_KEY returns graceful 503
+    no_key = alice.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("shot.png", fake_png, "image/png")},
+    )
+    assert no_key.status_code == 503
+    assert "GEMINI_API_KEY" in no_key.json()["detail"]
+
+    # Unsupported file extension returns 400
+    bad_ext = alice.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert bad_ext.status_code == 400
+
+    # Mock extractor for single prefill (stage=false) and staged table import (stage=true)
+    def fake_extract(*, raw_bytes, mime_type, mode="table"):
+        assert raw_bytes == fake_png
+        assert mime_type == "image/png"
+        return {
+            "extracted": {
+                "account_name": "Schwab Brokerage",
+                "institution": "Schwab",
+                "account_mask": "****4321",
+                "as_of_date": "2026-12-24",
+                "notes": "Extracted cleanly.",
+                "holdings": [
+                    {
+                        "ticker": "VTI",
+                        "name": "Vanguard Total Stock Market ETF",
+                        "shares": 120.0,
+                        "price_usd": 285.0,
+                        "market_value_usd": 34200.0,
+                        "cost_basis_usd": 24000.0,
+                        "is_cash": False,
+                        "has_short_term_lots": False,
+                    },
+                    {
+                        "ticker": "SPAXX",
+                        "name": "Fidelity Money Market",
+                        "shares": 5000.0,
+                        "price_usd": 1.0,
+                        "market_value_usd": 5000.0,
+                        "cost_basis_usd": 5000.0,
+                        "is_cash": True,
+                        "has_short_term_lots": False,
+                    },
+                ],
+            },
+            "model": "gemini-helium",
+            "usage": {"input_tokens": 120, "output_tokens": 45, "total_tokens": 165},
+        }
+
+    monkeypatch.setattr(app.state.extractor, "extract", fake_extract)
+
+    # Single holding modal prefill (stage=false)
+    single_res = alice.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("holding.png", fake_png, "image/png")},
+        data={"stage": "false", "mode": "single"},
+    )
+    assert single_res.status_code == 200
+    single_body = single_res.json()
+    assert single_body["model"] == "gemini-helium"
+    assert len(single_body["extracted"]["holdings"]) == 2
+    assert single_body["extracted"]["holdings"][0]["ticker"] == "VTI"
+    assert "import" not in single_body
+
+    # Staged import (stage=true) targeting Alice's account
+    alice_acc = alice.post("/api/accounts", json={"name": "Alice Brokerage", "institution": "Schwab"}).json()["account"]
+    staged_res = alice.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("positions.png", fake_png, "image/png")},
+        data={"stage": "true", "mode": "table", "existing_account_id": alice_acc["id"]},
+    )
+    assert staged_res.status_code == 200
+    staged_imp = staged_res.json()["import"]
+    assert staged_imp["status"] == "ready"
+    assert staged_imp["source_type"] == "screenshot"
+    assert staged_imp["parsed_payload"]["accounts"][0]["existing_account_id"] == alice_acc["id"]
+    assert len(staged_imp["parsed_payload"]["accounts"][0]["holdings"]) == 2
+
+    # Bob cannot stage into Alice's account
+    bob_forbid = bob.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("positions.png", fake_png, "image/png")},
+        data={"stage": "true", "mode": "table", "existing_account_id": alice_acc["id"]},
+    )
+    assert bob_forbid.status_code == 404
+
+
+def test_stage_quick_paste_rows_and_extractor_normalization(tmp_path: Path) -> None:
+    from app.extractor import _normalize_extracted_payload
+
+    norm = _normalize_extracted_payload(
+        {
+            "account_name": "Fidelity Brokerage",
+            "account_mask": "Z99887766",
+            "holdings": [
+                {"ticker": "vti", "name": "", "shares": 100, "price_usd": 285.5},
+                {"ticker": "SPAXX", "name": "Core Sweep", "market_value_usd": "12,500.00"},
+                {"ticker": "", "name": ""},
+            ],
+        }
+    )
+    assert norm["account_mask"] == "****7766"
+    assert len(norm["holdings"]) == 2
+    assert norm["holdings"][0]["ticker"] == "VTI"
+    assert norm["holdings"][0]["market_value_usd"] == 28550.0
+    assert norm["holdings"][1]["is_cash"] is True
+
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+    bob = TestClient(app)
+    assert alice.post("/api/imports/stage-rows", json={"holdings": [{"name": "VTI", "market_value_usd": 100}]}).status_code == 401
+
+    _login(alice, "alice@example.com")
+    _login(bob, "bob@example.com")
+    acc = alice.post("/api/accounts", json={"name": "Taxable", "institution": "Fidelity"}).json()["account"]
+
+    res = alice.post(
+        "/api/imports/stage-rows",
+        json={
+            "existing_account_id": acc["id"],
+            "holdings": [
+                {"ticker": "VTI", "name": "Vanguard Total Stock", "shares": 120, "market_value_usd": 34200, "cost_basis_usd": 25000},
+                {"ticker": "MSFT", "name": "Microsoft", "shares": 50, "market_value_usd": 21000, "cost_basis_usd": 15000},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    imp = res.json()["import"]
+    assert imp["status"] == "ready"
+    assert imp["source_type"] == "quick_paste"
+    assert len(imp["parsed_payload"]["accounts"][0]["holdings"]) == 2
+
+    # Commit staged quick-paste rows cleanly into Alice's account
+    commit = alice.post(f"/api/imports/{imp['id']}/commit", json={})
+    assert commit.status_code == 200
+    ov = alice.get("/api/portfolio/overview").json()
+    assert ov["total_value_usd"] == 55200.0
+
+    # Strict user isolation
+    assert (
+        bob.post(
+            "/api/imports/stage-rows",
+            json={
+                "existing_account_id": acc["id"],
+                "holdings": [{"ticker": "VTI", "name": "VTI", "market_value_usd": 1000}],
+            },
+        ).status_code
+        == 404
+    )
+
+
 
 
 

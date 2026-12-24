@@ -70,6 +70,31 @@ function isBlockStarter(line) {
   return false;
 }
 
+async function copyTextSafe(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fallback below */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function renderMarkdown(container, source) {
   container.replaceChildren();
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
@@ -81,6 +106,7 @@ export function renderMarkdown(container, source) {
     const trimmed = line.trim();
 
     if (line.trimStart().startsWith("```")) {
+      const lang = line.trimStart().slice(3).trim();
       const codeLines = [];
       i += 1;
       while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
@@ -88,11 +114,34 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      const codeText = codeLines.join("\n");
+      const wrap = document.createElement("div");
+      wrap.className = "code-block-wrap";
+      const bar = document.createElement("div");
+      bar.className = "code-block-bar";
+      const langSpan = document.createElement("span");
+      langSpan.className = "code-block-lang";
+      langSpan.textContent = lang || "code";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "code-copy-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyTextSafe(codeText);
+        if (ok) {
+          copyBtn.textContent = "Copied ✓";
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copy";
+          }, 1600);
+        }
+      });
+      bar.append(langSpan, copyBtn);
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = codeLines.join("\n");
+      code.textContent = codeText;
       pre.append(code);
-      container.append(pre);
+      wrap.append(bar, pre);
+      container.append(wrap);
       continue;
     }
 

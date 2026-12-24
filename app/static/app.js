@@ -6,12 +6,13 @@ import {
   renderStressTornado,
   renderTaxBucketsBar,
   renderTimelineChart,
-} from "./charts.js";
-import { renderMarkdown } from "./markdown.js";
+} from "./charts.js?v=4";
+import { renderMarkdown } from "./markdown.js?v=4";
 
 const state = {
   config: null,
   user: null,
+  suite: null,
   pricingMode: "statement",
   activeTab: "overview",
   advisorOpen: false,
@@ -25,13 +26,95 @@ const state = {
   chatMessages: [],
   chatThreads: [],
   activeThreadId: "",
+  defaultModel: "",
   chatAttachments: [],
   chatStreaming: false,
   bucketsDraft: [],
   outsideAssetsDraft: [],
+  tempBucketSeq: 1,
+  dirty: {
+    targets: false,
+    policy: false,
+    context: false,
+  },
+  holdingsFilter: {
+    q: "",
+    bucketId: "",
+    flag: "",
+    sort: "value_desc",
+  },
+  quickPasteRows: [],
+  lastLookupTicker: "",
 };
 
+function flashAutofilled(node) {
+  if (!node || !(node instanceof HTMLElement)) return;
+  node.classList.remove("autofilled-flash");
+  void node.offsetWidth;
+  node.classList.add("autofilled-flash");
+  const clear = () => node.classList.remove("autofilled-flash");
+  node.addEventListener("animationend", clear, { once: true });
+  window.setTimeout(clear, 1450);
+}
+
+function openAdvisorWithPrompt(promptText) {
+  setAdvisorOpen(true);
+  const input = $("advisor-input");
+  if (!input) return;
+  input.value = String(promptText || "");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+  try {
+    input.setSelectionRange(input.value.length, input.value.length);
+  } catch {
+    /* ignore */
+  }
+}
+
 const $ = (id) => document.getElementById(id);
+
+const NO_AUTOFILL_ATTRS = Object.freeze({
+  autocomplete: "off",
+  "data-1p-ignore": "true",
+  "data-lpignore": "true",
+  "data-bwignore": "true",
+  "data-form-type": "other",
+});
+
+const SKIP_AUTOFILL_INPUT_TYPES = new Set([
+  "hidden",
+  "submit",
+  "button",
+  "reset",
+  "checkbox",
+  "radio",
+  "file",
+  "range",
+  "color",
+]);
+
+function disableAutofill(node) {
+  if (!node) return node;
+  const tag = node.tagName?.toLowerCase();
+  if (tag === "form") {
+    if (node.getAttribute("data-auth-form") !== "true") {
+      node.setAttribute("autocomplete", "off");
+    }
+  } else if (tag === "input" || tag === "textarea") {
+    const inputType = tag === "input" ? (node.getAttribute("type") || "text").toLowerCase() : "";
+    if (tag === "textarea" || !SKIP_AUTOFILL_INPUT_TYPES.has(inputType)) {
+      for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) {
+        node.setAttribute(k, v);
+      }
+    }
+  }
+  return node;
+}
+
+function isTypingTarget(target) {
+  if (!target || !(target instanceof HTMLElement)) return false;
+  return Boolean(target.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -45,6 +128,10 @@ function el(tag, attrs = {}, ...children) {
     else if (v === true) node.setAttribute(k, "");
     else node.setAttribute(k, String(v));
   }
+  const lowerTag = String(tag || "").toLowerCase();
+  if ((lowerTag === "form" || lowerTag === "input" || lowerTag === "textarea") && !(attrs && attrs["data-auth-form"])) {
+    disableAutofill(node);
+  }
   for (const ch of children.flat()) {
     if (ch === null || ch === undefined || ch === false) continue;
     node.append(typeof ch === "string" ? document.createTextNode(ch) : ch);
@@ -52,11 +139,181 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-function showToast(message, isError = false) {
-  const stack = $("toast-stack");
-  const item = el("div", { className: `toast${isError ? " error" : ""}`, textContent: message });
-  stack.append(item);
-  setTimeout(() => item.remove(), isError ? 5000 : 3200);
+let _activeToastDismiss = null;
+
+function announceToast(message, hasAction) {
+  const text = hasAction ? `${message}. Actions available.` : message;
+  if (typeof document.ariaNotify === "function") {
+    document.ariaNotify(text, { priority: "normal" });
+    return;
+  }
+  const sr = document.getElementById("toast-sr");
+  if (!sr) return;
+  sr.textContent = "";
+  window.setTimeout(() => {
+    sr.textContent = text;
+  }, 20);
+}
+
+function showToast(message, optsOrIsError = {}) {
+  const opts =
+    typeof optsOrIsError === "boolean"
+      ? { tone: optsOrIsError ? "danger" : "info", durationMs: optsOrIsError ? 5000 : 3500 }
+      : optsOrIsError || {};
+  const { undoLabel = "Undo", onUndo = null, durationMs = 5000, tone = "info" } = opts;
+
+  const region = document.getElementById("toast-region");
+  if (!region) return;
+
+  // Defer if a modal dialog is open so the toast is not lost behind inertness
+  const openModal = document.querySelector("dialog:modal");
+  if (openModal) {
+    openModal.addEventListener(
+      "close",
+      () => showToast(message, { undoLabel, onUndo, durationMs, tone }),
+      { once: true },
+    );
+    return;
+  }
+
+  if (_activeToastDismiss) _activeToastDismiss();
+
+  const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const toast = document.createElement("div");
+  toast.className = "toast-item";
+  toast.dataset.tone = tone;
+  toast.setAttribute("popover", "manual");
+
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "toast-msg";
+  msgSpan.textContent = message;
+  toast.append(msgSpan);
+
+  let remaining = durationMs;
+  let startedAt = Date.now();
+  let timer = null;
+  let closed = false;
+
+  const dismiss = ({ restoreFocus = false } = {}) => {
+    if (closed) return;
+    closed = true;
+    window.clearTimeout(timer);
+    const hadFocus = toast.contains(document.activeElement);
+    try {
+      toast.hidePopover?.();
+    } catch {
+      /* ignore */
+    }
+    toast.classList.remove(":popover-open");
+    toast.remove();
+    if (_activeToastDismiss === dismiss) _activeToastDismiss = null;
+    if ((restoreFocus || hadFocus) && priorFocus?.isConnected) priorFocus.focus();
+  };
+
+  if (typeof onUndo === "function") {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo-btn";
+    undoBtn.textContent = undoLabel;
+    undoBtn.addEventListener("click", async () => {
+      dismiss({ restoreFocus: true });
+      try {
+        await onUndo();
+      } catch (err) {
+        showToast(err.message || "Undo failed.", true);
+      }
+    });
+    toast.append(undoBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close-btn";
+  closeBtn.setAttribute("aria-label", "Dismiss notification");
+  closeBtn.textContent = "✕";
+  closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
+  toast.append(closeBtn);
+
+  const startTimer = () => {
+    if (closed || remaining <= 0) return;
+    startedAt = Date.now();
+    timer = window.setTimeout(() => dismiss(), remaining);
+  };
+  const pauseTimer = () => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(400, remaining - (Date.now() - startedAt));
+  };
+
+  toast.addEventListener("pointerenter", pauseTimer);
+  toast.addEventListener("pointerleave", startTimer);
+  toast.addEventListener("focusin", pauseTimer);
+  toast.addEventListener("focusout", (e) => {
+    if (!toast.contains(e.relatedTarget)) startTimer();
+  });
+
+  region.append(toast);
+  if (typeof toast.showPopover === "function") {
+    toast.showPopover();
+  } else {
+    toast.classList.add(":popover-open");
+  }
+  _activeToastDismiss = dismiss;
+  announceToast(message, typeof onUndo === "function");
+  startTimer();
+}
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fallback below */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function readHashState() {
+  const raw = window.location.hash.replace(/^#/, "");
+  const out = {};
+  if (!raw) return out;
+  for (const [k, v] of new URLSearchParams(raw).entries()) {
+    if (v !== "") out[k] = v;
+  }
+  return out;
+}
+
+function writeHashState(nextState, { replace = true } = {}) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(nextState || {})) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      params.set(k, String(v).trim());
+    }
+  }
+  const encoded = params.toString();
+  const target = encoded ? `#${encoded}` : window.location.pathname + window.location.search;
+  if (window.location.hash === (encoded ? `#${encoded}` : "")) return;
+  if (replace) {
+    history.replaceState(null, "", target);
+  } else {
+    history.pushState(null, "", target);
+  }
 }
 
 async function api(path, options = {}) {
@@ -103,7 +360,98 @@ function taxBucketPillClass(tb) {
   );
 }
 
-// ── Native Dialog Light-Dismiss Fallback (Safari without closedby) ────────────
+// ── Native Dialog Light-Dismiss Fallback & Confirm/Prompt Modals (§5.3) ───────
+
+function initDialogClosedByFallback(dialog) {
+  if (!dialog || "closedBy" in HTMLDialogElement.prototype || dialog.dataset.closedByFallback === "1") {
+    return;
+  }
+  dialog.dataset.closedByFallback = "1";
+  const isOutside = (e) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (e) => {
+    pressedOutside = isOutside(e);
+  });
+  dialog.addEventListener("pointerup", (e) => {
+    if (pressedOutside && isOutside(e)) dialog.close("");
+    pressedOutside = false;
+  });
+}
+
+function confirmAction({
+  title = "Confirm action",
+  body = "",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+} = {}) {
+  const dialog = document.getElementById("confirm-dialog");
+  if (!dialog) return Promise.resolve(false);
+  initDialogClosedByFallback(dialog);
+
+  document.getElementById("confirm-dialog-title").textContent = title;
+  document.getElementById("confirm-dialog-body").textContent = body;
+  const cancelBtn = document.getElementById("confirm-dialog-cancel");
+  const okBtn = document.getElementById("confirm-dialog-ok");
+  cancelBtn.textContent = cancelLabel;
+  okBtn.textContent = confirmLabel;
+  okBtn.classList.toggle("btn-danger-solid", Boolean(danger));
+  okBtn.classList.toggle("btn-primary", !danger);
+
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => {
+        const confirmed = dialog.returnValue === "confirm";
+        dialog.returnValue = "";
+        resolve(confirmed);
+      },
+      { once: true },
+    );
+    dialog.showModal();
+    cancelBtn.focus();
+  });
+}
+
+function promptAction({
+  title = "Enter value",
+  label = "Name",
+  placeholder = "",
+  defaultValue = "",
+  confirmLabel = "Create",
+  cancelLabel = "Cancel",
+} = {}) {
+  const dialog = document.getElementById("prompt-dialog");
+  if (!dialog) return Promise.resolve(null);
+  initDialogClosedByFallback(dialog);
+
+  document.getElementById("prompt-dialog-title").textContent = title;
+  document.getElementById("prompt-dialog-label").textContent = label;
+  const input = document.getElementById("prompt-dialog-input");
+  input.value = defaultValue;
+  input.placeholder = placeholder;
+  document.getElementById("prompt-dialog-cancel").textContent = cancelLabel;
+  document.getElementById("prompt-dialog-ok").textContent = confirmLabel;
+
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => {
+        const confirmed = dialog.returnValue === "confirm";
+        const val = input.value;
+        dialog.returnValue = "";
+        resolve(confirmed ? val : null);
+      },
+      { once: true },
+    );
+    dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
 
 function wireDialogFallbacks() {
   document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
@@ -117,33 +465,186 @@ function wireDialogFallbacks() {
   });
 
   document.querySelectorAll("dialog").forEach((dlg) => {
-    dlg.addEventListener("close", () => {
-      dlg.returnValue = "";
-    });
+    if (!["confirm-dialog", "prompt-dialog"].includes(dlg.id)) {
+      dlg.addEventListener("close", () => {
+        dlg.returnValue = "";
+      });
+    }
+    if (dlg.getAttribute("closedby") === "any") {
+      initDialogClosedByFallback(dlg);
+    }
   });
-
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    const outside = (e, dialog) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
-      let pressedOutside = false;
-      dialog.addEventListener("pointerdown", (e) => {
-        pressedOutside = outside(e, dialog);
-      });
-      dialog.addEventListener("pointerup", (e) => {
-        if (pressedOutside && outside(e, dialog)) dialog.close();
-      });
-    });
-  }
 }
 
-// ── Auth Bootstrapping ────────────────────────────────────────────────────────
+// ── Auth Bootstrapping & Suite Switcher ───────────────────────────────────────
+
+const _darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+function renderGoogleSignInButton(slotEl, options = {}) {
+  if (!slotEl || !window.google?.accounts?.id) return;
+  slotEl.replaceChildren();
+  window.google.accounts.id.renderButton(slotEl, {
+    type: "standard",
+    size: "large",
+    shape: "pill",
+    text: "signin_with",
+    width: 280,
+    ...options,
+    theme: _darkSchemeMedia.matches ? "filled_black" : "outline",
+  });
+}
+
+function mountGoogleSignInButton(slotEl, options = {}) {
+  renderGoogleSignInButton(slotEl, options);
+  if (slotEl.dataset.gsiThemeBound === "1") return;
+  slotEl.dataset.gsiThemeBound = "1";
+  _darkSchemeMedia.addEventListener("change", () => {
+    if (slotEl.isConnected && !slotEl.closest("[hidden]")) {
+      renderGoogleSignInButton(slotEl, options);
+    }
+  });
+}
+
+function wirePopoverFallbacks(btn, pop) {
+  if (!btn || !pop || pop.dataset.popWired === "1") return;
+  pop.dataset.popWired = "1";
+
+  const positionFallback = () => {
+    const r = btn.getBoundingClientRect();
+    const popW = Math.min(300, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 140);
+    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
+    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+  };
+
+  // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      pop.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener(
+        "resize",
+        () => {
+          if (pop.matches(":popover-open")) positionFallback();
+        },
+        { passive: true },
+      );
+    }
+    return;
+  }
+
+  // Fallback 2: Browsers without native Popover API
+  const setOpen = (open) => {
+    pop.classList.toggle(":popover-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) positionFallback();
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!pop.classList.contains(":popover-open"));
+  });
+  document.addEventListener("click", (e) => {
+    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
+      setOpen(false);
+      btn.focus();
+    }
+  });
+}
+
+function initSuiteSwitcherFallbacks() {
+  wirePopoverFallbacks(
+    document.getElementById("suite-switcher-btn"),
+    document.getElementById("suite-switcher-popover"),
+  );
+  wirePopoverFallbacks(
+    document.getElementById("shortcuts-btn"),
+    document.getElementById("shortcuts-popover"),
+  );
+}
+
+function renderSuiteSwitcher(suite) {
+  const btn = document.getElementById("suite-switcher-btn");
+  const list = document.getElementById("suite-app-list");
+  const footer = document.getElementById("suite-popover-footer");
+  if (!btn || !list || !footer) return;
+
+  initSuiteSwitcherFallbacks();
+
+  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
+  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const isAdmin = Boolean(suite?.is_admin);
+
+  list.replaceChildren();
+  footer.replaceChildren();
+
+  if (!apps.length && !wakeOrigin) {
+    btn.hidden = true;
+    return;
+  }
+
+  for (const app of apps) {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.className = "suite-app-link";
+    a.href = app.url;
+    if (app.current) a.setAttribute("aria-current", "page");
+
+    const dot = document.createElement("span");
+    dot.className = "suite-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+
+    const name = document.createElement("span");
+    name.className = "suite-app-name";
+    name.textContent = app.name || app.key;
+
+    a.append(dot, name);
+    if (app.current) {
+      const check = document.createElement("span");
+      check.className = "suite-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      a.append(check);
+    }
+    li.append(a);
+    list.append(li);
+  }
+
+  if (wakeOrigin) {
+    const hubLink = document.createElement("a");
+    hubLink.className = "suite-footer-link";
+    hubLink.href = wakeOrigin;
+    hubLink.textContent = "Wake Hub ↗";
+    footer.append(hubLink);
+
+    if (isAdmin) {
+      const adminLink = document.createElement("a");
+      adminLink.className = "suite-footer-link";
+      adminLink.href = `${wakeOrigin}/admin`;
+      adminLink.textContent = "Manage Allowlists ↗";
+      footer.append(adminLink);
+    }
+    footer.hidden = false;
+  } else {
+    footer.hidden = true;
+  }
+
+  btn.hidden = false;
+}
 
 function showAuthView(errorMsg = "") {
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  const switcherBtn = $("suite-switcher-btn");
+  if (switcherBtn) switcherBtn.hidden = true;
   const errEl = $("auth-error");
   if (errorMsg) {
     errEl.textContent = errorMsg;
@@ -185,14 +686,14 @@ function renderGoogleButton() {
           body: { credential: res.credential },
         });
         state.user = data.user;
+        state.suite = data.suite || null;
         await enterApp();
       } catch (err) {
         showAuthView(err.message);
       }
     },
   });
-  window.google.accounts.id.renderButton(slot, {
-    theme: "outline",
+  mountGoogleSignInButton(slot, {
     size: "large",
     width: 300,
     shape: "rectangular",
@@ -210,7 +711,60 @@ function readBootConfig() {
   }
 }
 
+const VALID_TABS = ["overview", "holdings", "targets", "rebalance", "whatif"];
+const PRICING_MODE_STORAGE_KEY = "portfolio.pricingMode";
+
+function applyStateFromHash({ triggerRefresh = false } = {}) {
+  const hash = readHashState();
+  const nextTab = VALID_TABS.includes(hash.tab) ? hash.tab : "overview";
+  let nextPricing = state.pricingMode;
+  if (hash.pricing === "live" || hash.pricing === "statement") {
+    nextPricing = hash.pricing;
+  } else {
+    try {
+      const savedMode = localStorage.getItem(PRICING_MODE_STORAGE_KEY);
+      if (savedMode === "live" || savedMode === "statement") nextPricing = savedMode;
+    } catch {
+      /* ignore */
+    }
+  }
+  const pricingChanged = nextPricing !== state.pricingMode;
+  state.pricingMode = nextPricing;
+  updatePricingButtons();
+  setActiveTab(nextTab, { syncHash: false });
+  if (triggerRefresh && pricingChanged && state.user) {
+    refreshOverview();
+  }
+}
+
+function wireSharedShortcuts({ onTabIndex, focusSearch }) {
+  const pop = document.getElementById("shortcuts-popover");
+  document.addEventListener("keydown", (e) => {
+    if ($("app-shell")?.hidden) return;
+    if (document.querySelector("dialog:modal")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+
+    if (e.key === "?") {
+      e.preventDefault();
+      if (pop?.togglePopover) pop.togglePopover();
+      else pop?.classList.toggle(":popover-open");
+      return;
+    }
+    if (e.key === "/" && typeof focusSearch === "function") {
+      e.preventDefault();
+      focusSearch();
+      return;
+    }
+    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
+      e.preventDefault();
+      onTabIndex(Number(e.key) - 1);
+    }
+  });
+}
+
 async function bootstrap() {
+  initSuiteSwitcherFallbacks();
   wireDialogFallbacks();
   wireTopbarAndTabs();
   wireHoldingsAndImport();
@@ -218,6 +772,26 @@ async function bootstrap() {
   wireRebalanceControls();
   wireWhatIfControls();
   wireAdvisorSidebar();
+
+  applyStateFromHash({ triggerRefresh: false });
+  window.addEventListener("hashchange", () => applyStateFromHash({ triggerRefresh: true }));
+  wireSharedShortcuts({
+    onTabIndex: (idx) => {
+      const target = VALID_TABS[idx];
+      if (target) setActiveTab(target);
+    },
+    focusSearch: () => {
+      const searchIn = $("holdings-search");
+      if (searchIn && state.overview?.accounts?.length) {
+        if (state.activeTab !== "holdings") setActiveTab("holdings");
+        searchIn.focus();
+        searchIn.select();
+      } else {
+        setAdvisorOpen(true);
+        $("advisor-input")?.focus();
+      }
+    },
+  });
 
   state.config = readBootConfig();
   if (!state.config) {
@@ -231,6 +805,11 @@ async function bootstrap() {
   try {
     const me = await api("/api/me");
     state.user = me.user;
+    state.suite = me.suite || {
+      suite_apps: me.suite_apps || [],
+      wake_origin: me.wake_origin || "",
+      is_admin: Boolean(me.is_admin),
+    };
     await enterApp();
   } catch {
     showAuthView();
@@ -241,24 +820,43 @@ async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
   $("user-pill").textContent = state.user.email;
+  renderSuiteSwitcher(state.suite);
   await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
+  if (state.activeTab === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
+    runWhatIfAnalysis(false);
+  }
 }
 
 // ── Topbar & Tabs ─────────────────────────────────────────────────────────────
 
-function setActiveTab(tabName) {
-  state.activeTab = tabName;
+function persistPricingMode(mode) {
+  state.pricingMode = mode;
+  try {
+    localStorage.setItem(PRICING_MODE_STORAGE_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+  updatePricingButtons();
+  writeHashState({ tab: state.activeTab, pricing: state.pricingMode }, { replace: true });
+}
+
+function setActiveTab(tabName, { syncHash = true, replace = false } = {}) {
+  const valid = VALID_TABS.includes(tabName) ? tabName : "overview";
+  state.activeTab = valid;
   const tabs = Array.from(document.querySelectorAll('.tabs-bar [role="tab"]'));
   for (const t of tabs) {
-    const selected = t.dataset.tab === tabName;
+    const selected = t.dataset.tab === valid;
     t.setAttribute("aria-selected", selected ? "true" : "false");
     if (selected) t.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  ["overview", "holdings", "targets", "rebalance", "whatif"].forEach((name) => {
+  VALID_TABS.forEach((name) => {
     const panel = $(`panel-${name}`);
-    if (panel) panel.hidden = name !== tabName;
+    if (panel) panel.hidden = name !== valid;
   });
-  if (tabName === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
+  if (syncHash) {
+    writeHashState({ tab: valid, pricing: state.pricingMode }, { replace });
+  }
+  if (valid === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
     runWhatIfAnalysis(false);
   }
 }
@@ -271,6 +869,7 @@ function wireTopbarAndTabs() {
         body: { email: state.config?.dev_bypass_email || "" },
       });
       state.user = data.user;
+      state.suite = data.suite || null;
       await enterApp();
     } catch (err) {
       showAuthView(err.message);
@@ -280,6 +879,7 @@ function wireTopbarAndTabs() {
   $("logout-btn").addEventListener("click", async () => {
     await api("/api/auth/logout", { method: "POST" });
     state.user = null;
+    state.suite = null;
     showAuthView();
   });
 
@@ -305,15 +905,13 @@ function wireTopbarAndTabs() {
 
   $("mode-statement-btn").addEventListener("click", async () => {
     if (state.pricingMode === "statement") return;
-    state.pricingMode = "statement";
-    updatePricingButtons();
+    persistPricingMode("statement");
     await refreshOverview();
   });
 
   $("mode-live-btn").addEventListener("click", async () => {
     if (state.pricingMode === "live") return;
-    state.pricingMode = "live";
-    updatePricingButtons();
+    persistPricingMode("live");
     await refreshOverview();
   });
 
@@ -322,11 +920,10 @@ function wireTopbarAndTabs() {
     btn.disabled = true;
     btn.textContent = "Refreshing...";
     try {
-      state.pricingMode = "live";
-      updatePricingButtons();
+      persistPricingMode("live");
       state.overview = await api("/api/portfolio/refresh-prices?include_analytics=true", { method: "POST" });
       renderAllFromOverview();
-      showToast("Refreshed delayed quotes & 3-year return analytics.");
+      showToast("Refreshed delayed quotes & 3-year return analytics.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -335,11 +932,14 @@ function wireTopbarAndTabs() {
     }
   });
 
+  $("print-overview-btn")?.addEventListener("click", () => window.print());
+  $("print-rebalance-btn")?.addEventListener("click", () => window.print());
+
   $("seed-demo-btn").addEventListener("click", async () => {
     try {
       await api("/api/demo/seed", { method: "POST" });
       await refreshOverview();
-      showToast("Loaded sample portfolio (Fidelity Brokerage, Roth IRA, and 401k).");
+      showToast("Loaded sample portfolio (Fidelity Brokerage, Roth IRA, and 401k).", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -351,16 +951,20 @@ function wireTopbarAndTabs() {
       state.rebalancePreview = null;
       state.whatifResult = null;
       await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios()]);
-      showToast("Cleared sample portfolio. Ready for your real statements!");
+      showToast("Cleared sample portfolio. Ready for your real statements!", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
   $("reset-all-data-btn").addEventListener("click", async () => {
-    if (!confirm("Remove all accounts, snapshots, rebalance checklists, and saved What-If scenarios? (Your Targets & Policy settings will be kept.)")) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: "Reset all portfolio data?",
+      body: "This removes all accounts, snapshots, rebalance checklists, and saved What-If scenarios. Your Targets & Policy settings will be kept.",
+      confirmLabel: "Reset All Data",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api("/api/portfolio/clear", { method: "POST", body: { scope: "all" } });
       state.rebalancePreview = null;
@@ -372,54 +976,110 @@ function wireTopbarAndTabs() {
     }
   });
 
-  $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
 }
 
-function setAdvisorOpen(open) {
-  state.advisorOpen = open;
-  $("advisor-sidebar").hidden = !open;
-  const resizer = $("advisor-resizer");
-  if (resizer) resizer.hidden = !open;
-  $("workspace-layout").classList.toggle("advisor-open", open);
-  $("toggle-advisor-btn").setAttribute("aria-expanded", open ? "true" : "false");
+let advisorSplitPane = null;
+
+function setAdvisorOpen(open, opts) {
+  advisorSplitPane?.setAdvisorOpen(open, opts);
 }
 
-function wireAdvisorResizer() {
-  const layout = $("workspace-layout");
-  const resizer = $("advisor-resizer");
-  if (!layout || !resizer) return;
+function wireAdvisorSplitPane(appPrefix) {
+  const layout = document.getElementById("workspace-layout");
+  const resizer = document.getElementById("advisor-resizer");
+  const toggleBtn = document.getElementById("toggle-advisor-btn");
+  const scrim = document.getElementById("advisor-scrim");
+  if (!layout || !resizer) return { setAdvisorOpen() {} };
 
-  const STORAGE_KEY = "portfolio.advisorWidthPx";
-  const applyWidth = (px) => {
-    const maxW = Math.max(420, Math.floor(window.innerWidth * 0.72));
-    const clamped = Math.max(340, Math.min(maxW, Math.round(px)));
+  const WIDTH_KEY = `${appPrefix}.advisorWidthPx`;
+  const OPEN_KEY = `${appPrefix}.advisorOpen`;
+  const MOBILE_BP = 960;
+  const MIN_W = 340;
+  const isMobile = () => window.innerWidth <= MOBILE_BP;
+
+  const getMaxW = () =>
+    Math.max(460, Math.min(Math.floor(window.innerWidth * 0.72), window.innerWidth - 360));
+
+  const applyWidth = (px, { persist = false } = {}) => {
+    const maxW = getMaxW();
+    const clamped = Math.max(MIN_W, Math.min(maxW, Math.round(px)));
     layout.style.setProperty("--advisor-width", `${clamped}px`);
+    resizer.setAttribute("aria-valuemin", String(MIN_W));
+    resizer.setAttribute("aria-valuemax", String(maxW));
+    resizer.setAttribute("aria-valuenow", String(clamped));
+    if (persist) {
+      try {
+        localStorage.setItem(WIDTH_KEY, String(clamped));
+      } catch {
+        /* ignore */
+      }
+    }
     return clamped;
   };
 
+  const resetWidth = () => {
+    layout.style.removeProperty("--advisor-width");
+    try {
+      localStorage.removeItem(WIDTH_KEY);
+    } catch {
+      /* ignore */
+    }
+    const computed = Math.round(document.getElementById("advisor-pane")?.getBoundingClientRect().width || 520);
+    resizer.setAttribute("aria-valuemax", String(getMaxW()));
+    resizer.setAttribute("aria-valuenow", String(computed));
+  };
+
+  const syncScrim = (open) => {
+    if (scrim) scrim.hidden = !(open && isMobile());
+  };
+
+  const setOpen = (open, { persist = true } = {}) => {
+    const next = Boolean(open);
+    state.advisorOpen = next;
+    layout.classList.toggle("advisor-collapsed", !next);
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    syncScrim(next);
+    if (persist && !isMobile()) {
+      try {
+        localStorage.setItem(OPEN_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  // Restore saved width & open state (default closed on <=960px mobile so dashboard is visible first)
   try {
-    const saved = parseInt(localStorage.getItem(STORAGE_KEY) || "", 10);
-    if (Number.isFinite(saved) && saved >= 340) applyWidth(saved);
+    const savedW = parseInt(localStorage.getItem(WIDTH_KEY) || "", 10);
+    if (Number.isFinite(savedW) && savedW >= MIN_W) applyWidth(savedW);
+    const savedOpen = localStorage.getItem(OPEN_KEY);
+    if (isMobile()) {
+      setOpen(false, { persist: false });
+    } else if (savedOpen === "0") {
+      setOpen(false, { persist: false });
+    } else {
+      setOpen(true, { persist: false });
+    }
   } catch {
-    /* ignore storage failures */
+    setOpen(!isMobile(), { persist: false });
   }
 
+  // Pointer drag (with pointercancel cleanup)
   let dragging = false;
   resizer.addEventListener("pointerdown", (e) => {
+    if (isMobile() || e.button !== 0) return;
     dragging = true;
     resizer.classList.add("dragging");
     resizer.setPointerCapture(e.pointerId);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
   });
-
   resizer.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const rect = layout.getBoundingClientRect();
     applyWidth(e.clientX - rect.left);
   });
-
   const endDrag = (e) => {
     if (!dragging) return;
     dragging = false;
@@ -431,26 +1091,77 @@ function wireAdvisorResizer() {
     } catch {
       /* ignore */
     }
-    const cur = parseInt(getComputedStyle(layout).getPropertyValue("--advisor-width"), 10);
-    if (Number.isFinite(cur) && cur >= 340) {
-      try {
-        localStorage.setItem(STORAGE_KEY, String(cur));
-      } catch {
-        /* ignore */
-      }
-    }
+    const cur = parseInt(layout.style.getPropertyValue("--advisor-width"), 10);
+    if (Number.isFinite(cur) && cur >= MIN_W) applyWidth(cur, { persist: true });
   };
   resizer.addEventListener("pointerup", endDrag);
   resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", resetWidth);
 
-  resizer.addEventListener("dblclick", () => {
-    layout.style.removeProperty("--advisor-width");
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      /* ignore */
+  // Keyboard resize on separator
+  resizer.addEventListener("keydown", (e) => {
+    if (isMobile()) return;
+    const cur =
+      parseInt(layout.style.getPropertyValue("--advisor-width"), 10) ||
+      Math.round(document.getElementById("advisor-pane")?.getBoundingClientRect().width || 520);
+    const step = e.shiftKey ? 48 : 24;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      applyWidth(cur - step, { persist: true });
+    }
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      applyWidth(cur + step, { persist: true });
+    }
+    if (e.key === "Home") {
+      e.preventDefault();
+      applyWidth(MIN_W, { persist: true });
+    }
+    if (e.key === "End") {
+      e.preventDefault();
+      applyWidth(getMaxW(), { persist: true });
     }
   });
+
+  // Re-clamp on viewport resize & sync mobile scrim
+  window.addEventListener(
+    "resize",
+    () => {
+      const isOpen = !layout.classList.contains("advisor-collapsed");
+      syncScrim(isOpen);
+      if (isMobile()) return;
+      const inlineW = parseInt(layout.style.getPropertyValue("--advisor-width"), 10);
+      if (Number.isFinite(inlineW)) applyWidth(inlineW);
+    },
+    { passive: true },
+  );
+
+  // Scrim click, toggle button, Esc on mobile drawer, Cmd/Ctrl+. & outside-input `a`
+  toggleBtn?.addEventListener("click", () => {
+    setOpen(layout.classList.contains("advisor-collapsed"));
+  });
+  scrim?.addEventListener("click", () => setOpen(false, { persist: false }));
+
+  document.addEventListener("keydown", (e) => {
+    if ($("app-shell")?.hidden) return;
+    if (document.querySelector("dialog:modal")) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ".") {
+      e.preventDefault();
+      setOpen(layout.classList.contains("advisor-collapsed"));
+      return;
+    }
+    if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
+      setOpen(false, { persist: false });
+      toggleBtn?.focus();
+      return;
+    }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
+      e.preventDefault();
+      setOpen(layout.classList.contains("advisor-collapsed"));
+    }
+  });
+
+  return { setAdvisorOpen: setOpen, applyWidth, resetWidth };
 }
 
 function updatePricingButtons() {
@@ -483,11 +1194,18 @@ function renderAllFromOverview() {
   }
 
   renderOverviewTab();
+  renderHoldingsBucketFilterOptions();
+  populateQuickPasteAccountSelector();
   renderAccountsList();
   renderTargetsEditor();
   populatePolicyForm();
+  renderReviewCadenceBar();
   renderOutsideAssetsEditor();
   populateWhatIfSelectors();
+  populateTradeAccountSelector();
+  setSectionDirty("targets", false);
+  setSectionDirty("policy", false);
+  setSectionDirty("context", false);
 }
 
 function renderOverviewTab() {
@@ -601,7 +1319,7 @@ function renderOverviewTab() {
       ),
       el(
         "div",
-        { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Legacy attrition holdings" },
+        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Legacy attrition holdings" },
         el(
           "table",
           {},
@@ -625,11 +1343,11 @@ function renderOverviewTab() {
               el(
                 "tr",
                 {},
-                el("td", {}, el("strong", { textContent: lh.ticker }), el("span", { className: "muted", style: { marginLeft: "0.45rem", fontSize: "0.82rem" }, textContent: lh.accounts.join(", ") })),
-                el("td", { className: "num strong", textContent: fmtUsd(lh.value_usd) }),
-                el("td", { className: "num", textContent: fmtPct(lh.pct_of_total) }),
-                el("td", { className: "num text-ok", textContent: lh.unrealized_gain_usd != null ? fmtUsd(lh.unrealized_gain_usd, true) : "—" }),
-                el("td", {}, lh.daf_priority ? el("span", { className: "pill pill-ok", textContent: "DAF Priority" }) : el("span", { className: "muted", textContent: "Attrition-Only" })),
+                el("th", { scope: "row" }, el("strong", { textContent: lh.ticker }), el("span", { className: "muted", style: { marginLeft: "0.45rem", fontSize: "0.82rem", fontWeight: 400 }, textContent: lh.accounts.join(", ") })),
+                el("td", { className: "num strong", "data-label": "Value", textContent: fmtUsd(lh.value_usd) }),
+                el("td", { className: "num", "data-label": "% of Net Worth", textContent: fmtPct(lh.pct_of_total) }),
+                el("td", { className: "num text-ok", "data-label": "Unrealized Gain", textContent: lh.unrealized_gain_usd != null ? fmtUsd(lh.unrealized_gain_usd, true) : "—" }),
+                el("td", { "data-label": "DAF Priority" }, lh.daf_priority ? el("span", { className: "pill pill-ok", textContent: "DAF Priority" }) : el("span", { className: "muted", textContent: "Attrition-Only" })),
               ),
             ),
           ),
@@ -663,7 +1381,31 @@ function renderOverviewTab() {
       ? `Live delayed quotes (${ov.live_priced_count}/${ov.total_quoted_eligible} quoted positions refreshed)`
       : "Statement-verified balances") + baseNote;
 
-  renderAllocationBars($("overview-alloc-bars"), ov.allocations);
+  renderAllocationBars($("overview-alloc-bars"), ov.allocations, {
+    onAskAdvisor: (bucket) => {
+      openAdvisorWithPrompt(
+        `Analyze my ${bucket.name} allocation (currently ${fmtPct(bucket.actual_pct)} / ${fmtUsd(bucket.actual_usd)} vs target ${fmtPct(bucket.target_pct)}, drift ${fmtPct(bucket.drift_pct, true)} / ${fmtUsd(bucket.drift_usd, true)}). What is the most tax-efficient way to bring this bucket closer to target?`,
+      );
+    },
+  });
+  // Make leaf allocation bar rows clickable to jump straight to Holdings filtered by bucket
+  const allocRows = Array.from($("overview-alloc-bars").querySelectorAll(".alloc-bar-row"));
+  const leafByName = new Map((ov.leaf_allocations || []).map((b) => [b.name, b.id]));
+  allocRows.forEach((row) => {
+    const titleEl = row.querySelector(".alloc-bar-name strong");
+    const bId = titleEl ? leafByName.get(titleEl.textContent) : null;
+    if (bId && !row.classList.contains("is-parent")) {
+      row.classList.add("clickable");
+      row.title = `Click to view ${titleEl.textContent} holdings`;
+      row.addEventListener("click", () => {
+        state.holdingsFilter.bucketId = bId;
+        const sel = $("holdings-bucket-filter");
+        if (sel) sel.value = bId;
+        setActiveTab("holdings");
+        renderAccountsList();
+      });
+    }
+  });
   renderDonutChart($("overview-donut"), ov.leaf_allocations, ov.allocation_base_usd || ov.total_value_usd);
   renderTaxBucketsBar($("overview-tax-buckets"), ov.tax_buckets);
 
@@ -821,10 +1563,276 @@ function wireHoldingsAndImport() {
     const px = parseFloat($("hld-price").value);
     if (Number.isFinite(sh) && Number.isFinite(px) && sh > 0 && px > 0) {
       $("hld-value").value = (sh * px).toFixed(2);
+      return true;
     }
+    return false;
   };
   $("hld-shares").addEventListener("input", syncVal);
   $("hld-price").addEventListener("input", syncVal);
+
+  // Stage 3: Ticker auto-lookup on blur & explicit Lookup button (non-blocking)
+  const runTickerLookup = async ({ force = false } = {}) => {
+    const tickerEl = $("hld-ticker");
+    const statusEl = $("hld-lookup-status");
+    const lookupBtn = $("hld-lookup-btn");
+    const raw = (tickerEl?.value || "").trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, "");
+    if (!raw) {
+      if (statusEl) statusEl.textContent = "";
+      return;
+    }
+    if (!force) {
+      if ($("hld-is-cash")?.checked) return;
+      if (raw === state.lastLookupTicker) return;
+      if ($("hld-name").value.trim() && $("hld-price").value.trim()) return;
+    }
+    state.lastLookupTicker = raw;
+    if (statusEl) statusEl.textContent = `Looking up ${raw}...`;
+    if (lookupBtn) lookupBtn.disabled = true;
+    try {
+      const data = await api(`/api/market/quote?ticker=${encodeURIComponent(raw)}`);
+      if (!data.available) {
+        if (statusEl) statusEl.textContent = data.error || `No quote found for ${raw} — enter manually.`;
+        return;
+      }
+      const updatedFields = [];
+      if (data.name && (force || !$("hld-name").value.trim())) {
+        $("hld-name").value = data.name;
+        updatedFields.push($("hld-name"));
+      }
+      if (data.price_usd != null && Number.isFinite(Number(data.price_usd)) && (force || !$("hld-price").value.trim())) {
+        $("hld-price").value = String(data.price_usd);
+        updatedFields.push($("hld-price"));
+        if (syncVal()) {
+          updatedFields.push($("hld-value"));
+        }
+      }
+      updatedFields.forEach((field) => flashAutofilled(field));
+      const parts = [];
+      if (data.price_usd != null) parts.push(`$${Number(data.price_usd).toFixed(2)}`);
+      if (data.source) parts.push(`via ${data.source}`);
+      if (statusEl) {
+        statusEl.textContent = parts.length ? `Filled ${raw} (${parts.join(" ")})` : `Matched ${raw}`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Lookup unavailable (${err.message})`;
+    } finally {
+      if (lookupBtn) lookupBtn.disabled = false;
+    }
+  };
+
+  $("hld-ticker")?.addEventListener("blur", () => {
+    void runTickerLookup({ force: false });
+  });
+  $("hld-lookup-btn")?.addEventListener("click", () => {
+    void runTickerLookup({ force: true });
+  });
+  $("hld-ticker")?.addEventListener("paste", (e) => {
+    const text = e.clipboardData?.getData("text/plain") || "";
+    const html = e.clipboardData?.getData("text/html") || "";
+    if (!text.includes("\t") && !/\s+\$?[\d,]/.test(text) && !html.includes("<table")) return;
+    const rows = parseQuickPasteRows(text, html);
+    if (rows.length > 0) {
+      e.preventDefault();
+      prefillHoldingModalFromRow(rows[0]);
+      if ($("hld-quick-status")) {
+        $("hld-quick-status").textContent =
+          rows.length > 1
+            ? `Prefilled 1st of ${rows.length} pasted rows — use Holdings → Quick Paste to stage all rows.`
+            : "Prefilled holding fields from pasted row.";
+      }
+    }
+  });
+
+  // Stage 3: Screenshot paste / drop / upload inside #holding-dialog
+  const holdingDialog = $("holding-dialog");
+  const hldQuickZone = $("hld-quick-zone");
+  const hldShotInput = $("hld-shot-input");
+  const handleHoldingModalScreenshot = async (file) => {
+    if (!file) return;
+    const statusEl = $("hld-quick-status");
+    const shotBtn = $("hld-shot-btn");
+    if (statusEl) statusEl.textContent = `Extracting holding from ${file.name || "screenshot"}...`;
+    if (shotBtn) shotBtn.disabled = true;
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("stage", "false");
+      form.append("mode", "single");
+      const data = await api("/api/holdings/extract-screenshot", { method: "POST", body: form });
+      const holdings = data.extracted?.holdings || [];
+      if (!holdings.length) {
+        if (statusEl) statusEl.textContent = "No holdings detected in screenshot — enter manually.";
+        showToast("No holdings detected in screenshot.", true);
+        return;
+      }
+      prefillHoldingModalFromRow(holdings[0]);
+      const msg =
+        holdings.length > 1
+          ? `Prefilled 1st of ${holdings.length} holdings (${data.model}) — use Holdings → Quick Paste to stage all rows.`
+          : `Prefilled from screenshot (${data.model}). Review and click Save Holding.`;
+      if (statusEl) statusEl.textContent = msg;
+      showToast(msg, { tone: "ok" });
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message;
+      showToast(err.message, true);
+    } finally {
+      if (shotBtn) shotBtn.disabled = false;
+    }
+  };
+
+  $("hld-shot-btn")?.addEventListener("click", () => hldShotInput?.click());
+  hldShotInput?.addEventListener("change", async () => {
+    const file = hldShotInput.files?.[0];
+    hldShotInput.value = "";
+    if (file) await handleHoldingModalScreenshot(file);
+  });
+  holdingDialog?.addEventListener("paste", async (e) => {
+    if (e.defaultPrevented) return;
+    const imgFile = extractClipboardImage(e.clipboardData);
+    if (!imgFile) return;
+    e.preventDefault();
+    await handleHoldingModalScreenshot(imgFile);
+  });
+  hldQuickZone?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    hldQuickZone.classList.add("dragover");
+  });
+  hldQuickZone?.addEventListener("dragleave", () => hldQuickZone.classList.remove("dragover"));
+  hldQuickZone?.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    hldQuickZone.classList.remove("dragover");
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => isImageFile(f));
+    if (file) await handleHoldingModalScreenshot(file);
+  });
+
+  // Stage 3: Quick Paste Rows / Screenshot panel in Holdings & Import
+  const qpBox = $("quick-paste-box");
+  const qpInput = $("quick-paste-input");
+  const qpStageBtn = $("quick-paste-stage-btn");
+  const qpShotBtn = $("quick-paste-shot-btn");
+  const qpShotInput = $("quick-paste-shot-input");
+
+  const updateQuickPastePreview = (rows) => {
+    state.quickPasteRows = rows;
+    const prevEl = $("quick-paste-preview");
+    if (qpStageBtn) qpStageBtn.disabled = rows.length === 0;
+    if (!prevEl) return;
+    if (!rows.length) {
+      prevEl.textContent = qpInput?.value.trim()
+        ? "Could not parse holding rows yet — try 'VTI 120 $34,200' or paste a brokerage table."
+        : "Paste rows or a screenshot to stage into Review & Confirm.";
+      return;
+    }
+    const total = rows.reduce((s, r) => s + Number(r.market_value_usd || 0), 0);
+    const sample = rows.slice(0, 4).map((r) => r.ticker || r.name).join(", ");
+    prevEl.textContent = `Ready to stage ${rows.length} holding(s) totaling ${fmtUsd(total)} (${sample}${rows.length > 4 ? ", ..." : ""})`;
+  };
+
+  const handleQuickPasteScreenshot = async (file) => {
+    if (!file) return;
+    const prevEl = $("quick-paste-preview");
+    if (prevEl) prevEl.textContent = `Extracting holdings from ${file.name || "screenshot"}...`;
+    if (qpShotBtn) qpShotBtn.disabled = true;
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("stage", "true");
+      form.append("mode", "table");
+      form.append("existing_account_id", $("quick-paste-account")?.value || "__new__");
+      const data = await api("/api/holdings/extract-screenshot", { method: "POST", body: form });
+      await refreshImports();
+      const count = data.extracted?.holdings?.length || 0;
+      if (prevEl) prevEl.textContent = `Staged ${count} holding(s) from screenshot — review & confirm below.`;
+      showToast(`Extracted and staged ${count} holding(s) from screenshot.`, { tone: "ok" });
+      const stagedCard = $("staged-imports-section")?.querySelector(".card");
+      if (stagedCard) {
+        stagedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        flashAutofilled(stagedCard);
+      }
+    } catch (err) {
+      if (prevEl) prevEl.textContent = err.message;
+      showToast(err.message, true);
+    } finally {
+      if (qpShotBtn) qpShotBtn.disabled = false;
+    }
+  };
+
+  qpInput?.addEventListener("input", () => {
+    updateQuickPastePreview(parseQuickPasteRows(qpInput.value, ""));
+  });
+  qpInput?.addEventListener("paste", async (e) => {
+    const html = e.clipboardData?.getData("text/html") || "";
+    const text = e.clipboardData?.getData("text/plain") || "";
+    if (html && /<table\b/i.test(html)) {
+      const rows = parseQuickPasteRows(text, html);
+      if (rows.length > 0) {
+        e.preventDefault();
+        qpInput.value = rows
+          .map((r) => [r.ticker || (r.is_cash ? "CASH" : ""), r.name, r.shares ?? "", r.market_value_usd ?? "", r.cost_basis_usd ?? ""].join("\t"))
+          .join("\n");
+        updateQuickPastePreview(rows);
+        flashAutofilled(qpInput);
+        return;
+      }
+    }
+    const imgFile = extractClipboardImage(e.clipboardData);
+    if (imgFile) {
+      e.preventDefault();
+      await handleQuickPasteScreenshot(imgFile);
+    }
+  });
+  qpShotBtn?.addEventListener("click", () => qpShotInput?.click());
+  qpShotInput?.addEventListener("change", async () => {
+    const file = qpShotInput.files?.[0];
+    qpShotInput.value = "";
+    if (file) await handleQuickPasteScreenshot(file);
+  });
+  qpBox?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    qpBox.classList.add("dragover");
+  });
+  qpBox?.addEventListener("dragleave", () => qpBox.classList.remove("dragover"));
+  qpBox?.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    qpBox.classList.remove("dragover");
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => isImageFile(f));
+    if (file) await handleQuickPasteScreenshot(file);
+  });
+  qpStageBtn?.addEventListener("click", async () => {
+    const rows = state.quickPasteRows.length ? state.quickPasteRows : parseQuickPasteRows(qpInput?.value || "", "");
+    if (!rows.length) {
+      showToast("Paste at least one holding row first.", true);
+      return;
+    }
+    const accId = $("quick-paste-account")?.value || "__new__";
+    const matchedAcc = (state.overview?.accounts || []).find((a) => a.id === accId);
+    qpStageBtn.disabled = true;
+    try {
+      await api("/api/imports/stage-rows", {
+        method: "POST",
+        body: {
+          existing_account_id: accId,
+          account_name: matchedAcc ? matchedAcc.name : "Quick Paste Import",
+          institution: matchedAcc ? matchedAcc.institution : "",
+          tax_bucket: matchedAcc ? matchedAcc.tax_bucket : "taxable",
+          source_label: "Quick Paste",
+          holdings: rows,
+        },
+      });
+      if (qpInput) qpInput.value = "";
+      updateQuickPastePreview([]);
+      await refreshImports();
+      showToast(`Staged ${rows.length} pasted holding(s) — review & confirm below.`, { tone: "ok" });
+      const stagedCard = $("staged-imports-section")?.querySelector(".card");
+      if (stagedCard) {
+        stagedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        flashAutofilled(stagedCard);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+      qpStageBtn.disabled = false;
+    }
+  });
 
   $("holding-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -864,7 +1872,63 @@ function wireHoldingsAndImport() {
     }
   });
 
-  $("cls-add-split-btn").addEventListener("click", () => addClassifySplitRow("", 0));
+  $("cls-add-split-btn").addEventListener("click", () => {
+    addClassifySplitRow("", 0);
+    updateClassifySumPill();
+  });
+
+  $("cls-normalize-btn")?.addEventListener("click", () => {
+    const inputs = Array.from($("cls-splits-rows").querySelectorAll(".cls-split-row input[type='number']"));
+    if (!inputs.length) return;
+    const vals = inputs.map((inp) => Math.max(0, parseFloat(inp.value) || 0));
+    const total = vals.reduce((a, b) => a + b, 0);
+    if (total <= 0) {
+      const equal = Math.floor((1000 / inputs.length)) / 10;
+      let rem = 100;
+      inputs.forEach((inp, idx) => {
+        const v = idx === inputs.length - 1 ? Math.round(rem * 10) / 10 : equal;
+        inp.value = String(v);
+        rem -= v;
+      });
+    } else {
+      let running = 0;
+      inputs.forEach((inp, idx) => {
+        if (idx === inputs.length - 1) {
+          inp.value = String(Math.max(0, Math.round((100 - running) * 10) / 10));
+        } else {
+          const scaled = Math.round((vals[idx] / total) * 1000) / 10;
+          inp.value = String(scaled);
+          running += scaled;
+        }
+      });
+    }
+    updateClassifySumPill();
+  });
+
+  $("holdings-search")?.addEventListener("input", () => {
+    state.holdingsFilter.q = $("holdings-search").value.trim().toLowerCase();
+    renderAccountsList();
+  });
+  $("holdings-bucket-filter")?.addEventListener("change", () => {
+    state.holdingsFilter.bucketId = $("holdings-bucket-filter").value;
+    renderAccountsList();
+  });
+  $("holdings-flag-filter")?.addEventListener("change", () => {
+    state.holdingsFilter.flag = $("holdings-flag-filter").value;
+    renderAccountsList();
+  });
+  $("holdings-sort")?.addEventListener("change", () => {
+    state.holdingsFilter.sort = $("holdings-sort").value;
+    renderAccountsList();
+  });
+  $("holdings-filter-clear")?.addEventListener("click", () => {
+    state.holdingsFilter = { q: "", bucketId: "", flag: "", sort: "value_desc" };
+    if ($("holdings-search")) $("holdings-search").value = "";
+    if ($("holdings-bucket-filter")) $("holdings-bucket-filter").value = "";
+    if ($("holdings-flag-filter")) $("holdings-flag-filter").value = "";
+    if ($("holdings-sort")) $("holdings-sort").value = "value_desc";
+    renderAccountsList();
+  });
 
   $("classify-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -898,6 +1962,435 @@ function wireHoldingsAndImport() {
       showToast(err.message, true);
     }
   });
+}
+
+function isImageFile(file) {
+  if (!file) return false;
+  if ((file.type || "").startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(file.name || "");
+}
+
+function extractClipboardImage(clipboardData) {
+  if (!clipboardData) return null;
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (item.kind === "file" && (item.type || "").startsWith("image/")) {
+      const f = item.getAsFile();
+      if (f) return f;
+    }
+  }
+  for (const f of Array.from(clipboardData.files || [])) {
+    if (isImageFile(f)) return f;
+  }
+  return null;
+}
+
+const CASH_TICKER_SET = new Set([
+  "CASH",
+  "SPAXX",
+  "FDRXX",
+  "FZFXX",
+  "VMFXX",
+  "VMMXX",
+  "SWVXX",
+  "SNAXX",
+  "TTTXX",
+  "CORE",
+  "USD",
+  "MMF",
+]);
+
+function parseDollarNum(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!s || /^[-—]+$/.test(s)) return null;
+  const neg = /^\(.*\)$/.test(s) || s.startsWith("-");
+  const cleaned = s.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const n = parseFloat(cleaned);
+  if (!Number.isFinite(n)) return null;
+  return neg ? -n : n;
+}
+
+function splitDelimitedLine(line, sep) {
+  if (sep === "\t") return line.split("\t").map((c) => c.trim());
+  const out = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function finalizeParsedHolding(rec) {
+  const rawTicker = String(rec.ticker || "").trim();
+  const rawName = String(rec.name || "").trim();
+  const rawCombined = `${rawTicker} ${rawName}`.trim();
+  if (/^(account\s+|portfolio\s+|grand\s+)?(total|subtotal)s?\b|pending\s+activity/i.test(rawCombined)) {
+    return null;
+  }
+
+  const ticker = rawTicker
+    .toUpperCase()
+    .replace(/[^A-Z0-9.\-]/g, "")
+    .slice(0, 16);
+  let name = rawName.slice(0, 160);
+  const shares = rec.shares != null && Number.isFinite(Number(rec.shares)) ? Number(rec.shares) : null;
+  let price = rec.price_usd != null && Number.isFinite(Number(rec.price_usd)) ? Number(rec.price_usd) : null;
+  let value = rec.market_value_usd != null && Number.isFinite(Number(rec.market_value_usd)) ? Number(rec.market_value_usd) : null;
+  const basis = rec.cost_basis_usd != null && Number.isFinite(Number(rec.cost_basis_usd)) ? Number(rec.cost_basis_usd) : null;
+
+  if (value === null && shares !== null && price !== null) {
+    value = Math.round(shares * price * 100) / 100;
+  }
+  if (value === null && basis !== null) {
+    value = Math.round(basis * 100) / 100;
+  }
+  if (price === null && value !== null && shares !== null && shares > 0) {
+    price = Math.round((value / shares) * 10000) / 10000;
+  }
+  if (value === null || !Number.isFinite(value)) return null;
+  if (!ticker && !name) return null;
+
+  const lower = `${ticker} ${name}`.toLowerCase();
+  const isCash =
+    Boolean(rec.is_cash) ||
+    CASH_TICKER_SET.has(ticker) ||
+    /\b(cash|money market|settlement fund|sweep)\b/i.test(lower);
+  if (!name) name = isCash ? ticker || "Cash / Money Market" : ticker;
+
+  return {
+    ticker,
+    name,
+    shares,
+    price_usd: price,
+    market_value_usd: Math.round(value * 100) / 100,
+    cost_basis_usd: basis !== null ? Math.round(basis * 100) / 100 : null,
+    is_cash: isCash,
+    has_short_term_lots: Boolean(rec.has_short_term_lots),
+  };
+}
+
+function parseTableMatrix(matrix) {
+  const cleanRows = matrix
+    .map((r) => r.map((c) => String(c || "").replace(/\s+/g, " ").trim()))
+    .filter((r) => r.some((c) => c.length > 0));
+  if (!cleanRows.length) return [];
+
+  const headerIdx = cleanRows.findIndex((row) =>
+    row.some((c) => /^(symbol|ticker|security|description|quantity|shares|current value|market value|cost basis)$/i.test(c)),
+  );
+  let colMap = null;
+  let dataRows = cleanRows;
+  if (headerIdx !== -1 && cleanRows.length > headerIdx + 1) {
+    const hdr = cleanRows[headerIdx].map((h) => h.toLowerCase());
+    colMap = {
+      ticker: hdr.findIndex((h) => /symbol|ticker/.test(h)),
+      name: hdr.findIndex((h) => /desc|name|security|holding/.test(h)),
+      shares: hdr.findIndex((h) => /qty|quant|share/.test(h)),
+      price: hdr.findIndex((h) => /price|last/.test(h) && !/cost|avg/.test(h)),
+      value: hdr.findIndex((h) => /value|balance|amount|market/.test(h) && !/cost|gain/.test(h)),
+      basis: hdr.findIndex((h) => /cost|basis/.test(h) && !/per|avg|share/.test(h)),
+    };
+    dataRows = cleanRows.slice(headerIdx + 1);
+  }
+
+  const parsed = [];
+  for (const row of dataRows) {
+    if (colMap) {
+      const tickerRaw = colMap.ticker >= 0 ? row[colMap.ticker] : "";
+      const nameRaw = colMap.name >= 0 ? row[colMap.name] : "";
+      const shares = colMap.shares >= 0 ? parseDollarNum(row[colMap.shares]) : null;
+      const price = colMap.price >= 0 ? parseDollarNum(row[colMap.price]) : null;
+      const value = colMap.value >= 0 ? parseDollarNum(row[colMap.value]) : null;
+      const basis = colMap.basis >= 0 ? parseDollarNum(row[colMap.basis]) : null;
+      const item = finalizeParsedHolding({
+        ticker: tickerRaw,
+        name: nameRaw,
+        shares,
+        price_usd: price,
+        market_value_usd: value,
+        cost_basis_usd: basis,
+      });
+      if (item) parsed.push(item);
+      continue;
+    }
+
+    // Positional fallback for headerless TSV/CSV tables
+    if (row.length >= 2) {
+      const first = row[0];
+      const maybeTicker = /^[A-Za-z][A-Za-z0-9.\-]{0,11}$/.test(first) ? first : "";
+      const nums = [];
+      let textName = "";
+      for (let i = maybeTicker ? 1 : 0; i < row.length; i += 1) {
+        const cell = row[i];
+        if (!cell) continue;
+        const n = parseDollarNum(cell);
+        if (n !== null && /^[\s$+\-().,0-9%]+$/.test(cell)) {
+          if (!cell.includes("%")) nums.push({ val: n, hasDollar: cell.includes("$") });
+        } else if (!textName) {
+          textName = cell;
+        }
+      }
+      let shares = null;
+      let price = null;
+      let value = null;
+      let basis = null;
+      if (nums.length === 1) {
+        value = nums[0].val;
+      } else if (nums.length === 2) {
+        if (!nums[0].hasDollar && nums[1].hasDollar) {
+          shares = nums[0].val;
+          value = nums[1].val;
+        } else {
+          shares = nums[0].val;
+          value = nums[1].val;
+        }
+      } else if (nums.length === 3) {
+        shares = nums[0].val;
+        if (Math.abs(nums[0].val * nums[1].val - nums[2].val) <= Math.max(2, nums[2].val * 0.03)) {
+          price = nums[1].val;
+          value = nums[2].val;
+        } else {
+          value = nums[1].val;
+          basis = nums[2].val;
+        }
+      } else if (nums.length >= 4) {
+        shares = nums[0].val;
+        price = nums[1].val;
+        value = nums[2].val;
+        basis = nums[3].val;
+      }
+      const item = finalizeParsedHolding({
+        ticker: maybeTicker,
+        name: textName || (!maybeTicker ? first : ""),
+        shares,
+        price_usd: price,
+        market_value_usd: value,
+        cost_basis_usd: basis,
+      });
+      if (item) parsed.push(item);
+    }
+  }
+  return parsed;
+}
+
+function parseNaturalHoldingLine(rawLine) {
+  const line = String(rawLine || "").trim();
+  if (!line) return null;
+
+  let working = line;
+  const isCash = /\b(cash|money market|settlement)\b/i.test(working);
+  let costBasis = null;
+  let price = null;
+  let shares = null;
+
+  // Extract explicit cost/basis: "cost $15,000" or "basis 15000"
+  const basisMatch = working.match(/\b(?:cost(?:\s+basis)?|basis)\s*[:=]?\s*\$?([\d,]+(?:\.\d+)?)/i);
+  if (basisMatch) {
+    costBasis = parseDollarNum(basisMatch[1]);
+    working = working.replace(basisMatch[0], " ");
+  }
+
+  // Extract explicit "@ $285.00" or "at $285"
+  const priceMatch = working.match(/(?:@|\bat\b)\s*\$?([\d,]+(?:\.\d+)?)/i);
+  if (priceMatch) {
+    price = parseDollarNum(priceMatch[1]);
+    working = working.replace(priceMatch[0], " ");
+  }
+
+  // Extract explicit "50 shares" / "50 sh" / "50 qty"
+  const sharesMatch = working.match(/\b([\d,]+(?:\.\d+)?)\s*(?:shares?|shs?|qty)\b/i);
+  if (sharesMatch) {
+    shares = parseDollarNum(sharesMatch[1]);
+    working = working.replace(sharesMatch[0], " ");
+  }
+
+  // Extract ticker in parentheses like "Vanguard Total Bond (BND)" or leading ticker token
+  let ticker = "";
+  let name = "";
+  const parenTicker = working.match(/\(([A-Za-z][A-Za-z0-9.\-]{0,11})\)/);
+  if (parenTicker) {
+    ticker = parenTicker[1].toUpperCase();
+    working = working.replace(parenTicker[0], " ");
+  }
+
+  const tokens = working.trim().split(/\s+/).filter(Boolean);
+  const dollarVals = [];
+  const bareNums = [];
+  const words = [];
+
+  for (const tok of tokens) {
+    if (!ticker && /^[A-Za-z][A-Za-z0-9.\-]{0,10}$/.test(tok) && !/^(cash|shares?|cost|basis|value|val)$/i.test(tok)) {
+      ticker = tok.toUpperCase();
+      continue;
+    }
+    if (/^\$[\d,]+(?:\.\d+)?$/.test(tok)) {
+      const n = parseDollarNum(tok);
+      if (n !== null) dollarVals.push(n);
+      continue;
+    }
+    if (/^[\d,]+(?:\.\d+)?$/.test(tok)) {
+      const n = parseDollarNum(tok);
+      if (n !== null) bareNums.push(n);
+      continue;
+    }
+    if (!/^(cash|value|val|usd)$/i.test(tok)) {
+      words.push(tok);
+    }
+  }
+
+  if (words.length) name = words.join(" ");
+
+  let marketValue = null;
+  if (dollarVals.length >= 1) {
+    marketValue = dollarVals[0];
+    if (dollarVals.length >= 2 && costBasis === null) {
+      costBasis = dollarVals[1];
+    }
+  }
+  if (shares === null && bareNums.length >= 1) {
+    if (marketValue !== null || price !== null || costBasis !== null) {
+      shares = bareNums[0];
+      if (bareNums.length >= 2 && price === null && marketValue === null) {
+        marketValue = bareNums[1];
+      }
+    } else if (bareNums.length >= 2) {
+      shares = bareNums[0];
+      marketValue = bareNums[1];
+    } else {
+      marketValue = bareNums[0];
+    }
+  }
+
+  return finalizeParsedHolding({
+    ticker,
+    name,
+    shares,
+    price_usd: price,
+    market_value_usd: marketValue,
+    cost_basis_usd: costBasis,
+    is_cash: isCash,
+  });
+}
+
+function parseQuickPasteRows(text, html = "") {
+  if (html && /<table\b/i.test(html)) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const table = doc.querySelector("table");
+      if (table) {
+        const matrix = Array.from(table.querySelectorAll("tr")).map((tr) =>
+          Array.from(tr.querySelectorAll("th, td")).map((cell) => cell.textContent || ""),
+        );
+        const fromHtml = parseTableMatrix(matrix);
+        if (fromHtml.length > 0) return fromHtml;
+      }
+    } catch {
+      /* fall through to plain text */
+    }
+  }
+
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return [];
+
+  if (lines.some((l) => l.includes("\t"))) {
+    const matrix = lines.map((l) => splitDelimitedLine(l, "\t"));
+    const fromTsv = parseTableMatrix(matrix);
+    if (fromTsv.length > 0) return fromTsv;
+  }
+
+  const csvLikely = lines.every((l) => {
+    const cols = splitDelimitedLine(l, ",");
+    return cols.length >= 3;
+  });
+  if (csvLikely) {
+    const matrix = lines.map((l) => splitDelimitedLine(l, ","));
+    const fromCsv = parseTableMatrix(matrix);
+    if (fromCsv.length > 0) return fromCsv;
+  }
+
+  const out = [];
+  for (const line of lines) {
+    if (line.includes("\t") || splitDelimitedLine(line, ",").length >= 3) {
+      const sep = line.includes("\t") ? "\t" : ",";
+      const sub = parseTableMatrix([splitDelimitedLine(line, sep)]);
+      if (sub.length) {
+        out.push(...sub);
+        continue;
+      }
+    }
+    const parsed = parseNaturalHoldingLine(line);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function populateQuickPasteAccountSelector() {
+  const sel = $("quick-paste-account");
+  if (!sel) return;
+  const prev = sel.value || "__new__";
+  sel.replaceChildren(el("option", { value: "__new__", textContent: "+ New Account (Quick Paste)" }));
+  for (const acc of state.overview?.accounts || []) {
+    sel.append(
+      el("option", {
+        value: acc.id,
+        textContent: `${acc.name}${acc.account_mask ? ` (${acc.account_mask})` : ""}`,
+      }),
+    );
+  }
+  if (Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+function prefillHoldingModalFromRow(row) {
+  if (!row) return;
+  const filled = [];
+  if (row.ticker) {
+    $("hld-ticker").value = row.ticker;
+    state.lastLookupTicker = row.ticker;
+    filled.push($("hld-ticker"));
+  }
+  if (row.name) {
+    $("hld-name").value = row.name;
+    filled.push($("hld-name"));
+  }
+  if (row.shares != null && Number.isFinite(Number(row.shares))) {
+    $("hld-shares").value = String(row.shares);
+    filled.push($("hld-shares"));
+  }
+  if (row.price_usd != null && Number.isFinite(Number(row.price_usd))) {
+    $("hld-price").value = String(row.price_usd);
+    filled.push($("hld-price"));
+  }
+  if (row.market_value_usd != null && Number.isFinite(Number(row.market_value_usd))) {
+    $("hld-value").value = String(row.market_value_usd);
+    filled.push($("hld-value"));
+  }
+  if (row.cost_basis_usd != null && Number.isFinite(Number(row.cost_basis_usd))) {
+    $("hld-basis").value = String(row.cost_basis_usd);
+    filled.push($("hld-basis"));
+  }
+  if (row.is_cash != null) {
+    $("hld-is-cash").checked = Boolean(row.is_cash);
+  }
+  if (row.has_short_term_lots != null) {
+    $("hld-short-term").checked = Boolean(row.has_short_term_lots);
+  }
+  filled.forEach((field) => flashAutofilled(field));
 }
 
 async function handleStatementUpload(file) {
@@ -1060,17 +2553,50 @@ function renderStagedImports() {
     // Editable Review & Confirm screen for ready accounts
     const accounts = payload.accounts || [];
     if (accounts.length > 0) {
+      const draftStatusEl = el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: "" });
+      const purgeChk = el("input", { type: "checkbox", checked: imp.delete_raw_on_commit });
+      let saveDraftTimer = null;
+      const scheduleSaveDraft = () => {
+        draftStatusEl.textContent = "Saving draft...";
+        window.clearTimeout(saveDraftTimer);
+        saveDraftTimer = window.setTimeout(async () => {
+          try {
+            await api(`/api/imports/${imp.id}`, {
+              method: "PATCH",
+              body: {
+                parsed_payload: payload,
+                delete_raw_on_commit: purgeChk.checked,
+              },
+            });
+            draftStatusEl.textContent = "Draft saved";
+          } catch {
+            draftStatusEl.textContent = "Draft save failed";
+          }
+        }, 450);
+      };
+
+      const commitBtn = el("button", {
+        type: "button",
+        className: "btn btn-primary",
+      });
+
+      const updateCommitBtn = () => {
+        const includedCount = accounts.filter((a) => a.include_in_import !== false).length;
+        commitBtn.disabled = includedCount === 0;
+        commitBtn.textContent =
+          includedCount === accounts.length
+            ? `Confirm & Commit ${includedCount} Snapshot(s)`
+            : `Confirm & Commit ${includedCount} of ${accounts.length} Account(s)`;
+      };
+      updateCommitBtn();
+
       if (payload.reconciliation_notes) {
         card.append(el("p", { className: "muted", style: { fontSize: "0.85rem" }, textContent: payload.reconciliation_notes }));
       }
       const existingAccounts = state.overview?.accounts || [];
-      accounts.forEach((acct, acctIdx) => {
+      accounts.forEach((acct) => {
         if (acct.include_in_import === undefined) acct.include_in_import = true;
         const included = acct.include_in_import !== false;
-        const computed = (acct.holdings || []).reduce((s, h) => s + Number(h.market_value_usd || 0), 0);
-        const reported = acct.reported_total_usd !== null && acct.reported_total_usd !== undefined ? Number(acct.reported_total_usd) : computed;
-        const diff = computed - reported;
-        const reconciled = Math.abs(diff) <= Math.max(1, Math.abs(reported) * 0.002);
 
         // Pre-match to an existing account by mask or name unless user explicitly picked one
         if (acct.existing_account_id === undefined) {
@@ -1096,15 +2622,20 @@ function renderStagedImports() {
           },
         });
 
+        const includeLabelEl = el("strong", { textContent: included ? "Include in import" : "Skipped (will not be imported)" });
         const includeChk = el("input", { type: "checkbox", checked: included });
         includeChk.addEventListener("change", () => {
           acct.include_in_import = includeChk.checked;
-          renderStagedImports();
+          acctBox.style.opacity = includeChk.checked ? "1" : "0.55";
+          includeLabelEl.textContent = includeChk.checked ? "Include in import" : "Skipped (will not be imported)";
+          updateCommitBtn();
+          scheduleSaveDraft();
         });
 
         const autoChk = el("input", { type: "checkbox", checked: Boolean(acct.is_auto_rebalancing) });
         autoChk.addEventListener("change", () => {
           acct.is_auto_rebalancing = autoChk.checked;
+          scheduleSaveDraft();
         });
 
         const targetSel = el("select", {}, el("option", { value: "__new__", textContent: "+ Create new account" }));
@@ -1119,12 +2650,19 @@ function renderStagedImports() {
         targetSel.value = acct.existing_account_id || "__new__";
         targetSel.addEventListener("change", () => {
           acct.existing_account_id = targetSel.value;
+          scheduleSaveDraft();
         });
 
         const nameIn = el("input", { type: "text", value: acct.account_name || "" });
-        nameIn.addEventListener("input", () => { acct.account_name = nameIn.value; });
+        nameIn.addEventListener("input", () => {
+          acct.account_name = nameIn.value;
+          scheduleSaveDraft();
+        });
         const dateIn = el("input", { type: "date", value: (acct.as_of_date || "").slice(0, 10) });
-        dateIn.addEventListener("change", () => { acct.as_of_date = dateIn.value; });
+        dateIn.addEventListener("change", () => {
+          acct.as_of_date = dateIn.value;
+          scheduleSaveDraft();
+        });
         const tbSel = el(
           "select",
           {},
@@ -1133,7 +2671,26 @@ function renderStagedImports() {
           el("option", { value: "tax_free", textContent: "Tax-Free" }),
         );
         tbSel.value = acct.tax_bucket || "taxable";
-        tbSel.addEventListener("change", () => { acct.tax_bucket = tbSel.value; });
+        tbSel.addEventListener("change", () => {
+          acct.tax_bucket = tbSel.value;
+          scheduleSaveDraft();
+        });
+
+        const reconcilePillEl = el("span", { className: "pill num" });
+        const updateReconcileBadge = () => {
+          const computed = (acct.holdings || []).reduce((s, h) => s + Number(h.market_value_usd || 0), 0);
+          const reported =
+            acct.reported_total_usd !== null && acct.reported_total_usd !== undefined
+              ? Number(acct.reported_total_usd)
+              : computed;
+          const diff = computed - reported;
+          const reconciled = Math.abs(diff) <= Math.max(1, Math.abs(reported) * 0.002);
+          reconcilePillEl.className = `pill num ${reconciled ? "pill-ok" : "pill-warm"}`;
+          reconcilePillEl.textContent = reconciled
+            ? `Matches total: ${fmtUsd(computed)}`
+            : `Sum ${fmtUsd(computed)} vs Reported ${fmtUsd(reported)} (${fmtUsd(diff, true)})`;
+        };
+        updateReconcileBadge();
 
         acctBox.append(
           el(
@@ -1143,7 +2700,7 @@ function renderStagedImports() {
               "label",
               { className: "row-inline", style: { cursor: "pointer", fontSize: "0.88rem" } },
               includeChk,
-              el("strong", { textContent: included ? "Include in import" : "Skipped (will not be imported)" }),
+              includeLabelEl,
               acct.account_mask ? el("span", { className: "pill num", textContent: acct.account_mask }) : null,
             ),
             el(
@@ -1160,55 +2717,104 @@ function renderStagedImports() {
             el("div", { className: "field" }, el("label", { textContent: "Account Name" }), nameIn),
             el("div", { className: "field" }, el("label", { textContent: "Tax Bucket" }), tbSel),
             el("div", { className: "field" }, el("label", { textContent: "As-Of Date" }), dateIn),
-            el(
-              "div",
-              { className: "field" },
-              el("label", { textContent: "Reconciliation Check" }),
-              el("span", {
-                className: `pill num ${reconciled ? "pill-ok" : "pill-warm"}`,
-                textContent: reconciled
-                  ? `Matches total: ${fmtUsd(computed)}`
-                  : `Sum ${fmtUsd(computed)} vs Reported ${fmtUsd(reported)} (${fmtUsd(diff, true)})`,
-              }),
-            ),
+            el("div", { className: "field" }, el("label", { textContent: "Reconciliation Check" }), reconcilePillEl),
           ),
         );
 
         const tbody = el("tbody");
-        (acct.holdings || []).forEach((h, hIdx) => {
-          const mvIn = el("input", { type: "number", step: "0.01", value: h.market_value_usd ?? 0, style: { maxWidth: "120px" } });
-          mvIn.addEventListener("change", () => {
+        (acct.holdings || []).forEach((h) => {
+          const tickerIn = el("input", {
+            type: "text",
+            value: h.ticker || "",
+            placeholder: h.is_cash ? "CASH" : "Ticker",
+            style: { maxWidth: "105px" },
+          });
+          tickerIn.addEventListener("input", () => {
+            h.ticker = tickerIn.value.trim().toUpperCase();
+            scheduleSaveDraft();
+          });
+
+          const secNameIn = el("input", {
+            type: "text",
+            value: h.name || "",
+            placeholder: "Security name",
+            style: { minWidth: "160px" },
+          });
+          secNameIn.addEventListener("input", () => {
+            h.name = secNameIn.value;
+            scheduleSaveDraft();
+          });
+
+          const sharesIn = el("input", {
+            type: "number",
+            step: "any",
+            value: h.shares ?? "",
+            placeholder: "—",
+            style: { maxWidth: "100px" },
+          });
+          sharesIn.addEventListener("input", () => {
+            h.shares = sharesIn.value === "" ? null : parseFloat(sharesIn.value);
+            scheduleSaveDraft();
+          });
+
+          const mvIn = el("input", {
+            type: "number",
+            step: "0.01",
+            value: h.market_value_usd ?? 0,
+            style: { maxWidth: "120px" },
+          });
+          mvIn.addEventListener("input", () => {
             h.market_value_usd = parseFloat(mvIn.value) || 0;
-            renderStagedImports();
+            updateReconcileBadge();
+            scheduleSaveDraft();
           });
-          const basisIn = el("input", { type: "number", step: "0.01", value: h.cost_basis_usd ?? "", placeholder: "—", style: { maxWidth: "110px" } });
-          basisIn.addEventListener("change", () => {
+
+          const basisIn = el("input", {
+            type: "number",
+            step: "0.01",
+            value: h.cost_basis_usd ?? "",
+            placeholder: "—",
+            style: { maxWidth: "110px" },
+          });
+          basisIn.addEventListener("input", () => {
             h.cost_basis_usd = basisIn.value === "" ? null : parseFloat(basisIn.value);
+            scheduleSaveDraft();
           });
-          tbody.append(
+
+          const cashChk = el("input", { type: "checkbox", checked: Boolean(h.is_cash), "aria-label": "Cash or money market" });
+          cashChk.addEventListener("change", () => {
+            h.is_cash = cashChk.checked;
+            tickerIn.placeholder = h.is_cash ? "CASH" : "Ticker";
+            scheduleSaveDraft();
+          });
+
+          const tr = el(
+            "tr",
+            {},
+            el("td", {}, tickerIn),
+            el("td", {}, secNameIn),
+            el("td", {}, sharesIn),
+            el("td", {}, mvIn),
+            el("td", {}, basisIn),
+            el("td", { style: { textAlign: "center" } }, cashChk),
             el(
-              "tr",
+              "td",
               {},
-              el("td", { className: "strong", textContent: h.ticker || (h.is_cash ? "CASH" : "—") }),
-              el("td", { textContent: h.name }),
-              el("td", { className: "num", textContent: h.shares != null ? Number(h.shares).toFixed(3) : "—" }),
-              el("td", {}, mvIn),
-              el("td", {}, basisIn),
-              el(
-                "td",
-                {},
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm text-danger",
-                  textContent: "Remove",
-                  onClick: () => {
-                    acct.holdings.splice(hIdx, 1);
-                    renderStagedImports();
-                  },
-                }),
-              ),
+              el("button", {
+                type: "button",
+                className: "btn btn-ghost btn-sm text-danger",
+                textContent: "Remove",
+                onClick: () => {
+                  const curIdx = acct.holdings.indexOf(h);
+                  if (curIdx !== -1) acct.holdings.splice(curIdx, 1);
+                  tr.remove();
+                  updateReconcileBadge();
+                  scheduleSaveDraft();
+                },
+              }),
             ),
           );
+          tbody.append(tr);
         });
 
         acctBox.append(
@@ -1226,9 +2832,10 @@ function renderStagedImports() {
                   {},
                   el("th", { textContent: "Ticker" }),
                   el("th", { textContent: "Security" }),
-                  el("th", { className: "num", textContent: "Shares" }),
+                  el("th", { textContent: "Shares" }),
                   el("th", { textContent: "Market Value ($)" }),
                   el("th", { textContent: "Cost Basis ($)" }),
+                  el("th", { textContent: "Cash?" }),
                   el("th", { textContent: "" }),
                 ),
               ),
@@ -1237,45 +2844,42 @@ function renderStagedImports() {
           ),
         );
         card.append(acctBox);
-        void acctIdx;
       });
 
-      const includedCount = accounts.filter((a) => a.include_in_import !== false).length;
-      const purgeChk = el("input", { type: "checkbox", checked: imp.delete_raw_on_commit });
-      const commitBtn = el("button", {
-        type: "button",
-        className: "btn btn-primary",
-        disabled: includedCount === 0,
-        textContent:
-          includedCount === accounts.length
-            ? `Confirm & Commit ${includedCount} Snapshot(s)`
-            : `Confirm & Commit ${includedCount} of ${accounts.length} Account(s)`,
-        onClick: async () => {
-          commitBtn.disabled = true;
-          try {
-            const res = await api(`/api/imports/${imp.id}/commit`, {
-              method: "POST",
-              body: {
-                parsed_payload: payload,
-                delete_raw_on_commit: purgeChk.checked,
-              },
-            });
-            await Promise.all([refreshImports(), refreshOverview()]);
-            showToast(
-              `Committed ${res.snapshots.length} snapshot(s)${res.raw_file_purged ? " and purged raw statement file." : "."}`,
-            );
-          } catch (err) {
-            showToast(err.message, true);
-            commitBtn.disabled = false;
-          }
-        },
+      purgeChk.addEventListener("change", () => scheduleSaveDraft());
+
+      commitBtn.addEventListener("click", async () => {
+        window.clearTimeout(saveDraftTimer);
+        commitBtn.disabled = true;
+        try {
+          const res = await api(`/api/imports/${imp.id}/commit`, {
+            method: "POST",
+            body: {
+              parsed_payload: payload,
+              delete_raw_on_commit: purgeChk.checked,
+            },
+          });
+          await Promise.all([refreshImports(), refreshOverview()]);
+          showToast(
+            `Committed ${res.snapshots.length} snapshot(s)${res.raw_file_purged ? " and purged raw statement file." : "."}`,
+            { tone: "ok" },
+          );
+        } catch (err) {
+          showToast(err.message, true);
+          updateCommitBtn();
+        }
       });
 
       card.append(
         el(
           "div",
           { className: "row-between" },
-          el("label", { className: "row-inline", style: { cursor: "pointer", fontSize: "0.86rem" } }, purgeChk, "Purge raw statement file on commit"),
+          el(
+            "div",
+            { className: "row-inline" },
+            el("label", { className: "row-inline", style: { cursor: "pointer", fontSize: "0.86rem" } }, purgeChk, "Purge raw statement file on commit"),
+            draftStatusEl,
+          ),
           commitBtn,
         ),
       );
@@ -1285,10 +2889,68 @@ function renderStagedImports() {
   }
 }
 
+function renderHoldingsBucketFilterOptions() {
+  const sel = $("holdings-bucket-filter");
+  if (!sel) return;
+  const prev = state.holdingsFilter.bucketId || "";
+  sel.replaceChildren(el("option", { value: "", textContent: "All Buckets" }));
+  const leaves = state.overview?.leaf_allocations || state.overview?.target_buckets || [];
+  for (const b of leaves) {
+    sel.append(el("option", { value: b.id, textContent: b.name }));
+  }
+  if (prev && leaves.some((b) => b.id === prev)) {
+    sel.value = prev;
+  } else {
+    state.holdingsFilter.bucketId = "";
+    sel.value = "";
+  }
+}
+
+function matchesHoldingFilter(h, acc) {
+  const { q, bucketId, flag } = state.holdingsFilter;
+  if (bucketId) {
+    const hasBucket = (h.splits || []).some((s) => s.bucket_id === bucketId);
+    if (!hasBucket) return false;
+  }
+  if (flag === "core" && h.rebalance_policy === "attrition_only") return false;
+  if (flag === "legacy" && h.rebalance_policy !== "attrition_only") return false;
+  if (flag === "daf" && !h.daf_priority) return false;
+  if (flag === "short_term" && !h.has_short_term_lots) return false;
+  if (flag === "cash" && !h.is_cash) return false;
+  if (flag === "unclassified" && (h.splits || []).length > 0) return false;
+
+  if (q) {
+    const bucketNames = (h.splits || []).map((s) => s.bucket_name || "").join(" ");
+    const haystack = `${h.ticker || ""} ${h.name || ""} ${acc.name || ""} ${acc.institution || ""} ${bucketNames}`.toLowerCase();
+    if (!haystack.includes(q)) return false;
+  }
+  return true;
+}
+
+function sortHoldingsList(holdings) {
+  const arr = [...holdings];
+  const mode = state.holdingsFilter.sort || "value_desc";
+  if (mode === "value_asc") {
+    arr.sort((a, b) => Number(a.effective_value_usd || 0) - Number(b.effective_value_usd || 0));
+  } else if (mode === "gain_desc") {
+    arr.sort((a, b) => Number(b.unrealized_gain_usd ?? -Infinity) - Number(a.unrealized_gain_usd ?? -Infinity));
+  } else if (mode === "gain_asc") {
+    arr.sort((a, b) => Number(a.unrealized_gain_usd ?? Infinity) - Number(b.unrealized_gain_usd ?? Infinity));
+  } else if (mode === "ticker_asc") {
+    arr.sort((a, b) => String(a.ticker || a.name || "").localeCompare(String(b.ticker || b.name || "")));
+  } else {
+    arr.sort((a, b) => Number(b.effective_value_usd || 0) - Number(a.effective_value_usd || 0));
+  }
+  return arr;
+}
+
 function renderAccountsList() {
   const container = $("accounts-list");
   container.replaceChildren();
   const accounts = state.overview?.accounts || [];
+  const toolbar = $("holdings-toolbar");
+  if (toolbar) toolbar.hidden = accounts.length === 0;
+
   if (!accounts.length) {
     container.append(
       el(
@@ -1300,7 +2962,21 @@ function renderAccountsList() {
     return;
   }
 
+  const isFiltered = Boolean(
+    state.holdingsFilter.q || state.holdingsFilter.bucketId || state.holdingsFilter.flag,
+  );
+  const totalHoldings = accounts.reduce((acc, a) => acc + (a.holdings || []).length, 0);
+  let shownHoldings = 0;
+  let shownAccounts = 0;
+
   for (const acc of accounts) {
+    const filteredHoldings = sortHoldingsList((acc.holdings || []).filter((h) => matchesHoldingFilter(h, acc)));
+    if (isFiltered && filteredHoldings.length === 0) {
+      continue;
+    }
+    shownAccounts += 1;
+    shownHoldings += filteredHoldings.length;
+
     const snap = acc.latest_snapshot;
     const card = el("div", { className: "card" });
 
@@ -1356,6 +3032,13 @@ function renderAccountsList() {
       el("button", {
         type: "button",
         className: "btn btn-sm",
+        textContent: "History",
+        title: "Inspect or delete dated snapshots for this account",
+        onClick: () => openSnapshotsDialog(acc),
+      }),
+      el("button", {
+        type: "button",
+        className: "btn btn-sm",
         textContent: "Edit Account",
         onClick: () => openAccountDialog(acc),
       }),
@@ -1382,10 +3065,20 @@ function renderAccountsList() {
         className: "btn btn-ghost btn-sm text-danger",
         textContent: "Delete",
         onClick: async () => {
-          if (!confirm(`Delete account "${acc.name}" and all its snapshots?`)) return;
-          await api(`/api/accounts/${acc.id}`, { method: "DELETE" });
-          await refreshOverview();
-          showToast("Account deleted.");
+          const ok = await confirmAction({
+            title: `Delete "${acc.name}"?`,
+            body: "This permanently removes the account and all of its dated snapshots.",
+            confirmLabel: "Delete Account",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api(`/api/accounts/${acc.id}`, { method: "DELETE" });
+            await refreshOverview();
+            showToast(`Deleted account "${acc.name}".`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
         },
       }),
     );
@@ -1399,11 +3092,11 @@ function renderAccountsList() {
       ),
     );
 
-    if (!acc.holdings.length) {
+    if (!filteredHoldings.length) {
       card.append(el("p", { className: "muted", textContent: "No holdings recorded yet. Click + Holding or import a statement." }));
     } else {
       const tbody = el("tbody");
-      for (const h of acc.holdings) {
+      for (const h of filteredHoldings) {
         const splitsSummary = (h.splits || []).map((s) => `${s.bucket_name} ${Math.round(s.weight_pct)}%`).join(" / ");
         const lotToggle =
           acc.tax_bucket === "taxable" && !h.is_cash
@@ -1435,7 +3128,6 @@ function renderAccountsList() {
                 onClick: async () => {
                   const nextPol = isLegacy ? "normal" : "attrition_only";
                   const patch = { rebalance_policy: nextPol };
-                  // Default DAF Priority on when tagging a taxable holding as Legacy
                   if (nextPol === "attrition_only" && acc.tax_bucket === "taxable") {
                     patch.daf_priority = true;
                   }
@@ -1478,7 +3170,7 @@ function renderAccountsList() {
             ),
             el(
               "td",
-              {},
+              { "data-label": "Look-Through" },
               el("button", {
                 type: "button",
                 className: "btn btn-sm",
@@ -1488,11 +3180,11 @@ function renderAccountsList() {
                 onClick: () => openClassifyDialog(h),
               }),
             ),
-            el("td", {}, policyControls),
-            el("td", { className: "num", textContent: h.shares != null ? Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
+            el("td", { "data-label": "Treatment / DAF" }, policyControls),
+            el("td", { className: "num", "data-label": "Shares", textContent: h.shares != null ? Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
             el(
               "td",
-              { className: "num strong" },
+              { className: "num strong", "data-label": "Value" },
               fmtUsd(h.effective_value_usd),
               h.price_source === "live"
                 ? el("div", {
@@ -1504,16 +3196,29 @@ function renderAccountsList() {
             ),
             el(
               "td",
-              { className: `num ${h.unrealized_gain_usd == null ? "muted" : h.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}` },
+              { className: `num ${h.unrealized_gain_usd == null ? "muted" : h.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`, "data-label": "Unrealized G/L" },
               h.unrealized_gain_usd != null ? fmtUsd(h.unrealized_gain_usd, true) : "—",
             ),
-            el("td", {}, lotToggle),
+            el("td", { "data-label": "Tax Lot" }, lotToggle),
             el(
               "td",
-              {},
+              { "data-label": "Actions" },
               el(
                 "div",
                 { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm ask-advisor-link",
+                  textContent: "Ask →",
+                  title: `Ask AI Advisor about ${h.ticker || h.name}`,
+                  "aria-label": `Ask AI Advisor about ${h.ticker || h.name}`,
+                  onClick: () => {
+                    const gainStr = h.unrealized_gain_usd != null ? `unrealized G/L ${fmtUsd(h.unrealized_gain_usd, true)}` : "no cost basis recorded";
+                    openAdvisorWithPrompt(
+                      `Analyze my ${h.ticker || h.name} position (${fmtUsd(h.effective_value_usd)} in ${acc.name} [${taxBucketLabel(acc.tax_bucket)}], ${gainStr}). Review tax placement, concentration/overlap, and whether I should hold, trim, or gift it.`,
+                    );
+                  },
+                }),
                 el("button", {
                   type: "button",
                   className: "btn btn-ghost btn-sm",
@@ -1526,8 +3231,37 @@ function renderAccountsList() {
                   textContent: "✕",
                   "aria-label": `Delete ${h.ticker || h.name}`,
                   onClick: async () => {
-                    await api(`/api/holdings/${h.id}`, { method: "DELETE" });
-                    await refreshOverview();
+                    const snapId = h.snapshot_id || snap?.id;
+                    const backup = {
+                      ticker: h.ticker || "",
+                      name: h.name,
+                      shares: h.shares,
+                      price_usd: h.price_usd,
+                      market_value_usd: h.market_value_usd,
+                      cost_basis_usd: h.cost_basis_usd,
+                      is_cash: Boolean(h.is_cash),
+                      has_short_term_lots: Boolean(h.has_short_term_lots),
+                      rebalance_policy: h.rebalance_policy || "normal",
+                      daf_priority: Boolean(h.daf_priority),
+                      notes: h.notes || "",
+                    };
+                    try {
+                      await api(`/api/holdings/${h.id}`, { method: "DELETE" });
+                      await refreshOverview();
+                      showToast(`Deleted ${h.ticker || h.name} from ${acc.name}`, {
+                        tone: "warm",
+                        durationMs: 5000,
+                        onUndo: snapId
+                          ? async () => {
+                              await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
+                              await refreshOverview();
+                              showToast(`Restored ${h.ticker || h.name}.`, { tone: "ok" });
+                            }
+                          : null,
+                      });
+                    } catch (err) {
+                      showToast(err.message, true);
+                    }
                   },
                 }),
               ),
@@ -1539,7 +3273,7 @@ function renderAccountsList() {
       card.append(
         el(
           "div",
-          { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
+          { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
           el(
             "table",
             {},
@@ -1567,6 +3301,116 @@ function renderAccountsList() {
 
     container.append(card);
   }
+
+  const summaryEl = $("holdings-filter-summary");
+  const clearBtn = $("holdings-filter-clear");
+  if (summaryEl) {
+    summaryEl.textContent = isFiltered
+      ? `Showing ${shownHoldings} of ${totalHoldings} holding(s) across ${shownAccounts} account(s)`
+      : `${totalHoldings} holding(s) across ${accounts.length} account(s)`;
+  }
+  if (clearBtn) clearBtn.hidden = !isFiltered;
+
+  if (isFiltered && shownHoldings === 0) {
+    container.append(
+      el(
+        "div",
+        { className: "card" },
+        el("p", { className: "muted", textContent: "No holdings match your current search or filters." }),
+      ),
+    );
+  }
+}
+
+async function openSnapshotsDialog(acc) {
+  $("snapshots-dialog-title").textContent = `Snapshot History — ${acc.name}`;
+  $("snapshots-dialog-sub").textContent = "Inspect dated statements or interim rebalance snapshots. Deleting a mistaken snapshot automatically restores the previous latest snapshot.";
+  const wrap = $("snapshots-history-wrap");
+  wrap.replaceChildren(el("p", { className: "muted", textContent: "Loading snapshots..." }));
+  $("snapshots-dialog").showModal();
+
+  const loadList = async () => {
+    try {
+      const data = await api(`/api/snapshots?account_id=${encodeURIComponent(acc.id)}`);
+      const snaps = data.snapshots || [];
+      wrap.replaceChildren();
+      if (!snaps.length) {
+        wrap.append(el("p", { className: "muted", textContent: "No snapshots recorded for this account yet." }));
+        return;
+      }
+      const tbody = el("tbody");
+      snaps.forEach((s, idx) => {
+        tbody.append(
+          el(
+            "tr",
+            {},
+            el(
+              "td",
+              {},
+              el("strong", { className: "num", textContent: s.as_of_date }),
+              idx === 0 ? el("span", { className: "pill pill-ok", style: { marginLeft: "0.45rem" }, textContent: "Latest" }) : null,
+            ),
+            el("td", {}, el("span", { className: "pill", textContent: s.source_type })),
+            el("td", { className: "muted", style: { fontSize: "0.82rem" }, textContent: s.source_filename || s.notes || "—" }),
+            el("td", { className: "num strong", textContent: fmtUsd(s.computed_total_usd) }),
+            el(
+              "td",
+              { style: { textAlign: "right" } },
+              el("button", {
+                type: "button",
+                className: "btn btn-ghost btn-sm text-danger",
+                textContent: "Delete",
+                onClick: async () => {
+                  const ok = await confirmAction({
+                    title: `Delete ${s.as_of_date} snapshot?`,
+                    body: `Remove this ${s.source_type} snapshot (${fmtUsd(s.computed_total_usd)}) from "${acc.name}"?`,
+                    confirmLabel: "Delete Snapshot",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  try {
+                    await api(`/api/snapshots/${s.id}`, { method: "DELETE" });
+                    await refreshOverview();
+                    await loadList();
+                    showToast(`Deleted snapshot from ${s.as_of_date}.`);
+                  } catch (err) {
+                    showToast(err.message, true);
+                  }
+                },
+              }),
+            ),
+          ),
+        );
+      });
+      wrap.append(
+        el(
+          "div",
+          { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": `${acc.name} snapshot history` },
+          el(
+            "table",
+            {},
+            el(
+              "thead",
+              {},
+              el(
+                "tr",
+                {},
+                el("th", { textContent: "As-Of Date" }),
+                el("th", { textContent: "Source" }),
+                el("th", { textContent: "File / Notes" }),
+                el("th", { className: "num", textContent: "Total" }),
+                el("th", { textContent: "" }),
+              ),
+            ),
+            tbody,
+          ),
+        ),
+      );
+    } catch (err) {
+      wrap.replaceChildren(el("p", { className: "text-danger", textContent: err.message }));
+    }
+  };
+  await loadList();
 }
 
 function openAccountDialog(acc) {
@@ -1597,7 +3441,22 @@ function openHoldingDialog(h, acc) {
   $("hld-short-term").checked = h ? Boolean(h.has_short_term_lots) : false;
   $("hld-rebalance-policy").value = h ? (h.rebalance_policy || "normal") : "normal";
   $("hld-daf-priority").checked = h ? Boolean(h.daf_priority) : false;
+  state.lastLookupTicker = h && h.ticker ? String(h.ticker).trim().toUpperCase() : "";
+  if ($("hld-lookup-status")) $("hld-lookup-status").textContent = "";
+  if ($("hld-quick-status")) {
+    $("hld-quick-status").textContent = "Press Ctrl/⌘+V or drop a brokerage screenshot, or paste a holding line into Ticker.";
+  }
   $("holding-dialog").showModal();
+}
+
+function updateClassifySumPill() {
+  const pill = $("cls-sum-pill");
+  if (!pill) return;
+  const rows = Array.from($("cls-splits-rows").querySelectorAll(".cls-split-row input[type='number']"));
+  const total = rows.reduce((acc, inp) => acc + (parseFloat(inp.value) || 0), 0);
+  const ok = Math.abs(total - 100) <= 0.5;
+  pill.textContent = `Sum: ${total.toFixed(1)}% ${ok ? "✓" : ""}`;
+  pill.className = `pill num ${ok ? "pill-ok" : "pill-warm"}`;
 }
 
 function openClassifyDialog(h) {
@@ -1611,6 +3470,7 @@ function openClassifyDialog(h) {
   for (const sp of splits) {
     addClassifySplitRow(sp.bucket_id, sp.weight_pct);
   }
+  updateClassifySumPill();
   $("classify-dialog").showModal();
 }
 
@@ -1622,6 +3482,7 @@ function addClassifySplitRow(bucketId, weightPct) {
   }
   if (bucketId) sel.value = bucketId;
   const pctIn = el("input", { type: "number", step: "0.5", min: "0", max: "100", value: weightPct ?? 0, style: { maxWidth: "110px" } });
+  pctIn.addEventListener("input", updateClassifySumPill);
   const row = el(
     "div",
     { className: "row-inline cls-split-row" },
@@ -1632,7 +3493,10 @@ function addClassifySplitRow(bucketId, weightPct) {
       type: "button",
       className: "btn btn-ghost btn-sm text-danger",
       textContent: "✕",
-      onClick: () => row.remove(),
+      onClick: () => {
+        row.remove();
+        updateClassifySumPill();
+      },
     }),
   );
   $("cls-splits-rows").append(row);
@@ -1640,10 +3504,46 @@ function addClassifySplitRow(bucketId, weightPct) {
 
 // ── Targets & Policy Tab ──────────────────────────────────────────────────────
 
+function setSectionDirty(section, isDirty) {
+  state.dirty[section] = Boolean(isDirty);
+  const pill = $(`dirty-${section}-pill`);
+  const btnMap = {
+    targets: $("save-targets-btn"),
+    policy: $("save-policy-btn"),
+    context: $("save-context-btn"),
+  };
+  if (pill) pill.hidden = !isDirty;
+  const btn = btnMap[section];
+  if (btn) btn.classList.toggle("btn-dirty", Boolean(isDirty));
+}
+
+function renderReviewCadenceBar() {
+  const rs = state.overview?.review_status;
+  const bar = $("review-cadence-bar");
+  const pill = $("review-status-pill");
+  const textEl = $("review-status-text");
+  if (!bar || !rs) return;
+  const statusMap = {
+    on_track: { cls: "pill-ok", label: `${rs.cadence_label} · On Track` },
+    due_soon: { cls: "pill-warm", label: `${rs.cadence_label} · Due Soon` },
+    overdue: { cls: "pill-danger", label: `${rs.cadence_label} · Overdue` },
+    never_reviewed: { cls: "pill-info", label: `${rs.cadence_label} · Not Logged` },
+  };
+  const meta = statusMap[rs.status] || { cls: "", label: rs.cadence_label || "Cadence" };
+  pill.className = `pill ${meta.cls}`;
+  pill.textContent = meta.label;
+  const staleNote =
+    rs.stale_accounts && rs.stale_accounts.length
+      ? ` · ${rs.stale_accounts.length} stale account(s)`
+      : "";
+  textEl.textContent = `${rs.message}${staleNote}`;
+}
+
 function wireTargetsAndPolicy() {
   $("add-bucket-btn").addEventListener("click", () => {
+    const tempId = `tmp_bkt_${state.tempBucketSeq++}`;
     state.bucketsDraft.push({
-      id: "",
+      id: tempId,
       parent_id: null,
       slug: "",
       name: "New Bucket",
@@ -1651,8 +3551,9 @@ function wireTargetsAndPolicy() {
       is_flyer_sleeve: false,
       preferred_tax_bucket: "any",
       proxy_tickers: [],
-      color: "#2f7da3",
+      color: "#1e663b",
     });
+    setSectionDirty("targets", true);
     renderTargetsEditor();
   });
 
@@ -1674,8 +3575,27 @@ function wireTargetsAndPolicy() {
     }
     try {
       await api("/api/targets", { method: "PUT", body: { buckets: state.bucketsDraft } });
+      setSectionDirty("targets", false);
       await refreshOverview();
-      showToast("Saved target allocation buckets.");
+      showToast("Saved target allocation buckets.", { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("policy-form")?.addEventListener("input", () => setSectionDirty("policy", true));
+  $("policy-form")?.addEventListener("change", () => setSectionDirty("policy", true));
+  $("pol-ips")?.addEventListener("input", () => setSectionDirty("policy", true));
+
+  $("mark-reviewed-btn")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/portfolio/mark-reviewed", { method: "POST" });
+      if (state.overview) {
+        state.overview.policy = res.policy;
+        state.overview.review_status = res.review_status;
+        renderReviewCadenceBar();
+      }
+      showToast("Marked portfolio reviewed today.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1700,11 +3620,16 @@ function wireTargetsAndPolicy() {
           ips_notes: $("pol-ips").value,
         },
       });
+      setSectionDirty("policy", false);
       await refreshOverview();
-      showToast("Saved Investment Policy guardrails & tax settings.");
+      showToast("Saved Investment Policy guardrails & tax settings.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
+  });
+
+  ["ctx-age", "ctx-spending", "ctx-income"].forEach((id) => {
+    $(id)?.addEventListener("input", () => setSectionDirty("context", true));
   });
 
   $("add-outside-asset-btn").addEventListener("click", () => {
@@ -1717,6 +3642,7 @@ function wireTargetsAndPolicy() {
       annual_cashflow_usd: null,
       notes: "",
     });
+    setSectionDirty("context", true);
     renderOutsideAssetsEditor();
   });
 
@@ -1745,8 +3671,9 @@ function wireTargetsAndPolicy() {
           outside_assets: cleanAssets,
         },
       });
+      setSectionDirty("context", false);
       await refreshOverview();
-      showToast("Saved life context & outside balance sheet.");
+      showToast("Saved life context & outside balance sheet.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1769,28 +3696,50 @@ function renderTargetsEditor() {
   wrap.replaceChildren();
   const tbody = el("tbody");
 
+  // Ensure every bucket has an ID (persisted or client temp) so parent/child nesting works before first save
+  state.bucketsDraft.forEach((b) => {
+    if (!b.id) b.id = `tmp_bkt_${state.tempBucketSeq++}`;
+  });
+
   state.bucketsDraft.forEach((b, idx) => {
-    const colorIn = el("input", { type: "color", value: b.color || "#1c6b5e", style: { width: "36px", height: "32px", padding: "2px", border: "1px solid var(--border)", borderRadius: "6px" } });
-    colorIn.addEventListener("input", () => { b.color = colorIn.value; });
+    const colorIn = el("input", { type: "color", value: b.color || "#1e663b", style: { width: "36px", height: "32px", padding: "2px", border: "1px solid var(--border)", borderRadius: "6px" } });
+    colorIn.addEventListener("input", () => {
+      b.color = colorIn.value;
+      setSectionDirty("targets", true);
+    });
 
     const nameIn = el("input", { type: "text", value: b.name || "" });
-    nameIn.addEventListener("input", () => { b.name = nameIn.value; });
-
-    const parentSel = el("select", {}, el("option", { value: "", textContent: "(Top-level)" }));
-    state.bucketsDraft.forEach((cand) => {
-      if (cand !== b && cand.id && !cand.parent_id) {
-        parentSel.append(el("option", { value: cand.id, textContent: cand.name }));
-      }
+    nameIn.addEventListener("input", () => {
+      b.name = nameIn.value;
+      setSectionDirty("targets", true);
+      // Sync option label in other rows' parent selectors without losing focus
+      wrap.querySelectorAll(`select[data-parent-sel] option[value="${CSS.escape(b.id)}"]`).forEach((opt) => {
+        opt.textContent = b.name || "(Unnamed)";
+      });
     });
+
+    const hasChildren = state.bucketsDraft.some((other) => other.parent_id === b.id);
+    const parentSel = el("select", { dataset: { parentSel: "1" } }, el("option", { value: "", textContent: "(Top-level)" }));
+    if (!hasChildren) {
+      state.bucketsDraft.forEach((cand) => {
+        if (cand !== b && cand.id && !cand.parent_id) {
+          parentSel.append(el("option", { value: cand.id, textContent: cand.name || "(Unnamed)" }));
+        }
+      });
+    }
     parentSel.value = b.parent_id || "";
+    parentSel.disabled = hasChildren;
+    parentSel.title = hasChildren ? "Remove child buckets before nesting this parent" : "Optional parent bucket";
     parentSel.addEventListener("change", () => {
       b.parent_id = parentSel.value || null;
-      updateTargetsSumPill();
+      setSectionDirty("targets", true);
+      renderTargetsEditor();
     });
 
     const pctIn = el("input", { type: "number", step: "0.5", min: "0", max: "100", value: b.target_pct ?? 0, style: { maxWidth: "90px" } });
     pctIn.addEventListener("input", () => {
       b.target_pct = parseFloat(pctIn.value) || 0;
+      setSectionDirty("targets", true);
       updateTargetsSumPill();
     });
 
@@ -1803,15 +3752,31 @@ function renderTargetsEditor() {
       el("option", { value: "tax_free", textContent: "Tax-Free" }),
     );
     taxSel.value = b.preferred_tax_bucket || "any";
-    taxSel.addEventListener("change", () => { b.preferred_tax_bucket = taxSel.value; });
+    taxSel.addEventListener("change", () => {
+      b.preferred_tax_bucket = taxSel.value;
+      setSectionDirty("targets", true);
+    });
 
     const proxyIn = el("input", { type: "text", value: (b.proxy_tickers || []).join(", "), placeholder: "VTI, FSKAX" });
     proxyIn.addEventListener("input", () => {
       b.proxy_tickers = proxyIn.value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+      setSectionDirty("targets", true);
     });
 
     const flyerChk = el("input", { type: "checkbox", checked: Boolean(b.is_flyer_sleeve) });
-    flyerChk.addEventListener("change", () => { b.is_flyer_sleeve = flyerChk.checked; });
+    flyerChk.addEventListener("change", () => {
+      b.is_flyer_sleeve = flyerChk.checked;
+      setSectionDirty("targets", true);
+    });
+
+    const moveRow = (delta) => {
+      const targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= state.bucketsDraft.length) return;
+      const [item] = state.bucketsDraft.splice(idx, 1);
+      state.bucketsDraft.splice(targetIdx, 0, item);
+      setSectionDirty("targets", true);
+      renderTargetsEditor();
+    };
 
     tbody.append(
       el(
@@ -1827,15 +3792,41 @@ function renderTargetsEditor() {
         el(
           "td",
           {},
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm text-danger",
-            textContent: "✕",
-            onClick: () => {
-              state.bucketsDraft.splice(idx, 1);
-              renderTargetsEditor();
-            },
-          }),
+          el(
+            "div",
+            { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              textContent: "↑",
+              disabled: idx === 0,
+              "aria-label": `Move ${b.name} up`,
+              onClick: () => moveRow(-1),
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              textContent: "↓",
+              disabled: idx === state.bucketsDraft.length - 1,
+              "aria-label": `Move ${b.name} down`,
+              onClick: () => moveRow(1),
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm text-danger",
+              textContent: "✕",
+              "aria-label": `Remove ${b.name}`,
+              onClick: () => {
+                const removedId = b.id;
+                state.bucketsDraft.splice(idx, 1);
+                state.bucketsDraft.forEach((other) => {
+                  if (other.parent_id === removedId) other.parent_id = null;
+                });
+                setSectionDirty("targets", true);
+                renderTargetsEditor();
+              },
+            }),
+          ),
         ),
       ),
     );
@@ -1921,7 +3912,10 @@ function renderOutsideAssetsEditor() {
   const tbody = el("tbody");
   state.outsideAssetsDraft.forEach((a, idx) => {
     const nameIn = el("input", { type: "text", value: a.name || "", placeholder: "e.g. Primary Home, Condo" });
-    nameIn.addEventListener("input", () => { a.name = nameIn.value; });
+    nameIn.addEventListener("input", () => {
+      a.name = nameIn.value;
+      setSectionDirty("context", true);
+    });
 
     const catSel = el(
       "select",
@@ -1933,17 +3927,22 @@ function renderOutsideAssetsEditor() {
       el("option", { value: "other", textContent: "Other Illiquid Asset" }),
     );
     catSel.value = a.category || "primary_residence";
-    catSel.addEventListener("change", () => { a.category = catSel.value; });
+    catSel.addEventListener("change", () => {
+      a.category = catSel.value;
+      setSectionDirty("context", true);
+    });
 
     const valIn = el("input", { type: "number", step: "10000", min: "0", value: a.estimated_value_usd ?? "", placeholder: "Est. Value", style: { maxWidth: "130px" } });
     valIn.addEventListener("input", () => {
       a.estimated_value_usd = parseFloat(valIn.value) || 0;
+      setSectionDirty("context", true);
       updateOutsideEquityPill();
     });
 
     const debtIn = el("input", { type: "number", step: "5000", min: "0", value: a.debt_usd ?? 0, placeholder: "0", style: { maxWidth: "115px" } });
     debtIn.addEventListener("input", () => {
       a.debt_usd = parseFloat(debtIn.value) || 0;
+      setSectionDirty("context", true);
       updateOutsideEquityPill();
     });
 
@@ -1956,10 +3955,14 @@ function renderOutsideAssetsEditor() {
     });
     cfIn.addEventListener("input", () => {
       a.annual_cashflow_usd = cfIn.value === "" ? null : parseFloat(cfIn.value);
+      setSectionDirty("context", true);
     });
 
     const noteIn = el("input", { type: "text", value: a.notes || "", placeholder: "Paid off, HOA/tax note..." });
-    noteIn.addEventListener("input", () => { a.notes = noteIn.value; });
+    noteIn.addEventListener("input", () => {
+      a.notes = noteIn.value;
+      setSectionDirty("context", true);
+    });
 
     tbody.append(
       el(
@@ -1981,6 +3984,7 @@ function renderOutsideAssetsEditor() {
             "aria-label": `Remove ${a.name || "asset"}`,
             onClick: () => {
               state.outsideAssetsDraft.splice(idx, 1);
+              setSectionDirty("context", true);
               renderOutsideAssetsEditor();
             },
           }),
@@ -2017,7 +4021,134 @@ function renderOutsideAssetsEditor() {
   );
 }
 
-// ── Persistent Execution To-Do Checklists ─────────────────────────────────────
+// ── Persistent Execution To-Do Checklists & Deterministic Calculator ──────────
+
+function getRebalanceCalcPayload() {
+  const minRaw = $("reb-min-trade")?.value?.trim() || "";
+  return {
+    mode: $("reb-mode")?.value || "full_tax_aware",
+    new_cash_usd: Math.max(0, parseFloat($("reb-new-cash")?.value) || 0),
+    daf_gift_usd: Math.max(0, parseFloat($("reb-daf-gift")?.value) || 0),
+    daf_swap_cash: Boolean($("reb-daf-swap")?.checked),
+    cash_withdraw_usd: Math.max(0, parseFloat($("reb-withdraw")?.value) || 0),
+    min_trade_usd: minRaw === "" ? null : Math.max(0, parseFloat(minRaw) || 0),
+    pricing_mode: state.pricingMode,
+  };
+}
+
+function renderRebalancePreview() {
+  const area = $("rebalance-preview-area");
+  if (!area) return;
+  area.replaceChildren();
+  const prev = state.rebalancePreview;
+  if (!prev) {
+    area.hidden = true;
+    return;
+  }
+  area.hidden = false;
+  const actions = prev.actions || [];
+  const sum = prev.summary || {};
+
+  const head = el(
+    "div",
+    { className: "row-between", style: { marginTop: "0.75rem", marginBottom: "0.5rem" } },
+    el(
+      "div",
+      { className: "row-inline" },
+      el("strong", { textContent: `Preview: ${actions.length} suggested trade(s)` }),
+      sum.est_tax_usd != null ? el("span", { className: "pill num", textContent: `Est. Tax: ${fmtUsd(sum.est_tax_usd)}` }) : null,
+      sum.total_buys_usd ? el("span", { className: "pill pill-ok num", textContent: `Buys ${fmtUsd(sum.total_buys_usd)}` }) : null,
+      sum.total_sells_usd ? el("span", { className: "pill pill-warm num", textContent: `Sells ${fmtUsd(sum.total_sells_usd)}` }) : null,
+    ),
+    el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Hide Preview",
+      onClick: () => {
+        state.rebalancePreview = null;
+        renderRebalancePreview();
+      },
+    }),
+  );
+  area.append(head);
+
+  if (Array.isArray(sum.notes) && sum.notes.length) {
+    for (const note of sum.notes) {
+      area.append(el("p", { className: "muted", style: { fontSize: "0.82rem", marginBottom: "0.35rem" }, textContent: `• ${note}` }));
+    }
+  }
+
+  if (!actions.length) {
+    area.append(el("p", { className: "muted", style: { fontSize: "0.85rem" }, textContent: "Portfolio is within drift bands or below min-trade threshold for these parameters." }));
+    return;
+  }
+
+  const tbody = el(
+    "tbody",
+    {},
+    actions.map((a) =>
+      el(
+        "tr",
+        {},
+        el("th", { scope: "row" }, el("span", { className: `pill ${actionPillMeta(a.action).cls}`, textContent: actionPillMeta(a.action).label }), " ", el("strong", { textContent: a.ticker })),
+        el("td", { "data-label": "Account", textContent: `${a.account_name || "Account"} (${taxBucketLabel(a.tax_bucket)})` }),
+        el("td", { className: "num strong", "data-label": "Amount", textContent: fmtUsd(a.amount_usd) }),
+        el("td", { className: "muted", "data-label": "Tax / Rationale", style: { fontSize: "0.8rem" }, textContent: a.tax_note || a.rationale || "" }),
+      ),
+    ),
+  );
+  area.append(
+    el(
+      "div",
+      { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Deterministic rebalance preview" },
+      el(
+        "table",
+        {},
+        el(
+          "thead",
+          {},
+          el(
+            "tr",
+            {},
+            el("th", { textContent: "Trade" }),
+            el("th", { textContent: "Account" }),
+            el("th", { className: "num", textContent: "Amount" }),
+            el("th", { textContent: "Tax / Rationale" }),
+          ),
+        ),
+        tbody,
+      ),
+    ),
+  );
+}
+
+function populateTradeAccountSelector() {
+  const sel = $("trd-account");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren(el("option", { value: "", textContent: "(Select or general brokerage)" }));
+  for (const acc of state.overview?.accounts || []) {
+    sel.append(el("option", { value: acc.id, textContent: `${acc.name} (${taxBucketLabel(acc.tax_bucket)})` }));
+  }
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+function openTradeDialog(act) {
+  populateTradeAccountSelector();
+  $("trade-dialog-title").textContent = act ? `Edit Trade — ${act.ticker}` : "Add Trade to Checklist";
+  $("trd-edit-id").value = act ? act.id : "";
+  $("trd-account").value = act?.account_id || "";
+  $("trd-action").value = act?.action || "buy";
+  $("trd-ticker").value = act?.ticker || "";
+  $("trd-amount").value = act?.amount_usd != null ? String(act.amount_usd) : "";
+  $("trd-bucket").value = act?.bucket_name || "";
+  $("trd-rationale").value = act?.rationale || "";
+  $("trd-tax-note").value = act?.tax_note || "";
+  $("trd-notes").value = act?.notes || "";
+  $("trade-dialog").showModal();
+}
 
 function wireRebalanceControls() {
   $("plan-with-ai-btn").addEventListener("click", () => {
@@ -2027,8 +4158,55 @@ function wireRebalanceControls() {
     $("advisor-input").focus();
   });
 
+  $("rebalance-calc-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("reb-preview-btn");
+    btn.disabled = true;
+    btn.textContent = "Calculating...";
+    try {
+      const data = await api("/api/rebalance/preview", {
+        method: "POST",
+        body: getRebalanceCalcPayload(),
+      });
+      state.rebalancePreview = data.preview;
+      renderRebalancePreview();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Preview Trades";
+    }
+  });
+
+  $("reb-save-plan-btn")?.addEventListener("click", async () => {
+    const btn = $("reb-save-plan-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      const data = await api("/api/rebalance/plans", {
+        method: "POST",
+        body: getRebalanceCalcPayload(),
+      });
+      state.selectedPlanId = data.plan.id;
+      state.rebalancePreview = null;
+      renderRebalancePreview();
+      await refreshRebalancePlans();
+      showToast(`Created checklist: ${data.plan.title}`, { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Generate & Save Checklist";
+    }
+  });
+
   $("new-empty-plan-btn").addEventListener("click", async () => {
-    const label = prompt("Optional name for the new checklist (leave blank for today's date):", "");
+    const label = await promptAction({
+      title: "New Execution Checklist",
+      label: "Optional checklist name",
+      placeholder: "Leave blank for today's date",
+      confirmLabel: "Create Checklist",
+    });
     if (label === null) return;
     try {
       const data = await api("/api/rebalance/plans", {
@@ -2037,7 +4215,65 @@ function wireRebalanceControls() {
       });
       state.selectedPlanId = data.plan.id;
       await refreshRebalancePlans();
-      showToast(`Created checklist: ${data.plan.title}`);
+      showToast(`Created checklist: ${data.plan.title}`, { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("add-trade-btn")?.addEventListener("click", () => {
+    if (!state.selectedPlanId) return;
+    openTradeDialog(null);
+  });
+
+  $("trade-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const editId = $("trd-edit-id").value;
+    const accId = $("trd-account").value;
+    const acc = (state.overview?.accounts || []).find((a) => a.id === accId);
+    const amount = parseFloat($("trd-amount").value);
+    const ticker = $("trd-ticker").value.trim().toUpperCase();
+    if (!ticker || !Number.isFinite(amount) || amount <= 0) {
+      showToast("Enter a valid ticker and positive dollar amount.", true);
+      return;
+    }
+    try {
+      if (editId) {
+        await api(`/api/rebalance/actions/${editId}`, {
+          method: "PATCH",
+          body: {
+            account_id: acc ? acc.id : null,
+            action: $("trd-action").value,
+            ticker,
+            amount_usd: amount,
+            bucket_name: $("trd-bucket").value.trim(),
+            rationale: $("trd-rationale").value.trim(),
+            tax_note: $("trd-tax-note").value.trim(),
+            notes: $("trd-notes").value.trim(),
+          },
+        });
+        showToast(`Updated ${ticker} trade.`, { tone: "ok" });
+      } else {
+        await api(`/api/rebalance/plans/${state.selectedPlanId}/actions`, {
+          method: "POST",
+          body: {
+            account_id: acc ? acc.id : null,
+            account_name: acc ? acc.name : "Brokerage Account",
+            institution: acc ? acc.institution : "Brokerage",
+            tax_bucket: acc ? acc.tax_bucket : "taxable",
+            action: $("trd-action").value,
+            ticker,
+            bucket_name: $("trd-bucket").value.trim(),
+            amount_usd: amount,
+            rationale: $("trd-rationale").value.trim(),
+            tax_note: $("trd-tax-note").value.trim(),
+            notes: $("trd-notes").value.trim(),
+          },
+        });
+        showToast(`Added ${ticker} to checklist.`, { tone: "ok" });
+      }
+      $("trade-dialog").close();
+      await refreshRebalancePlans();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2050,13 +4286,16 @@ function wireRebalanceControls() {
 
   $("apply-interim-btn").addEventListener("click", async () => {
     if (!state.selectedPlanId) return;
-    if (!confirm("Create interim snapshots today reflecting your checked-off trades? (Your original broker statements remain in history.)")) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: "Apply completed trades as interim snapshot?",
+      body: "Creates interim snapshots dated today reflecting your checked-off trades. Your original broker statements remain untouched in snapshot history.",
+      confirmLabel: "Apply Interim Snapshot",
+    });
+    if (!ok) return;
     try {
       const res = await api(`/api/rebalance/plans/${state.selectedPlanId}/apply-interim`, { method: "POST" });
       await Promise.all([refreshOverview(), refreshRebalancePlans()]);
-      showToast(`Applied completed trades to ${res.snapshots.length} interim account snapshot(s).`);
+      showToast(`Applied completed trades to ${res.snapshots.length} interim account snapshot(s).`, { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2064,11 +4303,21 @@ function wireRebalanceControls() {
 
   $("delete-plan-btn").addEventListener("click", async () => {
     if (!state.selectedPlanId) return;
-    if (!confirm("Delete this saved rebalance checklist?")) return;
-    await api(`/api/rebalance/plans/${state.selectedPlanId}`, { method: "DELETE" });
-    state.selectedPlanId = "";
-    await refreshRebalancePlans();
-    showToast("Deleted checklist.");
+    const ok = await confirmAction({
+      title: "Delete this rebalance checklist?",
+      body: "This removes the checklist and all its trade items permanently.",
+      confirmLabel: "Delete Checklist",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/rebalance/plans/${state.selectedPlanId}`, { method: "DELETE" });
+      state.selectedPlanId = "";
+      await refreshRebalancePlans();
+      showToast("Deleted checklist.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 }
 
@@ -2103,6 +4352,7 @@ function renderActiveRebalancePlan() {
   const container = $("active-plan-checklist");
   container.replaceChildren();
   const plan = state.rebalancePlans.find((p) => p.id === state.selectedPlanId);
+  if ($("add-trade-btn")) $("add-trade-btn").hidden = !plan;
   $("apply-interim-btn").hidden = !plan;
   $("delete-plan-btn").hidden = !plan;
 
@@ -2229,14 +4479,62 @@ function renderActiveRebalancePlan() {
                 act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: act.bucket_name }) : null,
                 el("button", {
                   type: "button",
+                  className: "btn btn-ghost btn-sm ask-advisor-link",
+                  textContent: "Ask →",
+                  title: `Ask AI Advisor about this ${act.ticker} trade`,
+                  "aria-label": `Ask AI Advisor about ${actionPillMeta(act.action).label} ${act.ticker}`,
+                  onClick: () => {
+                    openAdvisorWithPrompt(
+                      `Review this planned rebalance trade: ${actionPillMeta(act.action).label} ${act.ticker} (${fmtUsd(act.amount_usd)}) in ${act.account_name || "Brokerage Account"} (${taxBucketLabel(act.tax_bucket)})${act.bucket_name ? ` for ${act.bucket_name}` : ""}. Check tax impact, wash-sale risks, and whether a better lot or account exists.`,
+                    );
+                  },
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: "Edit",
+                  onClick: () => openTradeDialog(act),
+                }),
+                el("button", {
+                  type: "button",
                   className: "btn btn-ghost btn-sm text-danger",
                   title: "Remove this item from the checklist",
                   "aria-label": `Remove ${act.action} ${act.ticker}`,
                   textContent: "✕",
                   onClick: async () => {
-                    await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
-                    await refreshRebalancePlans();
-                    showToast(`Removed ${act.ticker} from checklist.`);
+                    const backup = {
+                      account_id: act.account_id || null,
+                      account_name: act.account_name || "",
+                      institution: act.institution || "",
+                      tax_bucket: act.tax_bucket || "taxable",
+                      action: act.action || "buy",
+                      ticker: act.ticker,
+                      target_ticker: act.target_ticker || "",
+                      bucket_id: act.bucket_id || "",
+                      bucket_name: act.bucket_name || "",
+                      amount_usd: Number(act.amount_usd || 0),
+                      est_shares: act.est_shares,
+                      est_price_usd: act.est_price_usd,
+                      rationale: act.rationale || "",
+                      tax_note: act.tax_note || "",
+                      est_tax_usd: Number(act.est_tax_usd || 0),
+                      notes: act.notes || "",
+                    };
+                    try {
+                      await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
+                      await refreshRebalancePlans();
+                      showToast(`Removed ${act.ticker} from checklist`, {
+                        tone: "warm",
+                        durationMs: 5000,
+                        onUndo: async () => {
+                          await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
+                          await refreshRebalancePlans();
+                          showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
+                        },
+                      });
+                    } catch (err) {
+                      showToast(err.message, true);
+                    }
                   },
                 }),
               ),
@@ -2375,6 +4673,13 @@ function wireWhatIfControls() {
     });
   });
 
+  $("wif-ticker").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      runWhatIfAnalysis(true);
+    }
+  });
   $("wif-analyze-btn").addEventListener("click", () => runWhatIfAnalysis(true));
 
   $("whatif-save-btn").addEventListener("click", async () => {
@@ -2711,9 +5016,34 @@ async function refreshWhatIfScenarios() {
             type: "button",
             className: "btn btn-ghost btn-sm text-danger",
             textContent: "✕",
+            "aria-label": `Delete scenario ${sc.name}`,
             onClick: async () => {
-              await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
-              await refreshWhatIfScenarios();
+              const backup = {
+                name: sc.name,
+                ticker: sc.ticker,
+                funding_source: sc.funding_source,
+                target_account_id: sc.target_account_id || "",
+                trim_holding_id: sc.trim_holding_id || "",
+                sizing_mode: sc.sizing_mode || "pct_portfolio",
+                sizing_value: Number(sc.sizing_value || 1.5),
+                notes: sc.notes || "",
+                last_result: sc.last_result || {},
+              };
+              try {
+                await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
+                await refreshWhatIfScenarios();
+                showToast(`Deleted scenario "${sc.name}"`, {
+                  tone: "warm",
+                  durationMs: 5000,
+                  onUndo: async () => {
+                    await api("/api/whatif/scenarios", { method: "POST", body: backup });
+                    await refreshWhatIfScenarios();
+                    showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
+                  },
+                });
+              } catch (err) {
+                showToast(err.message, true);
+              }
             },
           }),
         ),
@@ -2725,7 +5055,7 @@ async function refreshWhatIfScenarios() {
 // ── AI Advisor Sidebar & 1-Click Proposals ────────────────────────────────────
 
 function wireAdvisorSidebar() {
-  wireAdvisorResizer();
+  advisorSplitPane = wireAdvisorSplitPane("portfolio");
   document.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       $("advisor-input").value = btn.dataset.quickPrompt;
@@ -2753,14 +5083,24 @@ function wireAdvisorSidebar() {
 
   $("chat-delete-thread-btn").addEventListener("click", async () => {
     if (!state.activeThreadId) return;
-    if (!confirm("Delete this saved advisor thread?")) return;
-    const data = await api(`/api/chat/threads/${state.activeThreadId}`, { method: "DELETE" });
-    state.activeThreadId = data.thread?.id || "";
-    state.chatThreads = data.threads || [];
-    state.chatMessages = data.messages || [];
-    renderThreadSelector();
-    renderChatMessages();
-    showToast("Deleted thread.");
+    const ok = await confirmAction({
+      title: "Delete this advisor thread?",
+      body: "All messages and proposal cards in this thread will be removed permanently.",
+      confirmLabel: "Delete Thread",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await api(`/api/chat/threads/${state.activeThreadId}`, { method: "DELETE" });
+      state.activeThreadId = data.thread?.id || "";
+      state.chatThreads = data.threads || [];
+      state.chatMessages = data.messages || [];
+      renderThreadSelector();
+      renderChatMessages();
+      showToast("Deleted thread.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   $("chat-cancel-btn").addEventListener("click", async () => {
@@ -2777,11 +5117,15 @@ function wireAdvisorSidebar() {
   });
 
   const advisorInput = $("advisor-input");
+  const usesNativeFieldSizing = CSS.supports("field-sizing", "content");
   const autoResizeAdvisorInput = () => {
+    if (usesNativeFieldSizing) return;
     advisorInput.style.height = "auto";
     advisorInput.style.height = `${Math.min(220, Math.max(76, advisorInput.scrollHeight))}px`;
   };
-  advisorInput.addEventListener("input", autoResizeAdvisorInput);
+  if (!usesNativeFieldSizing) {
+    advisorInput.addEventListener("input", autoResizeAdvisorInput);
+  }
 
   // Convert copied HTML tables (e.g. from Schwab Bond Finder / Positions) into clean Markdown tables
   const htmlTableToMarkdown = (html) => {
@@ -2816,8 +5160,25 @@ function wireAdvisorSidebar() {
     }
   };
 
-  // Allow pasting screenshots OR copied Schwab web tables (Ctrl/Cmd+V) directly into the AI Advisor box
+  // Allow pasting copied Schwab/Excel web tables OR screenshots (Ctrl/Cmd+V) directly into the AI Advisor box
   advisorInput.addEventListener("paste", async (e) => {
+    // Check HTML tables BEFORE clipboard files so Excel/Sheets bitmap fallbacks don't hijack table paste
+    const html = e.clipboardData?.getData("text/html") || "";
+    const mdTable = htmlTableToMarkdown(html);
+    if (mdTable) {
+      e.preventDefault();
+      const start = advisorInput.selectionStart ?? advisorInput.value.length;
+      const end = advisorInput.selectionEnd ?? advisorInput.value.length;
+      const prefix = start > 0 && !advisorInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
+      const insert = `${prefix}${mdTable}\n`;
+      advisorInput.value = advisorInput.value.slice(0, start) + insert + advisorInput.value.slice(end);
+      const pos = start + insert.length;
+      advisorInput.selectionStart = advisorInput.selectionEnd = pos;
+      autoResizeAdvisorInput();
+      showToast("Formatted pasted table cleanly for AI Advisor.");
+      return;
+    }
+
     const items = Array.from(e.clipboardData?.items || []);
     const files = [];
     for (const item of items) {
@@ -2835,38 +5196,22 @@ function wireAdvisorSidebar() {
       await uploadAdvisorFiles(files);
       return;
     }
-
-    const html = e.clipboardData?.getData("text/html") || "";
-    const mdTable = htmlTableToMarkdown(html);
-    if (mdTable) {
-      e.preventDefault();
-      const start = advisorInput.selectionStart ?? advisorInput.value.length;
-      const end = advisorInput.selectionEnd ?? advisorInput.value.length;
-      const prefix = start > 0 && !advisorInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
-      const insert = `${prefix}${mdTable}\n`;
-      advisorInput.value = advisorInput.value.slice(0, start) + insert + advisorInput.value.slice(end);
-      const pos = start + insert.length;
-      advisorInput.selectionStart = advisorInput.selectionEnd = pos;
-      autoResizeAdvisorInput();
-      showToast("Formatted pasted table cleanly for AI Advisor.");
-      return;
-    }
     setTimeout(autoResizeAdvisorInput, 0);
   });
 
-  // Allow dragging images/notes directly onto the AI Advisor sidebar
-  const sidebar = $("advisor-sidebar");
-  sidebar.addEventListener("dragover", (e) => {
+  // Allow dragging images/notes directly onto the AI Advisor pane
+  const advisorPane = $("advisor-pane");
+  advisorPane.addEventListener("dragover", (e) => {
     if (e.dataTransfer?.types?.includes("Files")) {
       e.preventDefault();
-      sidebar.style.outline = "2px dashed var(--accent)";
+      advisorPane.style.outline = "2px dashed var(--accent)";
     }
   });
-  sidebar.addEventListener("dragleave", () => {
-    sidebar.style.outline = "";
+  advisorPane.addEventListener("dragleave", () => {
+    advisorPane.style.outline = "";
   });
-  sidebar.addEventListener("drop", async (e) => {
-    sidebar.style.outline = "";
+  advisorPane.addEventListener("drop", async (e) => {
+    advisorPane.style.outline = "";
     const files = Array.from(e.dataTransfer?.files || []);
     if (files.length) {
       e.preventDefault();
@@ -2874,8 +5219,10 @@ function wireAdvisorSidebar() {
     }
   });
 
-  $("advisor-input").addEventListener("keydown", (e) => {
+  // IME-safe Enter submit (pairs isComposing with keyCode === 229 for Safari WebKit bug 165004)
+  advisorInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       $("advisor-form").requestSubmit();
     }
@@ -2890,7 +5237,9 @@ function wireAdvisorSidebar() {
     }
     if (!message) return;
     $("advisor-input").value = "";
-    $("advisor-input").style.height = "";
+    if (!usesNativeFieldSizing) {
+      $("advisor-input").style.height = "";
+    }
     await sendAdvisorMessage(message);
   });
 }
@@ -2957,6 +5306,12 @@ function renderThreadSelector() {
   if (delBtn) delBtn.hidden = threads.length <= 1;
 }
 
+function updateAdvisorModelSubtitle(modelName) {
+  const sub = $("advisor-model-subtitle");
+  if (!sub) return;
+  sub.textContent = modelName ? `Sandboxed agy · ${modelName}` : "Sandboxed agy · Live context";
+}
+
 async function loadChatThread(threadId = "") {
   const targetId = threadId || state.activeThreadId;
   const qs = targetId ? `?thread_id=${encodeURIComponent(targetId)}` : "";
@@ -2964,6 +5319,10 @@ async function loadChatThread(threadId = "") {
   state.activeThreadId = data.thread?.id || "";
   state.chatThreads = data.threads || [];
   state.chatMessages = data.messages || [];
+  if (data.default_model) {
+    state.defaultModel = data.default_model;
+    updateAdvisorModelSubtitle(state.defaultModel);
+  }
   renderThreadSelector();
   renderChatMessages();
 }
@@ -2989,40 +5348,71 @@ function friendlyToolStep(st) {
   return `${label}: ${shortDetail}`;
 }
 
-function sanitizeStreamingProposalBlocks(rawText) {
+function sanitizeStreamingProposals(rawText, fenceTag, { isFinal = false } = {}) {
   const src = String(rawText || "");
+  const tag = String(fenceTag || "").trim().toLowerCase();
+  if (!tag) {
+    return { text: src, pendingProposals: 0, buildingProposal: false, titles: [], malformedBlocks: [] };
+  }
+
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const marker = "```" + tag;
   const titles = [];
+  const malformedBlocks = [];
   let pendingProposals = 0;
+  let buildingProposal = false;
 
   const peekTitle = (block) => {
-    const m = block.match(/"title"\s*:\s*"([^"]{1,100})"/);
-    return m ? m[1] : "";
+    const m = block.match(/"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"/);
+    if (!m) return "";
+    try {
+      return String(JSON.parse(`"${m[1]}"`)).trim();
+    } catch {
+      return m[1].trim();
+    }
   };
 
-  // 1. Strip completed ```portfolio-proposal ... ``` fenced blocks
-  let cleaned = src.replace(/```portfolio-proposal\b[\s\S]*?```/gi, (match) => {
-    pendingProposals += 1;
-    const t = peekTitle(match);
-    if (t) titles.push(t);
+  // 1. Strip completed fenced proposal blocks
+  const completeRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{))[\\s\\S]*?```", "gi");
+  let cleaned = src.replace(completeRe, (match) => {
+    if (isFinal) {
+      malformedBlocks.push(match);
+    } else {
+      pendingProposals += 1;
+      const t = peekTitle(match);
+      if (t) titles.push(t);
+    }
     return "";
   });
 
-  // 2. Strip an in-progress unclosed ```portfolio-proposal ... block while streaming
-  let buildingProposal = false;
-  const openIdx = cleaned.search(/```portfolio-proposal\b/i);
+  // 2. Strip unclosed opening proposal block
+  const openRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{|$))", "i");
+  const openIdx = cleaned.search(openRe);
   if (openIdx !== -1) {
     const tail = cleaned.slice(openIdx);
-    const t = peekTitle(tail);
-    if (t) titles.push(t);
     cleaned = cleaned.slice(0, openIdx);
-    buildingProposal = true;
-    pendingProposals += 1;
-  } else {
-    // Also hide a partial opening fence like "```portfolio" at the very tail of a stream chunk
-    cleaned = cleaned.replace(/```portfolio[a-z-]*$/i, () => {
+    if (isFinal) {
+      malformedBlocks.push(tail);
+    } else {
+      const t = peekTitle(tail);
+      if (t) titles.push(t);
       buildingProposal = true;
-      return "";
-    });
+      pendingProposals += 1;
+    }
+  } else if (!isFinal) {
+    // 3. Hold back any end-of-stream partial prefix of ```<fenceTag> (zero backtick flicker)
+    const lower = cleaned.toLowerCase();
+    const maxLen = Math.min(marker.length, cleaned.length);
+    for (let k = maxLen; k >= 1; k -= 1) {
+      const suffix = lower.slice(-k);
+      if (!marker.startsWith(suffix)) continue;
+      cleaned = cleaned.slice(0, cleaned.length - k);
+      // Only show "Building proposal..." once prefix distinguishes from ```python / ```json
+      if (k >= Math.min(6, marker.length)) {
+        buildingProposal = true;
+      }
+      break;
+    }
   }
 
   return {
@@ -3030,11 +5420,225 @@ function sanitizeStreamingProposalBlocks(rawText) {
     pendingProposals,
     buildingProposal,
     titles,
+    malformedBlocks,
   };
 }
 
-function renderChatMessages() {
+function attachScrollYieldingAutoScroll(scrollerEl) {
+  let autoScroll = true;
+  const disable = () => {
+    autoScroll = false;
+  };
+  scrollerEl.addEventListener("wheel", disable, { passive: true });
+  scrollerEl.addEventListener("touchmove", disable, { passive: true });
+
+  return {
+    isActive() {
+      return autoScroll;
+    },
+    scrollToBottomIfActive() {
+      if (!autoScroll) return;
+      scrollerEl.scrollTop = scrollerEl.scrollHeight;
+    },
+    keepElementTopInView(turnEl) {
+      if (!autoScroll || !turnEl) return;
+      const top =
+        scrollerEl.scrollTop +
+        (turnEl.getBoundingClientRect().top - scrollerEl.getBoundingClientRect().top) -
+        12;
+      const maxScroll = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
+      scrollerEl.scrollTop = Math.max(0, Math.min(maxScroll, top));
+    },
+    detach() {
+      scrollerEl.removeEventListener("wheel", disable);
+      scrollerEl.removeEventListener("touchmove", disable);
+    },
+  };
+}
+
+function createLiveTurnController(renderBubbleFn) {
+  const startedAt = Date.now();
+  let renderTimer = null;
+  let elapsedTimer = null;
+
+  const scheduleRender = () => {
+    if (renderTimer !== null) return;
+    renderTimer = window.setTimeout(() => {
+      renderTimer = null;
+      renderBubbleFn({ elapsedSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000)) });
+    }, 65);
+  };
+
+  const startElapsed = (onTick) => {
+    elapsedTimer = window.setInterval(() => {
+      onTick(Math.max(0, Math.round((Date.now() - startedAt) / 1000)));
+    }, 1000);
+  };
+
+  const finish = () => {
+    if (renderTimer !== null) {
+      window.clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+    if (elapsedTimer !== null) {
+      window.clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  };
+
+  return { scheduleRender, startElapsed, finish };
+}
+
+function parseUserMessageAttachments(rawContent) {
+  const text = String(rawContent || "");
+  const m = text.match(/\r?\n\r?\n_?\(Attached:\s*([^)]+)\)_?\s*$/);
+  if (!m) {
+    return { body: text, attachments: [] };
+  }
+  const body = text.slice(0, m.index).trimEnd();
+  const attachments = m[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return { body, attachments };
+}
+
+function buildUserMessageEl(rawContent) {
+  const { body, attachments } = parseUserMessageAttachments(rawContent);
+  const msgEl = el("div", { className: "chat-msg user" });
+  if (body) {
+    msgEl.append(el("div", { style: { whiteSpace: "pre-wrap", overflowX: "auto" }, textContent: body }));
+  }
+  if (attachments.length) {
+    msgEl.append(
+      el(
+        "div",
+        { className: "chat-user-attachments" },
+        attachments.map((name) => el("span", { className: "attach-chip", textContent: `📎 ${name}` })),
+      ),
+    );
+  }
+  return msgEl;
+}
+
+function buildPendingProposalCard(count, titles) {
+  const titleHint = titles.length
+    ? titles.join(" · ")
+    : `${Math.max(1, count)} clickable action(s) finishing up...`;
+  return el(
+    "div",
+    { className: "proposal-card proposal-pending" },
+    el(
+      "div",
+      { className: "proposal-pending-head" },
+      el("span", { className: "pulse-dot", "aria-hidden": "true" }),
+      el("strong", { textContent: "Building 1-Click Proposal" }),
+    ),
+    el("p", { textContent: titleHint }),
+  );
+}
+
+function renderProposalPayloadPreview(prop) {
+  const p = prop.payload || {};
+  const ptype = prop.proposal_type;
+  const rows = [];
+
+  if (ptype === "update_targets" && Array.isArray(p.buckets)) {
+    for (const b of p.buckets) {
+      const parentTag = b.parent_slug ? ` ↳ ${b.parent_slug}` : "";
+      const flyerTag = b.is_flyer_sleeve ? " [Flyer]" : "";
+      rows.push([`${b.name || b.slug}${parentTag}${flyerTag}`, `${Number(b.target_pct || 0).toFixed(1)}%`]);
+    }
+  } else if (ptype === "update_policy") {
+    const labelMap = {
+      review_cadence: "Review Cadence",
+      drift_abs_threshold_pct: "Abs Drift Band",
+      drift_rel_threshold_pct: "Rel Drift Band",
+      max_flyer_sleeve_pct: "Max Flyer Sleeve",
+      max_single_stock_pct: "Max Single Stock",
+      max_sector_pct: "Max Sector",
+      default_ltcg_rate_pct: "LTCG Rate",
+      default_stcg_rate_pct: "STCG Rate",
+      min_trade_usd: "Min Trade",
+      legacy_handling_mode: "Legacy Mode",
+      whatif_basis: "What-If Basis",
+      current_age: "Age",
+      annual_spending_usd: "Annual Spending",
+      other_annual_income_usd: "Other Income",
+      ips_notes: "IPS Notes",
+    };
+    for (const [k, v] of Object.entries(p)) {
+      if (k === "outside_assets" && Array.isArray(v)) {
+        rows.push(["Outside Assets", `${v.length} item(s): ${v.map((a) => a.name).filter(Boolean).join(", ")}`]);
+      } else if (v !== undefined && v !== null) {
+        const display =
+          k.endsWith("_pct")
+            ? `${v}%`
+            : k.endsWith("_usd")
+              ? fmtUsd(v)
+              : String(v).length > 80
+                ? `${String(v).slice(0, 77)}…`
+                : String(v);
+        rows.push([labelMap[k] || k, display]);
+      }
+    }
+  } else if (ptype === "classify_holding") {
+    rows.push(["Security", `${p.symbol_key || ""} (${p.asset_kind || "etf"})`]);
+    if (p.sector) rows.push(["Sector", p.sector]);
+    if (Array.isArray(p.splits)) {
+      rows.push(["Splits", p.splits.map((s) => `${s.bucket_slug || s.bucket_id} ${s.weight_pct}%`).join(" / ")]);
+    }
+  } else if (ptype === "create_whatif") {
+    rows.push(["Ticker", String(p.ticker || "").toUpperCase()]);
+    rows.push(["Size", `${p.sizing_value ?? ""} (${p.sizing_mode || "pct_portfolio"})`]);
+    if (p.funding_source) rows.push(["Funding", p.funding_source]);
+  } else if (ptype === "add_rebalance_action") {
+    rows.push(["Trade", `${String(p.action || "buy").toUpperCase()} ${String(p.ticker || "").toUpperCase()}`]);
+    rows.push(["Amount", fmtUsd(p.amount_usd)]);
+    if (p.account_name || p.account_id) rows.push(["Account", p.account_name || p.account_id]);
+    if (p.bucket_name) rows.push(["Bucket", p.bucket_name]);
+  } else if (ptype === "update_rebalance_action") {
+    rows.push(["Action ID", String(p.action_id || "")]);
+    if (p.ticker) rows.push(["Ticker", String(p.ticker).toUpperCase()]);
+    if (p.amount_usd != null) rows.push(["Amount", fmtUsd(p.amount_usd)]);
+    if (p.action) rows.push(["Action", String(p.action).toUpperCase()]);
+    if (p.is_completed != null) rows.push(["Completed", p.is_completed ? "Yes" : "No"]);
+  } else if (ptype === "remove_rebalance_action") {
+    const ids = [...(p.action_id ? [p.action_id] : []), ...(Array.isArray(p.action_ids) ? p.action_ids : [])];
+    rows.push(["Remove Checklist Item(s)", ids.join(", ") || "1 item"]);
+  }
+
+  const wrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "0.35rem" } });
+  if (rows.length) {
+    wrap.append(
+      el(
+        "div",
+        { className: "proposal-preview" },
+        rows.map(([k, v]) =>
+          el(
+            "div",
+            { className: "proposal-preview-row" },
+            el("span", { className: "muted", textContent: k }),
+            el("strong", { className: "num", textContent: v }),
+          ),
+        ),
+      ),
+    );
+  }
+  wrap.append(
+    el(
+      "details",
+      { className: "proposal-raw-details" },
+      el("summary", { textContent: "Inspect full payload" }),
+      el("pre", {}, el("code", { textContent: JSON.stringify(p, null, 2) })),
+    ),
+  );
+  return wrap;
+}
+
+function renderChatMessages({ preserveScroll = false } = {}) {
   const box = $("advisor-messages");
+  const prevTop = box.scrollTop;
   box.replaceChildren();
   if (!state.chatMessages.length) {
     box.append(
@@ -3052,139 +5656,235 @@ function renderChatMessages() {
     return;
   }
 
-  for (const m of state.chatMessages) {
-    const msgEl = el("div", { className: `chat-msg ${m.role}` });
+  let lastAssistantIdx = -1;
+  state.chatMessages.forEach((msg, i) => {
+    if (msg.role === "assistant") lastAssistantIdx = i;
+  });
+
+  state.chatMessages.forEach((m, msgIdx) => {
     if (m.role === "user") {
-      msgEl.append(el("div", { style: { whiteSpace: "pre-wrap", overflowX: "auto" }, textContent: m.content }));
-    } else {
-      const steps = m.steps || [];
-      const isStreaming = Boolean(m.streaming);
-      const parsedStream = isStreaming
-        ? sanitizeStreamingProposalBlocks(m.content)
-        : { text: m.content, pendingProposals: 0, buildingProposal: false, titles: [] };
+      box.append(buildUserMessageEl(m.content));
+      return;
+    }
 
-      if (isStreaming) {
-        const elapsed = Math.max(0, Math.round((Date.now() - (m.startedAt || Date.now())) / 1000));
-        let statusLabel = "Thinking in sandboxed agy...";
-        if (parsedStream.buildingProposal || parsedStream.pendingProposals > 0) {
-          statusLabel = "Preparing 1-click Apply proposal...";
-        } else if (parsedStream.text.trim()) {
-          statusLabel = "Writing response...";
-        } else if (steps.length > 0) {
-          statusLabel = friendlyToolStep(steps[steps.length - 1]);
-        }
-        msgEl.append(
-          el(
-            "div",
-            { className: "chat-live-activity" },
-            el(
-              "span",
-              { className: "chat-live-main" },
-              el("span", { className: "pulse-dot", "aria-hidden": "true" }),
-              el("span", { className: "chat-live-text", textContent: statusLabel }),
-            ),
-            el("span", { className: "muted num", id: "live-elapsed-sec", textContent: `${elapsed}s` }),
-          ),
-        );
-      }
+    const msgEl = el("div", { className: `chat-msg ${m.role}` });
+    const steps = m.steps || [];
+    const parsed = sanitizeStreamingProposals(m.content, "portfolio-proposal", { isFinal: true });
 
-      if (steps.length > 0) {
-        const det = el(
+    if (steps.length > 0) {
+      const det = el(
+        "details",
+        {},
+        el("summary", {
+          className: "muted",
+          style: { fontSize: "0.76rem", cursor: "pointer" },
+          textContent: `Verified with ${steps.length} tool step(s)`,
+        }),
+        el(
+          "ul",
+          { className: "chat-step-log" },
+          steps.map((st) => el("li", { textContent: friendlyToolStep(st) })),
+        ),
+      );
+      msgEl.append(det);
+    }
+
+    const mdWrap = el("div", { className: "chat-md" });
+    renderMarkdown(mdWrap, parsed.text);
+    msgEl.append(mdWrap);
+
+    for (const rawBlock of parsed.malformedBlocks || []) {
+      msgEl.append(
+        el(
           "details",
-          { open: isStreaming && !parsedStream.text.trim() },
-          el("summary", {
-            className: "muted",
-            style: { fontSize: "0.76rem", cursor: "pointer" },
-            textContent: isStreaming
-              ? `Working (${steps.length} tool step${steps.length === 1 ? "" : "s"} so far)`
-              : `Verified with ${steps.length} tool step(s)`,
-          }),
-          el(
-            "ul",
-            { className: "chat-step-log" },
-            steps.map((st) => el("li", { textContent: friendlyToolStep(st) })),
-          ),
-        );
-        msgEl.append(det);
-      }
+          { className: "proposal-malformed" },
+          el("summary", { textContent: "Unparsed proposal block (click to inspect)" }),
+          el("pre", {}, el("code", { textContent: rawBlock })),
+        ),
+      );
+    }
 
-      if (parsedStream.text.trim() || !isStreaming) {
-        const mdWrap = el("div", { className: "chat-md" });
-        renderMarkdown(mdWrap, parsedStream.text);
-        msgEl.append(mdWrap);
-      }
+    const proposals = m.proposals || [];
+    const pendingProps = proposals.filter((p) => p.status === "pending");
+    if (pendingProps.length >= 2) {
+      const applyAllBtn = el("button", {
+        type: "button",
+        className: "btn btn-primary btn-sm",
+        textContent: `Apply All (${pendingProps.length})`,
+      });
+      const dismissAllBtn = el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        textContent: "Dismiss All",
+      });
 
-      if (isStreaming && (parsedStream.pendingProposals > 0 || parsedStream.buildingProposal)) {
-        const titleHint = parsedStream.titles.length
-          ? parsedStream.titles.join(" · ")
-          : `${Math.max(1, parsedStream.pendingProposals)} clickable action(s) finishing up...`;
-        msgEl.append(
-          el(
-            "div",
-            { className: "proposal-card proposal-pending" },
-            el(
-              "div",
-              { className: "row-inline" },
-              el("span", { className: "pulse-dot", "aria-hidden": "true" }),
-              el("strong", { textContent: "Building 1-Click Proposal" }),
-            ),
-            el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: titleHint }),
-          ),
-        );
-      }
-
-      for (const prop of m.proposals || []) {
-        const statusPill =
-          prop.status === "applied"
-            ? el("span", { className: "pill pill-ok", textContent: "Applied ✓" })
-            : prop.status === "dismissed"
-              ? el("span", { className: "pill muted", textContent: "Dismissed" })
-              : null;
-
-        const propCard = el(
-          "div",
-          { className: "proposal-card" },
-          el("div", { className: "row-between" }, el("strong", { textContent: prop.title }), statusPill || el("span", { className: "pill pill-info", textContent: prop.proposal_type })),
-          prop.summary ? el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: prop.summary }) : null,
-        );
-
-        if (prop.status === "pending") {
-          propCard.append(
-            el(
-              "div",
-              { className: "row-inline" },
-              el("button", {
-                type: "button",
-                className: "btn btn-primary btn-sm",
-                textContent: "Apply Change",
-                onClick: async () => {
-                  try {
-                    await api(`/api/chat/proposals/${prop.id}/apply`, { method: "POST" });
-                    await Promise.all([refreshOverview(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
-                    showToast(`Applied: ${prop.title}`);
-                  } catch (err) {
-                    showToast(err.message, true);
-                  }
-                },
-              }),
-              el("button", {
-                type: "button",
-                className: "btn btn-sm",
-                textContent: "Dismiss",
-                onClick: async () => {
-                  await api(`/api/chat/proposals/${prop.id}/dismiss`, { method: "POST" });
-                  await loadChatThread();
-                },
-              }),
-            ),
-          );
+      applyAllBtn.addEventListener("click", async () => {
+        applyAllBtn.disabled = true;
+        dismissAllBtn.disabled = true;
+        let appliedCount = 0;
+        try {
+          for (const p of pendingProps) {
+            applyAllBtn.textContent = `Applying (${appliedCount + 1}/${pendingProps.length})...`;
+            await api(`/api/chat/proposals/${p.id}/apply`, { method: "POST" });
+            appliedCount += 1;
+          }
+          await Promise.all([refreshOverview(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
+          showToast(`Applied ${appliedCount} proposal(s).`, { tone: "ok" });
+        } catch (err) {
+          showToast(err.message, true);
+          await Promise.all([refreshOverview(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
         }
-        msgEl.append(propCard);
+      });
+
+      dismissAllBtn.addEventListener("click", async () => {
+        applyAllBtn.disabled = true;
+        dismissAllBtn.disabled = true;
+        dismissAllBtn.textContent = "Dismissing...";
+        try {
+          for (const p of pendingProps) {
+            await api(`/api/chat/proposals/${p.id}/dismiss`, { method: "POST" });
+          }
+          await loadChatThread();
+          showToast(`Dismissed ${pendingProps.length} proposal(s).`);
+        } catch (err) {
+          showToast(err.message, true);
+          await loadChatThread();
+        }
+      });
+
+      msgEl.append(
+        el(
+          "div",
+          { className: "proposal-bulk-bar" },
+          el("strong", { textContent: `${pendingProps.length} pending proposals` }),
+          el("div", { className: "row-inline" }, applyAllBtn, dismissAllBtn),
+        ),
+      );
+    }
+
+    for (const prop of proposals) {
+      const statusPill =
+        prop.status === "applied"
+          ? el("span", { className: "pill pill-ok", textContent: "Applied ✓" })
+          : prop.status === "dismissed"
+            ? el("span", { className: "pill muted", textContent: "Dismissed" })
+            : null;
+
+      const propCard = el(
+        "div",
+        { className: "proposal-card" },
+        el("div", { className: "row-between" }, el("strong", { textContent: prop.title }), statusPill || el("span", { className: "pill pill-info", textContent: prop.proposal_type })),
+        prop.summary ? el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: prop.summary }) : null,
+        renderProposalPayloadPreview(prop),
+      );
+
+      if (prop.status === "pending") {
+        const applyBtn = el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          textContent: "Apply Change",
+        });
+        const dismissBtn = el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          textContent: "Dismiss",
+        });
+
+        applyBtn.addEventListener("click", async () => {
+          applyBtn.disabled = true;
+          dismissBtn.disabled = true;
+          applyBtn.textContent = "Applying...";
+          try {
+            await api(`/api/chat/proposals/${prop.id}/apply`, { method: "POST" });
+            await Promise.all([refreshOverview(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
+            showToast(`Applied: ${prop.title}`, { tone: "ok" });
+          } catch (err) {
+            showToast(err.message, true);
+            applyBtn.disabled = false;
+            dismissBtn.disabled = false;
+            applyBtn.textContent = "Apply Change";
+          }
+        });
+
+        dismissBtn.addEventListener("click", async () => {
+          applyBtn.disabled = true;
+          dismissBtn.disabled = true;
+          dismissBtn.textContent = "Dismissing...";
+          try {
+            await api(`/api/chat/proposals/${prop.id}/dismiss`, { method: "POST" });
+            await loadChatThread();
+          } catch (err) {
+            showToast(err.message, true);
+            applyBtn.disabled = false;
+            dismissBtn.disabled = false;
+            dismissBtn.textContent = "Dismiss";
+          }
+        });
+
+        propCard.append(el("div", { className: "row-inline" }, applyBtn, dismissBtn));
+      }
+      msgEl.append(propCard);
+    }
+
+    // Chat Action Bar (§5.7): Copy reply, Retry (latest or error turn), active model pill
+    const actionsLeft = el("div", { className: "row-inline" });
+    const copyBtn = el("button", {
+      type: "button",
+      className: "chat-action-btn",
+      textContent: "Copy",
+      onClick: async () => {
+        const ok = await copyToClipboard(parsed.text || "");
+        if (ok) {
+          copyBtn.textContent = "Copied ✓";
+          announceToast("Copied response to clipboard", false);
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copy";
+          }, 1600);
+        } else {
+          showToast("Unable to copy to clipboard.", true);
+        }
+      },
+    });
+    actionsLeft.append(copyBtn);
+
+    const canRetry = msgIdx === lastAssistantIdx || Boolean(m.isError);
+    if (canRetry) {
+      let prevUserText = m.retryMessage || "";
+      if (!prevUserText) {
+        for (let j = msgIdx - 1; j >= 0; j -= 1) {
+          if (state.chatMessages[j].role === "user") {
+            prevUserText = parseUserMessageAttachments(state.chatMessages[j].content).body;
+            break;
+          }
+        }
+      }
+      if (prevUserText) {
+        actionsLeft.append(
+          el("button", {
+            type: "button",
+            className: "chat-action-btn",
+            disabled: state.chatStreaming,
+            textContent: "Retry",
+            onClick: () => {
+              if (!state.chatStreaming) sendAdvisorMessage(prevUserText);
+            },
+          }),
+        );
       }
     }
+
+    const modelLabel = m.context?.model || state.defaultModel;
+    const actionsBar = el(
+      "div",
+      { className: "chat-actions" },
+      actionsLeft,
+      modelLabel ? el("span", { className: "chat-model-pill", textContent: modelLabel }) : null,
+    );
+    msgEl.append(actionsBar);
+
     box.append(msgEl);
-  }
-  box.scrollTop = box.scrollHeight;
+  });
+  box.scrollTop = preserveScroll ? prevTop : box.scrollHeight;
 }
 
 async function sendAdvisorMessage(message) {
@@ -3198,22 +5898,131 @@ async function sendAdvisorMessage(message) {
   renderAdvisorAttachments();
 
   const userDisplay = pendingAttachments.length
-    ? `${message}\n\n(Attached: ${pendingAttachments.map((a) => a.filename).join(", ")})`
+    ? `${message}\n\n_(Attached: ${pendingAttachments.map((a) => a.filename).join(", ")})_`
     : message;
 
-  // Optimistically show user message + live assistant bubble
-  state.chatMessages.push({ role: "user", content: userDisplay, steps: [], proposals: [] });
-  const startedAt = Date.now();
-  const liveMsg = { role: "assistant", content: "", steps: [], proposals: [], streaming: true, startedAt };
-  state.chatMessages.push(liveMsg);
-  renderChatMessages();
+  const box = $("advisor-messages");
+  if (!state.chatMessages.length) {
+    box.replaceChildren();
+  }
 
-  const elapsedTimer = setInterval(() => {
-    const elNode = $("live-elapsed-sec");
-    if (elNode) {
-      elNode.textContent = `${Math.max(0, Math.round((Date.now() - startedAt) / 1000))}s`;
+  // Append user bubble + ONE live assistant turn bubble (never full-list replaceChildren on deltas!)
+  state.chatMessages.push({ role: "user", content: userDisplay, steps: [], proposals: [] });
+  box.append(buildUserMessageEl(userDisplay));
+
+  const liveMsg = {
+    role: "assistant",
+    content: "",
+    steps: [],
+    proposals: [],
+    streaming: true,
+    serverProposalEvent: null,
+  };
+  state.chatMessages.push(liveMsg);
+
+  const activityTextEl = el("span", { className: "chat-live-text", textContent: "Thinking in sandboxed agy..." });
+  const elapsedEl = el("span", { className: "muted num", textContent: "0s" });
+  const activityBar = el(
+    "div",
+    { className: "chat-live-activity" },
+    el(
+      "span",
+      { className: "chat-live-main" },
+      el("span", { className: "pulse-dot", "aria-hidden": "true" }),
+      activityTextEl,
+    ),
+    elapsedEl,
+  );
+  const stepsSummaryEl = el("summary", {
+    className: "muted",
+    style: { fontSize: "0.76rem", cursor: "pointer" },
+  });
+  const stepsListEl = el("ul", { className: "chat-step-log" });
+  const stepsDetailsEl = el("details", { hidden: true }, stepsSummaryEl, stepsListEl);
+  const mdWrapEl = el("div", { className: "chat-md", hidden: true });
+  const pendingWrapEl = el("div", { hidden: true });
+  const liveBubbleEl = el("div", { className: "chat-msg assistant" }, activityBar, stepsDetailsEl, mdWrapEl, pendingWrapEl);
+  box.append(liveBubbleEl);
+
+  const scrollCtrl = attachScrollYieldingAutoScroll(box);
+  scrollCtrl.scrollToBottomIfActive();
+
+  let renderedStepCount = 0;
+  let lastRenderedText = "";
+  let lastPendingKey = "";
+  let userToggledSteps = false;
+  stepsSummaryEl.addEventListener("click", () => {
+    userToggledSteps = true;
+  });
+
+  const renderLiveBubble = ({ elapsedSec } = {}) => {
+    if (elapsedSec !== undefined) {
+      elapsedEl.textContent = `${elapsedSec}s`;
     }
-  }, 1000);
+    const parsed = sanitizeStreamingProposals(liveMsg.content, "portfolio-proposal", { isFinal: false });
+    const srvProp = liveMsg.serverProposalEvent;
+    const isBuildingProposal = Boolean(
+      parsed.buildingProposal || parsed.pendingProposals > 0 || srvProp?.building,
+    );
+    const pendingCount = Math.max(parsed.pendingProposals, Number(srvProp?.count || 0));
+    const pendingTitles = Array.from(
+      new Set([...(srvProp?.titles || []), ...(parsed.titles || [])].filter(Boolean)),
+    );
+    const hasProse = parsed.text.trim().length > 0;
+
+    let statusLabel = "Thinking in sandboxed agy...";
+    if (isBuildingProposal) {
+      statusLabel = "Preparing 1-click Apply proposal...";
+    } else if (hasProse) {
+      statusLabel = "Writing response...";
+    } else if (liveMsg.steps.length > 0) {
+      statusLabel = friendlyToolStep(liveMsg.steps[liveMsg.steps.length - 1]);
+    }
+    activityTextEl.textContent = statusLabel;
+    $("advisor-status").textContent = isBuildingProposal
+      ? "Building proposal..."
+      : hasProse
+        ? "Writing response..."
+        : statusLabel;
+
+    if (liveMsg.steps.length > 0) {
+      stepsDetailsEl.hidden = false;
+      stepsSummaryEl.textContent = `Working (${liveMsg.steps.length} tool step${liveMsg.steps.length === 1 ? "" : "s"} so far)`;
+      while (renderedStepCount < liveMsg.steps.length) {
+        stepsListEl.append(el("li", { textContent: friendlyToolStep(liveMsg.steps[renderedStepCount]) }));
+        renderedStepCount += 1;
+      }
+      if (!userToggledSteps) {
+        stepsDetailsEl.open = !hasProse;
+      }
+    }
+
+    if (hasProse && parsed.text !== lastRenderedText) {
+      mdWrapEl.hidden = false;
+      renderMarkdown(mdWrapEl, parsed.text);
+      lastRenderedText = parsed.text;
+    }
+
+    if (isBuildingProposal) {
+      const nextKey = `${pendingCount}|${pendingTitles.join("||")}`;
+      if (nextKey !== lastPendingKey) {
+        pendingWrapEl.hidden = false;
+        pendingWrapEl.replaceChildren(buildPendingProposalCard(pendingCount, pendingTitles));
+        lastPendingKey = nextKey;
+      }
+    } else if (lastPendingKey) {
+      pendingWrapEl.hidden = true;
+      pendingWrapEl.replaceChildren();
+      lastPendingKey = "";
+    }
+
+    scrollCtrl.scrollToBottomIfActive();
+  };
+
+  const liveCtrl = createLiveTurnController(renderLiveBubble);
+  liveCtrl.startElapsed((sec) => {
+    elapsedEl.textContent = `${sec}s`;
+  });
 
   try {
     const resp = await fetch("/api/chat/stream", {
@@ -3238,6 +6047,7 @@ async function sendAdvisorMessage(message) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let sawDone = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -3258,29 +6068,71 @@ async function sendAdvisorMessage(message) {
         } catch {
           continue;
         }
-        if (evName === "delta") {
+        if (evName === "init" && payload.model) {
+          state.defaultModel = payload.model;
+          updateAdvisorModelSubtitle(payload.model);
+        } else if (evName === "delta") {
           liveMsg.content += payload.text || "";
-          const check = sanitizeStreamingProposalBlocks(liveMsg.content);
-          $("advisor-status").textContent =
-            check.buildingProposal || check.pendingProposals > 0 ? "Building proposal..." : "Writing response...";
-          renderChatMessages();
+          liveCtrl.scheduleRender();
+        } else if (evName === "proposal_building") {
+          liveMsg.serverProposalEvent = payload;
+          liveCtrl.scheduleRender();
         } else if (evName === "step") {
           liveMsg.steps.push(payload.step);
-          $("advisor-status").textContent = friendlyToolStep(payload.step);
-          renderChatMessages();
+          liveCtrl.scheduleRender();
         } else if (evName === "error") {
-          showToast(payload.error || "Advisor error", true);
+          liveMsg.errorMessage = payload.error || "Advisor error";
+          showToast(liveMsg.errorMessage, true);
         } else if (evName === "done") {
+          sawDone = true;
+          liveCtrl.finish();
+          const keepScroll = !scrollCtrl.isActive();
+          scrollCtrl.detach();
           liveMsg.streaming = false;
-          await loadChatThread();
+          const data = await api(`/api/chat/thread${state.activeThreadId ? `?thread_id=${encodeURIComponent(state.activeThreadId)}` : ""}`);
+          state.activeThreadId = data.thread?.id || "";
+          state.chatThreads = data.threads || [];
+          state.chatMessages = data.messages || [];
+          if (data.default_model) {
+            state.defaultModel = data.default_model;
+            updateAdvisorModelSubtitle(state.defaultModel);
+          }
+          renderThreadSelector();
+          renderChatMessages({ preserveScroll: keepScroll });
         }
+      }
+    }
+    if (!sawDone) {
+      await loadChatThread();
+      if (liveMsg.errorMessage) {
+        state.chatMessages.push({
+          role: "assistant",
+          content: `**Turn failed:** ${liveMsg.errorMessage}`,
+          steps: liveMsg.steps,
+          proposals: [],
+          isError: true,
+          retryMessage: message,
+          context: { model: state.defaultModel },
+        });
+        renderChatMessages();
       }
     }
   } catch (err) {
     showToast(err.message, true);
     await loadChatThread();
+    state.chatMessages.push({
+      role: "assistant",
+      content: `**Turn failed:** ${err.message}`,
+      steps: liveMsg.steps,
+      proposals: [],
+      isError: true,
+      retryMessage: message,
+      context: { model: state.defaultModel },
+    });
+    renderChatMessages();
   } finally {
-    clearInterval(elapsedTimer);
+    liveCtrl.finish();
+    scrollCtrl.detach();
     liveMsg.streaming = false;
     state.chatStreaming = false;
     $("chat-send-btn").disabled = false;

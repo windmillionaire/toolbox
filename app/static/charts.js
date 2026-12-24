@@ -1,5 +1,7 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+let _chartTipSeq = 1;
+
 function svgEl(tag, attrs = {}, text = "") {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -33,9 +35,170 @@ export function fmtPct(value, signed = false, digits = 1) {
 }
 
 /**
+ * Shared WCAG 1.4.13-compliant floating tooltip controller for touch, mouse, and keyboard focus.
+ * Dismissible via Escape or outside tap, hoverable without flickering, and stays within bounds.
+ */
+function createChartTooltip(host) {
+  host.classList.add("chart-host");
+  const tipId = `chart-tip-${_chartTipSeq++}`;
+  const tip = document.createElement("div");
+  tip.id = tipId;
+  tip.className = "chart-tooltip";
+  tip.setAttribute("role", "tooltip");
+  tip.hidden = true;
+  host.append(tip);
+
+  let activeTarget = null;
+  let pinnedTarget = null;
+  let hideTimer = null;
+
+  const clearHide = () => {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  };
+
+  const hide = (force = false) => {
+    clearHide();
+    if (!force && pinnedTarget) return;
+    if (activeTarget) {
+      activeTarget.removeAttribute("aria-describedby");
+      activeTarget.classList.remove("is-active");
+    }
+    activeTarget = null;
+    pinnedTarget = null;
+    tip.hidden = true;
+  };
+
+  const scheduleHide = () => {
+    clearHide();
+    hideTimer = window.setTimeout(() => hide(false), 140);
+  };
+
+  const positionAt = (target) => {
+    const hostRect = host.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    tip.hidden = false;
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    const tipRect = tip.getBoundingClientRect();
+
+    let left = targetRect.left - hostRect.left + targetRect.width / 2 - tipRect.width / 2;
+    const maxLeft = Math.max(4, hostRect.width - tipRect.width - 4);
+    left = Math.max(4, Math.min(maxLeft, left));
+
+    let top = targetRect.top - hostRect.top - tipRect.height - 10;
+    let placement = "top";
+    if (top < 4) {
+      top = targetRect.bottom - hostRect.top + 10;
+      placement = "bottom";
+    }
+    tip.dataset.placement = placement;
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  };
+
+  const show = (target, lines, { pin = false } = {}) => {
+    clearHide();
+    if (activeTarget && activeTarget !== target) {
+      activeTarget.removeAttribute("aria-describedby");
+      activeTarget.classList.remove("is-active");
+    }
+    activeTarget = target;
+    if (pin) pinnedTarget = target;
+    target.setAttribute("aria-describedby", tipId);
+    target.classList.add("is-active");
+
+    tip.replaceChildren();
+    lines.forEach((line, idx) => {
+      if (!line) return;
+      const div = document.createElement("div");
+      div.className = idx === 0 ? "chart-tooltip-title" : "chart-tooltip-sub";
+      div.textContent = line;
+      tip.append(div);
+    });
+    positionAt(target);
+  };
+
+  // Hoverable: keep tooltip open when pointer enters it
+  tip.addEventListener("pointerenter", clearHide);
+  tip.addEventListener("pointerleave", () => {
+    if (!pinnedTarget) scheduleHide();
+  });
+
+  // Dismissible via Escape or outside tap/click (auto-cleans if host is re-rendered/detached)
+  const onDocKeyDown = (e) => {
+    if (!host.isConnected) {
+      document.removeEventListener("keydown", onDocKeyDown);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+      return;
+    }
+    if (e.key === "Escape" && !tip.hidden) {
+      hide(true);
+    }
+  };
+  const onDocPointerDown = (e) => {
+    if (!host.isConnected) {
+      document.removeEventListener("keydown", onDocKeyDown);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+      return;
+    }
+    if (!tip.hidden && !host.contains(e.target)) {
+      hide(true);
+    }
+  };
+  document.addEventListener("keydown", onDocKeyDown);
+  document.addEventListener("pointerdown", onDocPointerDown);
+
+  const bind = (target, getLines, { onActivate } = {}) => {
+    target.classList.add("chart-interactive");
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "0");
+
+    target.addEventListener("pointerenter", (e) => {
+      if (e.pointerType === "touch") return;
+      pinnedTarget = null;
+      show(target, getLines());
+    });
+    target.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "touch") return;
+      scheduleHide();
+    });
+    target.addEventListener("focus", () => {
+      show(target, getLines());
+    });
+    target.addEventListener("blur", () => {
+      if (pinnedTarget !== target) scheduleHide();
+    });
+    target.addEventListener("click", (e) => {
+      if (onActivate) onActivate(e);
+      if (pinnedTarget === target && !tip.hidden) {
+        hide(true);
+      } else {
+        show(target, getLines(), { pin: true });
+      }
+    });
+    target.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (pinnedTarget === target && !tip.hidden) {
+          hide(true);
+        } else {
+          show(target, getLines(), { pin: true });
+        }
+      } else if (e.key === "Escape") {
+        hide(true);
+      }
+    });
+  };
+
+  return { bind, show, hide };
+}
+
+/**
  * Target vs Actual horizontal allocation & drift chart (supports both flat and nested parent/child buckets).
  */
-export function renderAllocationBars(container, allocations) {
+export function renderAllocationBars(container, allocations, opts = {}) {
   container.replaceChildren();
   if (!allocations || !allocations.length) {
     const empty = document.createElement("p");
@@ -44,6 +207,9 @@ export function renderAllocationBars(container, allocations) {
     container.append(empty);
     return;
   }
+
+  const onAskAdvisor = typeof opts.onAskAdvisor === "function" ? opts.onAskAdvisor : null;
+  const tooltip = createChartTooltip(container);
 
   const hasNested = allocations.some((b) => Boolean(b.parent_id));
   const ordered = [];
@@ -118,14 +284,27 @@ export function renderAllocationBars(container, allocations) {
     driftPill.textContent = `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;
     right.append(actualSpan, targetSpan, driftPill);
 
+    if (onAskAdvisor) {
+      const askBtn = document.createElement("button");
+      askBtn.type = "button";
+      askBtn.className = "btn btn-ghost btn-sm ask-advisor-link";
+      askBtn.textContent = "Ask Advisor →";
+      askBtn.setAttribute("aria-label", `Ask AI Advisor about ${b.name} allocation`);
+      askBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onAskAdvisor(b);
+      });
+      right.append(askBtn);
+    }
+
     head.append(left, right);
 
     const track = document.createElement("div");
     track.className = "alloc-bar-track";
-    track.setAttribute("role", "img");
+    track.setAttribute("role", "button");
     track.setAttribute(
       "aria-label",
-      `${b.name}: actual ${b.actual_pct}% versus target ${b.target_pct}%, drift ${fmtPct(b.drift_pct, true)}`,
+      `${b.name}: actual ${fmtPct(b.actual_pct)} versus target ${fmtPct(b.target_pct)}, drift ${fmtPct(b.drift_pct, true)}`,
     );
 
     const fill = document.createElement("div");
@@ -136,9 +315,18 @@ export function renderAllocationBars(container, allocations) {
     const marker = document.createElement("div");
     marker.className = "alloc-target-marker";
     marker.style.left = `${Math.min(100, (Number(b.target_pct || 0) / scaleMax) * 100)}%`;
-    marker.title = `Target: ${b.target_pct}%`;
 
     track.append(fill, marker);
+    tooltip.bind(
+      track,
+      () => [
+        `${b.name} (${b.status === "overweight" ? "Overweight" : b.status === "underweight" ? "Underweight" : "On Target"})`,
+        `Actual: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`,
+        `Target: ${fmtPct(b.target_pct)} · Drift: ${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`,
+      ],
+      { onActivate: (e) => e.stopPropagation() },
+    );
+
     row.append(head, track);
     list.append(row);
   }
@@ -147,7 +335,7 @@ export function renderAllocationBars(container, allocations) {
 }
 
 /**
- * Native SVG Donut Chart for actual allocation.
+ * Native SVG Donut Chart for actual allocation with interactive touch/click/focus tooltips.
  */
 export function renderDonutChart(container, leafAllocations, totalUsd) {
   container.replaceChildren();
@@ -158,6 +346,8 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
   const r = 72;
   const stroke = 26;
   const circ = 2 * Math.PI * r;
+
+  const tooltip = createChartTooltip(container);
 
   const wrap = document.createElement("div");
   wrap.className = "donut-layout";
@@ -182,23 +372,35 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
     }),
   );
 
+  const segById = new Map();
   let offset = 0;
   for (const b of nonZero) {
     const frac = totalUsd > 0 ? Number(b.actual_usd) / totalUsd : 0;
     const dash = Math.max(0, frac * circ);
+    const label = `${b.name}: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`;
     const seg = svgEl("circle", {
       cx,
       cy,
       r,
       fill: "none",
-      stroke: b.color || "#1c6b5e",
+      stroke: b.color || "var(--accent)",
       "stroke-width": stroke,
       "stroke-dasharray": `${dash} ${circ - dash}`,
       "stroke-dashoffset": `${-offset}`,
       transform: `rotate(-90 ${cx} ${cy})`,
+      role: "button",
+      tabindex: "0",
+      "aria-label": label,
+      class: "donut-slice",
     });
-    const titleEl = svgEl("title", {}, `${b.name}: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`);
-    seg.append(titleEl);
+    seg.append(svgEl("title", {}, label));
+    const lines = () => [
+      b.name,
+      `${fmtPct(b.actual_pct)} · ${fmtUsd(b.actual_usd)}`,
+      b.target_pct != null ? `Target ${fmtPct(b.target_pct)} (${fmtPct(b.drift_pct, true)} drift)` : "",
+    ];
+    tooltip.bind(seg, lines);
+    segById.set(b.id || b.name, seg);
     svg.append(seg);
     offset += dash;
   }
@@ -232,6 +434,9 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
   legend.className = "donut-legend";
   for (const b of leafAllocations || []) {
     const li = document.createElement("li");
+    li.setAttribute("role", "button");
+    li.setAttribute("tabindex", "0");
+    li.setAttribute("aria-label", `${b.name}: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`);
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = b.color || "var(--accent)";
@@ -242,6 +447,19 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
     val.className = "legend-val num";
     val.textContent = `${fmtPct(b.actual_pct)}`;
     li.append(sw, nm, val);
+
+    const linkedSeg = segById.get(b.id || b.name);
+    tooltip.bind(li, () => [
+      b.name,
+      `${fmtPct(b.actual_pct)} · ${fmtUsd(b.actual_usd)}`,
+      b.target_pct != null ? `Target ${fmtPct(b.target_pct)} (${fmtPct(b.drift_pct, true)} drift)` : "",
+    ]);
+    if (linkedSeg) {
+      li.addEventListener("pointerenter", () => linkedSeg.classList.add("is-active"));
+      li.addEventListener("pointerleave", () => linkedSeg.classList.remove("is-active"));
+      li.addEventListener("focus", () => linkedSeg.classList.add("is-active"));
+      li.addEventListener("blur", () => linkedSeg.classList.remove("is-active"));
+    }
     legend.append(li);
   }
 
@@ -250,15 +468,17 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
 }
 
 /**
- * Stacked horizontal tax-bucket breakdown bar.
+ * Stacked horizontal tax-bucket breakdown bar with interactive touch/click/focus tooltips.
  */
 export function renderTaxBucketsBar(container, taxBuckets) {
   container.replaceChildren();
   const colors = {
-    taxable: "#b8651f",
-    tax_deferred: "#2f7da3",
-    tax_free: "#1c6b5e",
+    taxable: "var(--warm)",
+    tax_deferred: "var(--info)",
+    tax_free: "var(--accent)",
   };
+  const tooltip = createChartTooltip(container);
+
   const bar = document.createElement("div");
   bar.className = "stacked-bar";
   for (const tb of taxBuckets || []) {
@@ -267,7 +487,10 @@ export function renderTaxBucketsBar(container, taxBuckets) {
     seg.className = "stacked-seg";
     seg.style.width = `${tb.pct}%`;
     seg.style.background = colors[tb.key] || "var(--accent)";
-    seg.title = `${tb.label}: ${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})`;
+    seg.setAttribute("role", "button");
+    seg.setAttribute("tabindex", "0");
+    seg.setAttribute("aria-label", `${tb.label}: ${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})`);
+    tooltip.bind(seg, () => [tb.label, `${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)} of portfolio)`]);
     bar.append(seg);
   }
   const rows = document.createElement("div");
@@ -293,7 +516,7 @@ export function renderTaxBucketsBar(container, taxBuckets) {
 }
 
 /**
- * Native SVG snapshot net-worth timeline chart.
+ * Native SVG snapshot net-worth timeline chart with touch-friendly hit targets & tooltips.
  */
 export function renderTimelineChart(container, timeline) {
   container.replaceChildren();
@@ -304,6 +527,9 @@ export function renderTimelineChart(container, timeline) {
     container.append(p);
     return;
   }
+
+  const tooltip = createChartTooltip(container);
+
   const w = 540;
   const h = 165;
   const padL = 62;
@@ -384,6 +610,27 @@ export function renderTimelineChart(container, timeline) {
   }
 
   coords.forEach((c, idx) => {
+    const prevVal = idx > 0 ? Number(coords[idx - 1].pt.total_value_usd || 0) : null;
+    const curVal = Number(c.pt.total_value_usd || 0);
+    const delta = prevVal !== null ? curVal - prevVal : null;
+    const deltaPct = prevVal && prevVal > 0 ? (delta / prevVal) * 100 : null;
+    const label = `${c.pt.date}: ${fmtUsd(curVal)}`;
+
+    const grp = svgEl("g", {
+      role: "button",
+      tabindex: "0",
+      "aria-label": label,
+      class: "timeline-point",
+    });
+    // Generous touch target around visible dot
+    grp.append(
+      svgEl("circle", {
+        cx: c.x,
+        cy: c.y,
+        r: "14",
+        fill: "transparent",
+      }),
+    );
     const dot = svgEl("circle", {
       cx: c.x,
       cy: c.y,
@@ -391,9 +638,18 @@ export function renderTimelineChart(container, timeline) {
       fill: "var(--surface)",
       stroke: "var(--accent)",
       "stroke-width": "2.5",
+      class: "timeline-dot",
     });
-    dot.append(svgEl("title", {}, `${c.pt.date}: ${fmtUsd(c.pt.total_value_usd)}`));
-    svg.append(dot);
+    grp.append(dot, svgEl("title", {}, label));
+    tooltip.bind(grp, () => [
+      c.pt.date,
+      fmtUsd(curVal),
+      delta !== null
+        ? `${fmtUsd(delta, true)}${deltaPct !== null ? ` (${fmtPct(deltaPct, true)})` : ""} vs prior`
+        : "Initial snapshot",
+    ]);
+    svg.append(grp);
+
     if (idx === 0 || idx === coords.length - 1 || coords.length <= 5) {
       svg.append(
         svgEl(
