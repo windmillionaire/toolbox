@@ -299,7 +299,7 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     targetSpan.className = "muted";
     targetSpan.textContent = `Target ${fmtPct(b.target_pct)}`;
     const driftPill = document.createElement("span");
-    driftPill.className = `pill ${
+    driftPill.className = `pill num ${
       b.status === "overweight" ? "pill-warm" : b.status === "underweight" ? "pill-info" : "pill-ok"
     }`;
     driftPill.textContent = `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;

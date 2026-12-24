@@ -7,8 +7,8 @@ import {
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=6";
-import { renderMarkdown } from "./markdown.js?v=6";
+} from "./charts.js?v=7";
+import { renderMarkdown } from "./markdown.js?v=7";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 
@@ -365,6 +365,54 @@ function taxBucketPillClass(tb) {
       tax_deferred: "pill-info",
       tax_free: "pill-ok",
     }[tb] || ""
+  );
+}
+
+function titleCaseLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  return s
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function guardrailStatusLabel(status) {
+  const key = String(status || "").trim().toLowerCase();
+  return (
+    {
+      pass: "Pass",
+      warn: "Warn",
+      breach: "Breach",
+    }[key] || titleCaseLabel(key)
+  );
+}
+
+function formatSourceTypeLabel(st) {
+  const key = String(st || "").trim().toLowerCase();
+  return (
+    {
+      csv: "CSV",
+      pdf: "PDF",
+      screenshot: "Screenshot",
+      quick_paste: "Quick Paste",
+      manual: "Manual",
+      interim_rebalance: "Interim Rebalance",
+    }[key] || titleCaseLabel(key)
+  );
+}
+
+function formatProposalTypeLabel(pt) {
+  const key = String(pt || "").trim().toLowerCase();
+  return (
+    {
+      update_targets: "Update Targets",
+      update_policy: "Update Policy",
+      classify_holding: "Classify Holding",
+      create_whatif: "What-If Scenario",
+      add_rebalance_action: "Add Trade",
+      update_rebalance_action: "Update Trade",
+      remove_rebalance_action: "Remove Trade",
+    }[key] || titleCaseLabel(key)
   );
 }
 
@@ -1323,7 +1371,7 @@ function renderOverviewTab() {
       ls.attrition_delta_pct != null
         ? el("span", {
             className: `pill num ${ls.attrition_delta_pct <= 0 ? "pill-ok" : "pill-warm"}`,
-            textContent: `Attrition trend: ${fmtPct(ls.attrition_delta_pct, true)} share of net worth`,
+            textContent: `Attrition Trend: ${fmtPct(ls.attrition_delta_pct, true)} of Net Worth`,
           })
         : null;
     legCard.append(
@@ -1459,7 +1507,7 @@ function renderOverviewTab() {
           "div",
           { className: "row-between" },
           el("strong", { textContent: g.label }),
-          el("span", { className: `pill ${pillCls}`, textContent: g.status.toUpperCase() }),
+          el("span", { className: `pill ${pillCls}`, textContent: guardrailStatusLabel(g.status) }),
         ),
         el("span", { className: "muted num", textContent: g.detail }),
       ),
@@ -1734,7 +1782,7 @@ function renderFinancialRunwayCard(ov) {
         ...outsideAssets.map((a) => {
           const eq = Math.max(0, Number(a.estimated_value_usd || 0) - Number(a.debt_usd || 0));
           const cf = a.annual_cashflow_usd != null && Number(a.annual_cashflow_usd) !== 0 ? ` · ${fmtUsd(a.annual_cashflow_usd, true)}/yr` : "";
-          return el("span", { className: "pill num", textContent: `${a.name}: ${fmtUsd(eq)} equity${cf}` });
+          return el("span", { className: "pill num", textContent: `${a.name}: ${fmtUsd(eq)} Equity${cf}` });
         }),
       ),
     );
@@ -1804,13 +1852,13 @@ function renderTaxBucketSection(ov) {
             cashTargetBucket
               ? el("span", {
                   className: `pill num ${excessCashUsd > 500 ? "pill-warm" : "pill-ok"}`,
-                  textContent: `vs ${fmtUsd(cashTargetUsd)} target (${fmtUsd(excessCashUsd, true)})`,
+                  textContent: `Vs. ${fmtUsd(cashTargetUsd)} Target (${fmtUsd(excessCashUsd, true)})`,
                 })
               : null,
             taxAdvIdleUsd >= 250
               ? el("span", {
                   className: "pill pill-warm num",
-                  textContent: `${fmtUsd(taxAdvIdleUsd)} uninvested in Roth/IRA`,
+                  textContent: `${fmtUsd(taxAdvIdleUsd)} Uninvested in Roth/IRA`,
                 })
               : null,
           ),
@@ -1899,7 +1947,7 @@ function renderTaxBucketSection(ov) {
             ? el("span", {
                 className: "pill pill-warm",
                 title: `${fmtUsd(misplacedUsd)} of ${b.name} sits outside preferred ${taxBucketLabel(pref)} accounts`,
-                textContent: `${fmtUsd(misplacedUsd)} off-loc`,
+                textContent: `${fmtUsd(misplacedUsd)} Off-Location`,
               })
             : el("span", { className: "pill pill-ok", textContent: "Aligned" });
 
@@ -2098,7 +2146,7 @@ function renderTaxOpportunitiesCard(ov) {
       lossLots.length
         ? el("span", {
             className: "pill pill-ok num",
-            textContent: `~${fmtUsd(totalEstTaxOffset)} est. tax offset`,
+            textContent: `~${fmtUsd(totalEstTaxOffset)} Est. Tax Offset`,
           })
         : el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: "None currently" }),
     ),
@@ -2390,9 +2438,9 @@ function renderFixedIncomeCard(ov) {
       datedBonds.length
         ? el("span", {
             className: "pill num",
-            textContent: `${datedBonds.length} dated bond(s) · ${fmtUsd(datedBonds.reduce((s, b) => s + Number(b.effective_value_usd || 0), 0))}`,
+            textContent: `${datedBonds.length} Dated ${datedBonds.length === 1 ? "Bond" : "Bonds"} · ${fmtUsd(datedBonds.reduce((s, b) => s + Number(b.effective_value_usd || 0), 0))}`,
           })
-        : el("span", { className: "pill num", textContent: `${undatedFi.length} holding(s) · ${fmtUsd(totalFiUsd)}` }),
+        : el("span", { className: "pill num", textContent: `${undatedFi.length} ${undatedFi.length === 1 ? "Holding" : "Holdings"} · ${fmtUsd(totalFiUsd)}` }),
     ),
   );
 
@@ -2492,7 +2540,7 @@ function renderFixedIncomeCard(ov) {
           maturingSoonBonds.length > 0
             ? el("span", {
                 className: "pill pill-warm num",
-                textContent: `${maturingSoonBonds.length} maturing ≤90d`,
+                textContent: `${maturingSoonBonds.length} Maturing ≤90d`,
               })
             : null,
         ),
@@ -2558,7 +2606,7 @@ function renderFixedIncomeCard(ov) {
           el("td", { "data-label": "Horizon" }, statusBadge),
           el(
             "td",
-            { "data-label": "Action", style: { textAlign: "right" } },
+            { className: "actions-cell", "data-label": "Action" },
             el("button", {
               type: "button",
               className: "btn btn-ghost btn-sm ask-advisor-link",
@@ -3612,13 +3660,13 @@ function renderStagedImports() {
           el(
             "div",
             { className: "row-inline", style: { marginTop: "0.25rem" } },
-            el("span", { className: "pill pill-info", textContent: imp.source_type.toUpperCase() }),
+            el("span", { className: "pill pill-info", textContent: formatSourceTypeLabel(imp.source_type) }),
             el("span", {
               className: `pill ${imp.status === "ready" ? "pill-ok" : imp.status === "error" ? "pill-danger" : "pill-warm"}`,
-              textContent: imp.status,
+              textContent: titleCaseLabel(imp.status),
             }),
             redactions
-              ? el("span", { className: "pill pill-ok", textContent: `PII scrubbed locally: ${redactions}` })
+              ? el("span", { className: "pill pill-ok", textContent: `PII Scrubbed Locally: ${redactions}` })
               : null,
           ),
         ),
@@ -3847,8 +3895,8 @@ function renderStagedImports() {
           const reconciled = Math.abs(diff) <= Math.max(1, Math.abs(reported) * 0.002);
           reconcilePillEl.className = `pill num ${reconciled ? "pill-ok" : "pill-warm"}`;
           reconcilePillEl.textContent = reconciled
-            ? `Matches total: ${fmtUsd(computed)}`
-            : `Sum ${fmtUsd(computed)} vs Reported ${fmtUsd(reported)} (${fmtUsd(diff, true)})`;
+            ? `Matches Total: ${fmtUsd(computed)}`
+            : `Sum ${fmtUsd(computed)} vs. Reported ${fmtUsd(reported)} (${fmtUsd(diff, true)})`;
         };
         updateReconcileBadge();
 
@@ -3959,7 +4007,7 @@ function renderStagedImports() {
             el("td", { style: { textAlign: "center" } }, cashChk),
             el(
               "td",
-              {},
+              { className: "actions-cell" },
               el("button", {
                 type: "button",
                 className: "btn btn-ghost btn-sm text-danger",
@@ -4369,7 +4417,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         ),
         el(
           "td",
-          { "data-label": "Actions", style: { textAlign: "right" } },
+          { className: "actions-cell", "data-label": "Actions" },
           el("button", {
             type: "button",
             className: "btn btn-ghost btn-sm ask-advisor-link",
@@ -4618,7 +4666,7 @@ function renderAccountsList() {
         const policyControls = !h.is_cash
           ? el(
               "div",
-              { className: "row-inline" },
+              { className: "row-inline", style: { flexWrap: "nowrap" } },
               el("button", {
                 type: "button",
                 className: `pill ${isLegacy ? "pill-info" : ""}`,
@@ -4712,7 +4760,7 @@ function renderAccountsList() {
             el("td", { "data-label": "Tax Lot" }, lotToggle),
             el(
               "td",
-              { "data-label": "Actions" },
+              { className: "actions-cell", "data-label": "Actions" },
               el(
                 "div",
                 { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
@@ -5121,7 +5169,7 @@ async function openSnapshotsDialog(acc) {
               el("strong", { className: "num", textContent: s.as_of_date }),
               idx === 0 ? el("span", { className: "pill pill-ok", style: { marginLeft: "0.45rem" }, textContent: "Latest" }) : null,
             ),
-            el("td", {}, el("span", { className: "pill", textContent: s.source_type })),
+            el("td", {}, el("span", { className: "pill", textContent: formatSourceTypeLabel(s.source_type) })),
             el("td", { className: "muted", style: { fontSize: "0.82rem" }, textContent: s.source_filename || s.notes || "—" }),
             el(
               "td",
@@ -5137,7 +5185,7 @@ async function openSnapshotsDialog(acc) {
             ),
             el(
               "td",
-              { style: { textAlign: "right" } },
+              { className: "actions-cell" },
               el(
                 "div",
                 { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
@@ -5586,7 +5634,7 @@ function renderTargetsEditor() {
         el("td", { style: { textAlign: "center" } }, flyerChk),
         el(
           "td",
-          {},
+          { className: "actions-cell" },
           el(
             "div",
             { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
@@ -5771,7 +5819,7 @@ function renderOutsideAssetsEditor() {
         el("td", {}, noteIn),
         el(
           "td",
-          {},
+          { className: "actions-cell" },
           el("button", {
             type: "button",
             className: "btn btn-ghost btn-sm text-danger",
@@ -6001,9 +6049,9 @@ function wireRebalanceControls() {
 }
 
 function actionPillMeta(action) {
-  if (action === "buy") return { cls: "pill-ok", label: "BUY" };
-  if (action === "donate_daf") return { cls: "pill-info", label: "DONATE TO DAF" };
-  return { cls: "pill-warm", label: "SELL" };
+  if (action === "buy") return { cls: "pill-ok", label: "Buy" };
+  if (action === "donate_daf") return { cls: "pill-info", label: "Donate to DAF" };
+  return { cls: "pill-warm", label: "Sell" };
 }
 
 async function refreshRebalancePlans() {
@@ -6068,7 +6116,7 @@ function renderActiveRebalancePlan() {
         { className: "row-inline" },
         el("strong", { textContent: `${doneCount} of ${actions.length} trades completed` }),
         plan.interim_applied_at
-          ? el("span", { className: "pill pill-ok", textContent: `Interim snapshot applied ${plan.interim_applied_at.slice(0, 10)}` })
+          ? el("span", { className: "pill pill-ok", textContent: `Interim Snapshot Applied ${plan.interim_applied_at.slice(0, 10)}` })
           : null,
       ),
       el("span", { className: "muted num", textContent: summaryParts.join(" · ") || "Empty checklist" }),
@@ -6460,9 +6508,9 @@ function whatifFundingLabel(src) {
 
 function summarizeGuardrailsStatus(guardrails) {
   if (!Array.isArray(guardrails) || !guardrails.length) return { cls: "", label: "—" };
-  if (guardrails.some((g) => g.status === "breach")) return { cls: "pill-danger", label: "BREACH" };
-  if (guardrails.some((g) => g.status === "warn")) return { cls: "pill-warm", label: "WARN" };
-  return { cls: "pill-ok", label: "PASS" };
+  if (guardrails.some((g) => g.status === "breach")) return { cls: "pill-danger", label: "Breach" };
+  if (guardrails.some((g) => g.status === "warn")) return { cls: "pill-warm", label: "Warn" };
+  return { cls: "pill-ok", label: "Pass" };
 }
 
 async function runWhatIfAnalysis(refreshMarket = true) {
@@ -6575,7 +6623,7 @@ function renderWhatIfResults() {
           return el(
             "div",
             { className: "guardrail-card" },
-            el("div", { className: "row-between" }, el("strong", { textContent: g.label }), el("span", { className: `pill ${pillCls}`, textContent: g.status.toUpperCase() })),
+            el("div", { className: "row-between" }, el("strong", { textContent: g.label }), el("span", { className: `pill ${pillCls}`, textContent: guardrailStatusLabel(g.status) })),
             el("span", { className: "muted num", textContent: g.detail }),
           );
         }),
@@ -6652,7 +6700,7 @@ function renderWhatIfResults() {
                   el(
                     "td",
                     { className: "num", "data-label": "Post-Trade Drift" },
-                    el("span", { className: `pill ${driftPillCls}`, textContent: fmtPct(drift, true, 2) }),
+                    el("span", { className: `pill num ${driftPillCls}`, textContent: fmtPct(drift, true, 2) }),
                   ),
                 );
               }),
@@ -6861,7 +6909,7 @@ async function refreshWhatIfScenarios() {
         ),
         el(
           "td",
-          { "data-label": "Actions", style: { textAlign: "right" } },
+          { className: "actions-cell", "data-label": "Actions" },
           el(
             "div",
             { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
@@ -7673,7 +7721,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
       const propCard = el(
         "div",
         { className: "proposal-card" },
-        el("div", { className: "row-between" }, el("strong", { textContent: prop.title }), statusPill || el("span", { className: "pill pill-info", textContent: prop.proposal_type })),
+        el("div", { className: "row-between" }, el("strong", { textContent: prop.title }), statusPill || el("span", { className: "pill pill-info", textContent: formatProposalTypeLabel(prop.proposal_type) })),
         prop.summary ? el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: prop.summary }) : null,
         renderProposalPayloadPreview(prop),
       );
