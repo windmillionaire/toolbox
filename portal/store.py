@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -12,6 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+logger = logging.getLogger("wake_hub.store")
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -33,14 +36,23 @@ def normalize_email(raw: str) -> str:
     return email
 
 
-def _validate_url(raw: str, field_name: str) -> str:
+def _validate_url(raw: str, field_name: str, *, strict: bool = True) -> str:
     url = raw.strip().rstrip("/")
     if not url:
         raise ConfigValidationError(
             f"{field_name} must be a valid https:// URL (or http://localhost for local dev)."
         )
     if any(ch.isspace() for ch in url):
-        raise ConfigValidationError(f"{field_name} must not contain whitespace.")
+        if strict:
+            raise ConfigValidationError(f"{field_name} must not contain whitespace.")
+        cleaned = re.sub(r"\s+", "", url).rstrip("/")
+        logger.warning(
+            "Stripped legacy whitespace from %s (%r -> %r)",
+            field_name,
+            url,
+            cleaned,
+        )
+        url = cleaned
     parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.netloc and parsed.hostname:
         return url
@@ -119,7 +131,7 @@ def _compact_model_defaults(defaults: dict[str, Any] | None) -> dict[str, str]:
     return {k: v for k, v in defaults.items() if isinstance(v, str) and v.strip()}
 
 
-def validate_apps_payload(raw_apps: Any) -> dict[str, dict[str, Any]]:
+def validate_apps_payload(raw_apps: Any, *, strict: bool = True) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_apps, dict):
         raise ConfigValidationError("'apps' must be a JSON object keyed by app slug.")
     if len(raw_apps) > 50:
@@ -147,10 +159,12 @@ def validate_apps_payload(raw_apps: Any) -> dict[str, dict[str, Any]]:
         if len(description) > 240:
             raise ConfigValidationError(f"App {key!r} description must be 240 characters or less.")
 
-        url = _validate_url(str(entry.get("url") or ""), f"App {key!r} url")
+        url = _validate_url(str(entry.get("url") or ""), f"App {key!r} url", strict=strict)
         raw_health = str(entry.get("health_url") or "").strip()
         health_url = (
-            _validate_url(raw_health, f"App {key!r} health_url") if raw_health else f"{url}/healthz"
+            _validate_url(raw_health, f"App {key!r} health_url", strict=strict)
+            if raw_health
+            else f"{url}/healthz"
         )
 
         raw_admins = entry.get("admins", [])
@@ -299,7 +313,7 @@ class AppConfigStore:
         parsed = json.loads(raw_bytes.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise ConfigValidationError("Config root must be a JSON object.")
-        apps = validate_apps_payload(parsed.get("apps", {}))
+        apps = validate_apps_payload(parsed.get("apps", {}), strict=False)
         return {
             "version": int(parsed.get("version", 1)),
             "updated_at": str(parsed.get("updated_at") or ""),
@@ -351,7 +365,7 @@ class AppConfigStore:
         updated_by: str,
         expected_generation: str | None = None,
     ) -> ConfigSnapshot:
-        cleaned_apps = validate_apps_payload(apps)
+        cleaned_apps = validate_apps_payload(apps, strict=True)
         doc = {
             "version": 1,
             "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),

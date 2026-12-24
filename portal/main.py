@@ -134,11 +134,19 @@ def create_app(
 
     @app.get("/")
     def index_page() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/admin")
     def admin_page() -> FileResponse:
-        return FileResponse(STATIC_DIR / "admin.html", media_type="text/html; charset=utf-8")
+        return FileResponse(
+            STATIC_DIR / "admin.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:

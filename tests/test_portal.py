@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -104,8 +106,13 @@ def test_public_endpoints_do_not_leak_apps(tmp_path: Path) -> None:
 
     home = client.get("/")
     assert home.status_code == 200
+    assert home.headers["Cache-Control"] == "no-store"
     assert "X-Content-Type-Options" in home.headers
     assert "study.example.com" not in home.text
+
+    admin_html = client.get("/admin")
+    assert admin_html.status_code == 200
+    assert admin_html.headers["Cache-Control"] == "no-store"
 
     assert client.get("/api/me").status_code == 401
     assert client.get("/api/status").status_code == 401
@@ -443,3 +450,93 @@ def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path
     assert client.put("/api/admin/config", json={"apps": bad_apps}, headers=CSRF_HEADERS).status_code == 400
     bad_apps["study"] = {**updated_apps["study"], "model_defaults": {"member_chat": "bad model!"}}
     assert client.put("/api/admin/config", json={"apps": bad_apps}, headers=CSRF_HEADERS).status_code == 400
+
+
+def test_legacy_persisted_whitespace_url_loads_cleanly_while_save_stays_strict(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg_path = tmp_path / "apps.json"
+    legacy_doc = {
+        "version": 1,
+        "updated_at": "2026-01-01T00:00:00Z",
+        "updated_by": "super@example.com",
+        "apps": {
+            "focus": {
+                "name": "Focus",
+                "description": "Focus planner",
+                "url": "https://focus.example .com",
+                "health_url": "https://focus.example .com/healthz",
+                "admins": ["super@example.com"],
+                "members": ["kid@example.com"],
+            },
+            "study": {
+                "name": "Study Studio",
+                "description": "Homework helper",
+                "url": "https://study.example .com /",
+                "admins": ["super@example.com"],
+                "members": [],
+            },
+        },
+    }
+    cfg_path.write_text(json.dumps(legacy_doc), encoding="utf-8")
+
+    store = AppConfigStore(local_path=cfg_path, cache_ttl_sec=0.0)
+    with caplog.at_level(logging.WARNING, logger="wake_hub.store"):
+        snap = store.load(force_refresh=True)
+
+    assert snap.apps["focus"]["url"] == "https://focus.example.com"
+    assert snap.apps["focus"]["health_url"] == "https://focus.example.com/healthz"
+    assert snap.apps["study"]["url"] == "https://study.example.com"
+    assert snap.apps["study"]["health_url"] == "https://study.example.com/healthz"
+    assert any("Stripped legacy whitespace" in rec.message for rec in caplog.records)
+
+    # Strict validation still rejects whitespace on save()
+    with pytest.raises(ConfigValidationError, match="must not contain whitespace"):
+        store.save(
+            updated_by="super@example.com",
+            apps={
+                "focus": {
+                    "name": "Focus",
+                    "description": "Focus planner",
+                    "url": "https://focus.example .com",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            },
+        )
+
+    # Live HTTP endpoints load legacy config cleanly instead of returning HTTP 500
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+
+    assert client.get("/").headers["Cache-Control"] == "no-store"
+    assert client.get("/admin").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/me").status_code == 401
+
+    login = client.post("/api/auth/google", json={"credential": "valid:kid@example.com"})
+    assert login.status_code == 200
+    assert login.json()["apps"] == [
+        {
+            "key": "focus",
+            "name": "Focus",
+            "description": "Focus planner",
+            "url": "https://focus.example.com",
+            "role": "member",
+        }
+    ]
+
+    me = client.get("/api/me")
+    assert me.status_code == 200
+    assert me.json()["apps"][0]["url"] == "https://focus.example.com"
+
+    allowlists = client.get(
+        "/internal/allowlists",
+        headers={"Authorization": "Bearer sync-secret-token-123"},
+    )
+    assert allowlists.status_code == 200
+    assert allowlists.json()["apps"]["focus"]["members"] == ["kid@example.com"]
