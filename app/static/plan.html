@@ -10,7 +10,7 @@
   <title>Pocket Itinerary — Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/plan.css?v=4">
+  <link rel="stylesheet" href="/static/plan.css?v=5">
 </head>
 <body>
   <script id="plan-boot" type="application/json">__PLAN_BOOT_JSON__</script>
@@ -25,6 +25,7 @@
       <div class="plan-actions">
         <span id="offline-badge" class="status-pill">Checking…</span>
         <button id="save-offline-btn" type="button" class="primary-btn small" hidden>Save Offline Copy</button>
+        <button id="copy-itinerary-btn" type="button" class="ghost-btn small" hidden>Copy Itinerary</button>
         <a id="plan-ics-link" class="ghost-btn small" href="#" hidden>Export .ics</a>
         <a id="wake-sync-link" class="ghost-btn small" href="#" hidden>Wake &amp; Sync</a>
         <button id="print-btn" type="button" class="ghost-btn small" hidden>Print / PDF</button>
@@ -38,6 +39,6 @@
 
   <div id="plan-toast" class="plan-toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="/static/plan.js?v=4"></script>
+  <script type="module" src="/static/plan.js?v=5"></script>
 </body>
 </html>

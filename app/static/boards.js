@@ -1,5 +1,11 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=4";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=4";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=5";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=5";
+import {
+  appleMapsDirectionsUrl,
+  flashCopyButtonState,
+  flashTemporaryLabel,
+  googleMapsDirectionsUrl,
+} from "/static/travel_utils.js?v=5";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -53,6 +59,48 @@ function el(tag, attrs = {}, ...children) {
     node.append(typeof ch === "string" ? document.createTextNode(ch) : ch);
   }
   return node;
+}
+
+export function makeCopyTagButton({ value, display, ariaLabel, toastLabel = "", callbacks, className = "tag-chip copyable-chip" }) {
+  const clean = String(value || "").trim();
+  if (!clean) return null;
+  const icon = el("span", { className: "copy-chip-icon", "aria-hidden": "true", textContent: "⧉" });
+  const btn = el("button", {
+    type: "button",
+    className,
+    title: `Click to copy ${toastLabel || clean}`,
+    "aria-label": ariaLabel || `Copy ${clean}`,
+  },
+    el("span", { textContent: display || clean }),
+    icon,
+  );
+  btn.addEventListener("click", async () => {
+    const ok = callbacks?.copyValue ? await callbacks.copyValue(clean, toastLabel) : false;
+    flashCopyButtonState(btn, ok);
+    flashTemporaryLabel(icon, ok ? "✓" : "!", 1500);
+  });
+  return btn;
+}
+
+export function makeCopyAddressButton({ value, display = "", label = "address", callbacks }) {
+  const clean = String(value || "").trim();
+  if (!clean) return null;
+  const badge = el("span", { className: "copy-addr-badge", "aria-hidden": "true", textContent: "Copy" });
+  const btn = el("button", {
+    type: "button",
+    className: "copy-addr-btn",
+    title: `Click to copy ${label}`,
+    "aria-label": `Copy ${label}: ${clean}`,
+  },
+    el("span", { className: "copy-addr-text", textContent: display || clean }),
+    badge,
+  );
+  btn.addEventListener("click", async () => {
+    const ok = callbacks?.copyValue ? await callbacks.copyValue(clean, label) : false;
+    flashCopyButtonState(btn, ok);
+    flashTemporaryLabel(badge, ok ? "Copied ✓" : "Failed", 1500);
+  });
+  return btn;
 }
 
 const VOTE_DEFS = [
@@ -384,6 +432,7 @@ export function renderStageBoard(container, state, callbacks) {
     days = [],
     activeArtifactId = "",
     viewMode = "list",
+    checklistHideChecked = false,
   } = state;
   const isAdmin = user?.role === "admin";
   const stageMeta = {
@@ -514,11 +563,28 @@ export function renderStageBoard(container, state, callbacks) {
     const legById = Object.fromEntries(legs.map((l) => [l.id, l]));
     for (const dec of stageDecisions) {
       const leg = legById[dec.leg_id];
+      const det = dec.details || {};
+      const dirUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
+        ? googleMapsDirectionsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
+        : "";
+      const appleUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
+        ? appleMapsDirectionsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
+        : "";
       const meta = el("div", { className: "decision-meta" },
         el("span", { className: `tag-chip ${dec.booking_status === "booked" ? "ok" : "warm"}`, textContent: dec.booking_status.replace("_", " ") }),
         leg ? el("span", { className: "tag-chip", textContent: leg.name }) : null,
-        dec.confirmation_code ? el("span", { className: "tag-chip", textContent: `Conf: ${dec.confirmation_code}` }) : null,
-        dec.estimated_cost ? el("span", { className: "tag-chip", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
+        dec.confirmation_code
+          ? makeCopyTagButton({
+              value: dec.confirmation_code,
+              display: `Conf: ${dec.confirmation_code}`,
+              ariaLabel: `Copy confirmation code ${dec.confirmation_code}`,
+              toastLabel: "confirmation code",
+              callbacks,
+            })
+          : null,
+        dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
+        dirUrl ? el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }) : null,
+        appleUrl ? el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }) : null,
         dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
         dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank", textContent: `📎 ${dec.attachment_filename}` }) : null,
       );
@@ -527,6 +593,7 @@ export function renderStageBoard(container, state, callbacks) {
           el("div", {},
             el("div", {}, el("strong", { textContent: `✓ Decided: ${dec.title}` })),
             dec.summary ? el("div", { className: "muted-small", textContent: dec.summary }) : null,
+            det.address ? makeCopyAddressButton({ value: det.address, label: "address", callbacks }) : null,
             meta,
           ),
           isAdmin
@@ -583,11 +650,12 @@ export function renderStageBoard(container, state, callbacks) {
     scheduleItems,
     days,
     viewMode,
+    checklistHideChecked,
     callbacks,
   });
 }
 
-export function renderArtifactDetail(container, artifact, { user, trip, legs, decisions, scheduleItems = [], days = [], viewMode, callbacks }) {
+export function renderArtifactDetail(container, artifact, { user, trip, legs, decisions, scheduleItems = [], days = [], viewMode, checklistHideChecked = false, callbacks }) {
   const isAdmin = user?.role === "admin";
   const tpl = artifact.template_type;
   const data = artifact.data || {};
@@ -674,11 +742,66 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
   // Render template body
   if (tpl === "prep_checklist") {
     const groups = data.groups || [];
+    let totalItems = 0;
+    let doneItems = 0;
     for (const grp of groups) {
-      const card = el("section", { className: "option-card" },
-        el("h3", { textContent: grp.name }),
-      );
       for (const item of grp.items || []) {
+        totalItems += 1;
+        if (item.checked) doneItems += 1;
+      }
+    }
+    const pct = totalItems ? Math.round((doneItems / totalItems) * 100) : 0;
+    const isComplete = totalItems > 0 && doneItems === totalItems;
+
+    const progressEl = el("progress", {
+      className: `checklist-progress ${isComplete ? "is-complete" : ""}`,
+      max: String(Math.max(1, totalItems)),
+      value: String(doneItems),
+      "aria-label": "Checklist completion progress",
+    });
+
+    container.append(
+      el("section", { className: "checklist-progress-card" },
+        el("div", { className: "checklist-progress-head" },
+          el("div", { className: "meta-row", style: "align-items:center" },
+            el("span", {
+              className: `tag-chip num ${isComplete ? "ok" : ""}`,
+              textContent: `${doneItems}/${totalItems} checked (${pct}%)`,
+            }),
+            totalItems > 0 && doneItems < totalItems
+              ? el("span", { className: "muted-small num", textContent: `${totalItems - doneItems} remaining` })
+              : null,
+          ),
+          el("button", {
+            type: "button",
+            className: `filter-pill ${checklistHideChecked ? "active" : ""}`,
+            "aria-pressed": String(Boolean(checklistHideChecked)),
+            textContent: checklistHideChecked ? `Showing unchecked (${totalItems - doneItems})` : "Hide checked",
+            onClick: () => callbacks.toggleChecklistHideChecked?.(),
+          }),
+        ),
+        progressEl,
+      ),
+    );
+
+    let visibleItemCount = 0;
+    for (const grp of groups) {
+      const grpItems = grp.items || [];
+      const grpDone = grpItems.filter((it) => it.checked).length;
+      const shownItems = checklistHideChecked ? grpItems.filter((it) => !it.checked) : grpItems;
+      if (checklistHideChecked && !shownItems.length) continue;
+
+      const card = el("section", { className: "option-card" },
+        el("div", { className: "checklist-group-head" },
+          el("h3", { textContent: grp.name }),
+          el("span", {
+            className: `tag-chip num ${grpItems.length > 0 && grpDone === grpItems.length ? "ok" : ""}`,
+            textContent: `${grpDone}/${grpItems.length}`,
+          }),
+        ),
+      );
+      for (const item of shownItems) {
+        visibleItemCount += 1;
         const chk = el("input", {
           type: "checkbox",
           checked: item.checked,
@@ -724,6 +847,25 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       }
       container.append(card);
     }
+
+    if (checklistHideChecked && totalItems > 0 && visibleItemCount === 0) {
+      container.append(
+        el("section", { className: "option-card all-scheduled-card" },
+          el("div", { className: "option-head", style: "align-items:center" },
+            el("div", {},
+              el("strong", { textContent: `✓ All ${totalItems} checklist items are done!` }),
+              el("div", { className: "muted-small", textContent: "Toggle off 'Hide checked' above to review or uncheck items." }),
+            ),
+            el("button", {
+              type: "button",
+              className: "ghost-btn small",
+              textContent: "Show all items",
+              onClick: () => callbacks.toggleChecklistHideChecked?.(),
+            }),
+          ),
+        ),
+      );
+    }
   } else if (tpl === "day_plan_proposal") {
     const days = data.days || [];
     const applyAllRow = el("div", { className: "stage-header-actions" },
@@ -760,6 +902,8 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         const cmts = commentsByOpt.get(blk.id) || [];
         const linkedBlk = findLinkedScheduleItem(artifact.id, blk, scheduleItems);
         const gurl = googleMapsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
+        const dirUrl = googleMapsDirectionsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
+        const appleUrl = appleMapsDirectionsUrl({ name: blk.location_name || blk.title, address: blk.address, lat: blk.lat, lng: blk.lng });
         body.append(
           el("article", { className: "sched-item-card" },
             el("div", { className: "sched-item-top" },
@@ -780,9 +924,12 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                   compact: true,
                   onVote: (v) => callbacks.toggleApproval(artifact.id, blk.id, v),
                 }),
+                dirUrl ? el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }) : null,
+                appleUrl ? el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }) : null,
                 gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Map ↗" }) : null,
               ),
             ),
+            blk.address ? makeCopyAddressButton({ value: blk.address, display: [blk.location_name, blk.address].filter(Boolean).join(" · "), label: "address", callbacks }) : null,
             blk.notes ? el("div", { className: "muted-small", textContent: blk.notes }) : null,
             approvers.length ? renderVoteSummary(approvers) : null,
             renderCommentsBlock({
@@ -923,15 +1070,28 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         );
       }
 
-      if (opt.address || opt.notes || opt.tips) {
-        card.append(el("div", { className: "muted-small", textContent: [opt.address, opt.notes, opt.tips].filter(Boolean).join(" · ") }));
+      if (opt.address) {
+        card.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
+      }
+      if (opt.notes || opt.tips) {
+        card.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
       }
 
       // Links row
       const gurl = googleMapsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
+      const dirUrl = googleMapsDirectionsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
+      const appleUrl = appleMapsDirectionsUrl({ name: titleText, address: opt.address, lat: opt.lat, lng: opt.lng });
       const linksRow = el("div", { className: "meta-row" });
-      if (gurl && tpl !== "flight_transit_matrix") {
-        linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+      if (tpl !== "flight_transit_matrix") {
+        if (dirUrl) {
+          linksRow.append(el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+        }
+        if (appleUrl) {
+          linksRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
+        }
+        if (gurl) {
+          linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+        }
       }
       if (opt.booking_url) {
         linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Check / Book ↗" }));
@@ -1078,7 +1238,13 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
               el("strong", { textContent: itemLabel }),
               el("span", { className: "muted-small", textContent: whenParts.join(" · ") }),
               item.confirmation_code
-                ? el("span", { className: "tag-chip", textContent: `Conf: ${item.confirmation_code}` })
+                ? makeCopyTagButton({
+                    value: item.confirmation_code,
+                    display: `Conf: ${item.confirmation_code}`,
+                    ariaLabel: `Copy confirmation code ${item.confirmation_code}`,
+                    toastLabel: "confirmation code",
+                    callbacks,
+                  })
                 : null,
             ),
             el("div", { className: "option-actions" },

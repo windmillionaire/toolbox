@@ -115,7 +115,7 @@ html {
   font-size: 100%;
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) transparent;
-  scroll-padding-top: calc(var(--topbar-min-h) + env(safe-area-inset-top, 0px) + 0.5rem);
+  scroll-padding-top: calc(var(--plan-header-h, var(--topbar-min-h)) + 3.4rem + env(safe-area-inset-top, 0px));
   scroll-padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
 }
 body {
@@ -182,8 +182,9 @@ a { color: var(--accent); }
   color: var(--text);
 }
 .trip-switcher-select {
-  font: inherit;
-  font-size: 0.85rem;
+  font-family: inherit;
+  line-height: inherit;
+  font-size: max(1rem, 1em);
   font-weight: 600;
   padding: 0.28rem 0.55rem;
   border-radius: var(--radius-sm);
@@ -191,6 +192,11 @@ a { color: var(--accent); }
   background: var(--surface-2);
   color: var(--text);
   max-inline-size: min(220px, 50vw);
+}
+@media (pointer: fine) {
+  .trip-switcher-select {
+    font-size: 0.85rem;
+  }
 }
 .status-pill {
   font-size: 0.8rem;
@@ -240,6 +246,124 @@ a { color: var(--accent); }
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.plan-anchor-section {
+  scroll-margin-top: calc(var(--plan-header-h, var(--topbar-min-h)) + 3.4rem);
+}
+.plan-days-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+/* On-Trip Hero & Today Spotlight (T1) */
+.hero-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.today-spotlight {
+  margin-top: 0.9rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.today-spotlight-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.today-spotlight-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.today-spotlight-next {
+  font-size: 0.92rem;
+}
+.today-spotlight-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+/* Sticky Offline Quick-Nav Bar (T1) */
+.plan-quick-nav-wrap {
+  position: sticky;
+  top: var(--plan-header-h, var(--topbar-min-h));
+  z-index: 15;
+  margin-inline: -0.25rem;
+  padding: 0.35rem 0.25rem;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: blur(8px);
+  container-type: scroll-state;
+  container-name: plan-nav;
+}
+.plan-quick-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding: 0.3rem 0.45rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  scrollbar-width: thin;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+@container plan-nav scroll-state(stuck: top) {
+  .plan-quick-nav {
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  }
+}
+.quick-nav-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.26rem 0.65rem;
+  min-block-size: max(30px, var(--target-size));
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quick-nav-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.quick-nav-pill.active,
+.quick-nav-pill.is-today-jump {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+.quick-nav-pill.is-today {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 15%, var(--surface));
+  color: var(--ok);
 }
 
 .card, .loading-card {
@@ -349,12 +473,89 @@ a { color: var(--accent); }
   border-radius: 6px;
   padding: 0.1rem 0.45rem;
 }
+.copyable-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text);
+  cursor: pointer;
+  min-block-size: max(28px, var(--target-size));
+  padding: 0.16rem 0.55rem;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.copyable-chip.compact {
+  font-size: 0.78rem;
+  padding: 0.12rem 0.45rem;
+  min-block-size: max(24px, var(--target-size));
+}
+.copyable-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.copyable-chip[data-copied="true"] {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+  color: var(--ok);
+}
+.copyable-chip[data-failed="true"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.copy-chip-icon {
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+.copy-addr-btn {
+  margin-top: 0.2rem;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  text-align: left;
+  padding: 0.22rem 0.5rem;
+  min-block-size: max(28px, var(--target-size));
+  border-radius: var(--radius-sm);
+  border: 1px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.copy-addr-btn:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text);
+}
+.copy-addr-btn[data-copied="true"] {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+}
+.copy-addr-text {
+  overflow-wrap: anywhere;
+}
+.copy-addr-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.copy-addr-btn[data-copied="true"] .copy-addr-badge {
+  color: var(--ok);
+}
 
 .day-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
   overflow: hidden;
+}
+.day-card.is-today {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .day-head {
   background: var(--surface-2);
@@ -366,14 +567,38 @@ a { color: var(--accent); }
   justify-content: space-between;
   gap: 0.5rem;
 }
+.day-head-title,
+.day-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
 .day-head h3 { margin: 0; font-size: 1.05rem; }
+.route-chip {
+  text-decoration: none;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--surface);
+  font-weight: 600;
+}
+.route-chip:hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
 .day-context {
   padding: 0.6rem 1.1rem;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.65rem;
   font-size: 0.88rem;
+}
+.day-context-entry {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 .day-items {
   list-style: none;
@@ -385,7 +610,13 @@ a { color: var(--accent); }
 }
 .day-item {
   border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
+  padding: 0.25rem 0.35rem 0.25rem 0.75rem;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.day-item.is-next-up {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  border-left-width: 4px;
+  padding: 0.55rem 0.75rem;
 }
 .day-item-top {
   display: flex;
@@ -439,6 +670,29 @@ a { color: var(--accent); }
   justify-content: space-between;
   gap: 0.5rem;
   margin-bottom: 0.5rem;
+}
+.checklist-head-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.plan-checklist-progress {
+  width: 100%;
+  height: 8px;
+  margin-bottom: 0.8rem;
+  accent-color: var(--accent);
+}
+.plan-checklist-progress.is-complete {
+  accent-color: var(--ok);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-quick-nav,
+  .copyable-chip,
+  .copy-addr-btn {
+    transition: none;
+  }
 }
 
 .plan-toast {

@@ -1,8 +1,15 @@
-import { formatDateRange, formatMoney, formatPlainDate, parsePlainDate } from "/static/dates.js?v=4";
-import { renderMarkdown } from "/static/markdown.js?v=4";
-import { invalidateMapSize } from "/static/map_view.js?v=4";
-import { renderStageBoard } from "/static/boards.js?v=4";
-import { renderScheduleStage } from "/static/schedule.js?v=4";
+import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=5";
+import { renderMarkdown } from "/static/markdown.js?v=5";
+import { invalidateMapSize } from "/static/map_view.js?v=5";
+import { renderStageBoard } from "/static/boards.js?v=5";
+import { renderScheduleStage } from "/static/schedule.js?v=5";
+import {
+  buildItineraryDigest,
+  buildStarterChecklistPayload,
+  copyText,
+  flashCopyButtonState,
+  flashTemporaryLabel,
+} from "/static/travel_utils.js?v=5";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -25,6 +32,10 @@ const state = {
   viewMode: "list",
   scheduleSubTab: "timeline",
   scheduleFilter: "all",
+  scheduleMapDay: "all",
+  scheduleMapShowStays: true,
+  scheduleMapShowIdeas: true,
+  checklistHideChecked: false,
   selectedModel: null,
   pendingAttachments: [],
   eventSource: null,
@@ -283,29 +294,7 @@ function confirmAction({
 }
 
 function copyTextToClipboard(text) {
-  if (navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text).catch(() => {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.append(ta);
-      ta.select();
-      try { document.execCommand("copy"); } catch { /* ignore */ }
-      ta.remove();
-    });
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.append(ta);
-  ta.select();
-  try { document.execCommand("copy"); } catch { /* ignore */ }
-  ta.remove();
-  return Promise.resolve();
+  return copyText(text);
 }
 
 // ── URL Hash Persistence (§5.5) ─────────────────────────────────────────
@@ -793,11 +782,35 @@ function renderTripList() {
     btn.className = `trip-item-btn ${t.id === state.activeTripId ? "active" : ""}`;
     const title = document.createElement("strong");
     title.textContent = t.title;
-    const legsTxt = (t.legs_preview || []).map((l) => l.name).filter(Boolean).join(" → ");
+    const previewLegs = t.legs_preview || [];
+    const legsTxt = previewLegs.map((l) => l.name).filter(Boolean).join(" → ");
     const sub = document.createElement("span");
     sub.className = "trip-item-sub";
     sub.textContent = legsTxt || `Stage: ${t.current_stage}`;
     btn.append(title, sub);
+
+    const firstStart = previewLegs.find((l) => l.start_date)?.start_date || "";
+    const lastEnd = [...previewLegs].reverse().find((l) => l.end_date)?.end_date || "";
+    const dateRange = formatDateRange(firstStart, lastEnd);
+    const timing = getTripTimingStatus({ legs: previewLegs });
+    if (dateRange || timing) {
+      const datesRow = document.createElement("span");
+      datesRow.className = "trip-item-dates-row";
+      if (dateRange) {
+        const dSpan = document.createElement("span");
+        dSpan.className = "trip-item-sub num";
+        dSpan.textContent = dateRange;
+        datesRow.append(dSpan);
+      }
+      if (timing) {
+        const pill = document.createElement("span");
+        pill.className = `trip-countdown-pill num ${timing.mode}`;
+        pill.textContent = timing.label;
+        datesRow.append(pill);
+      }
+      btn.append(datesRow);
+    }
+
     btn.addEventListener("click", () => {
       closeDrawer();
       selectTrip(t.id, { pushHash: true });
@@ -828,6 +841,8 @@ async function selectTrip(tripId, { fromHash = null, pushHash = false } = {}) {
   state.viewMode = "list";
   state.scheduleSubTab = "timeline";
   state.scheduleFilter = "all";
+  state.scheduleMapDay = "all";
+  state.checklistHideChecked = false;
 
   if (fromHash?.board) {
     const matchedArt = (state.tripDetail.artifacts || []).find(
@@ -1034,13 +1049,20 @@ function connectEventSource(tripId) {
 
 function applyScheduleBundle(bundle) {
   if (!state.tripDetail) return;
-  if (bundle.legs) state.tripDetail.legs = bundle.legs;
+  if (bundle.legs) {
+    state.tripDetail.legs = bundle.legs;
+    const tripEntry = state.trips.find((t) => t.id === state.activeTripId);
+    if (tripEntry) {
+      tripEntry.legs_preview = bundle.legs;
+      renderTripList();
+    }
+  }
   if (bundle.decisions) state.tripDetail.decisions = bundle.decisions;
   if (bundle.schedule_items) state.tripDetail.schedule_items = bundle.schedule_items;
   if (bundle.days) state.tripDetail.days = bundle.days;
   if (bundle.ideas_pool) state.tripDetail.ideas_pool = bundle.ideas_pool;
   if (bundle.cost_rollup) state.tripDetail.cost_rollup = bundle.cost_rollup;
-  renderTripCostSummary();
+  renderTripHeaderAndSidebar();
   renderStageBar();
   renderBoardPane();
 }
@@ -1302,7 +1324,18 @@ function renderTripHeaderAndSidebar() {
   if (!trip) return;
   activeTripTitleEl.textContent = trip.title;
   sidebarTripName.textContent = trip.title;
-  sidebarTripMeta.textContent = [trip.home_origin ? `From ${trip.home_origin}` : "", trip.budget_notes].filter(Boolean).join(" · ");
+  const legs = state.tripDetail?.legs || [];
+  const days = state.tripDetail?.days || [];
+  const firstStart = legs.find((l) => l.start_date)?.start_date || days.find((d) => d.day_date)?.day_date || "";
+  const lastEnd = [...legs].reverse().find((l) => l.end_date)?.end_date || [...days].reverse().find((d) => d.day_date)?.day_date || "";
+  const dateRange = formatDateRange(firstStart, lastEnd);
+  const timing = getTripTimingStatus({ days, legs });
+  sidebarTripMeta.textContent = [
+    dateRange,
+    timing ? timing.longLabel : "",
+    trip.home_origin ? `From ${trip.home_origin}` : "",
+    trip.budget_notes,
+  ].filter(Boolean).join(" · ");
   renderTripCostSummary();
 
   sidebarParticipants.replaceChildren();
@@ -2288,6 +2321,18 @@ const boardCallbacks = {
     renderBoardPane();
     syncUrlHash({ replace: false });
   },
+  goToStage(stage) {
+    if (!stage || !VALID_STAGES.has(stage) || !state.tripDetail) return;
+    state.activeStage = stage;
+    state.viewMode = "list";
+    const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === stage);
+    state.activeArtifactId = stage === "schedule" ? "" : (stageArt ? stageArt.id : "");
+    if (stage === "schedule") state.scheduleSubTab = "timeline";
+    renderStageBar();
+    renderSidebarArtifacts();
+    renderBoardPane();
+    syncUrlHash({ replace: false });
+  },
   toggleViewMode(mode) {
     state.viewMode = mode;
     renderBoardPane();
@@ -2301,6 +2346,72 @@ const boardCallbacks = {
   setScheduleFilter(filter) {
     state.scheduleFilter = filter || "all";
     renderBoardPane();
+  },
+  setScheduleMapOptions({ day, showStays, showIdeas } = {}) {
+    if (day !== undefined) state.scheduleMapDay = day;
+    if (showStays !== undefined) state.scheduleMapShowStays = Boolean(showStays);
+    if (showIdeas !== undefined) state.scheduleMapShowIdeas = Boolean(showIdeas);
+    renderBoardPane();
+  },
+  toggleChecklistHideChecked() {
+    state.checklistHideChecked = !state.checklistHideChecked;
+    renderBoardPane();
+  },
+  async copyValue(value, label = "") {
+    const ok = await copyText(value);
+    showToast(
+      ok
+        ? `Copied ${label ? `${label}: ` : ""}${value}`
+        : "Copy failed — please select and copy manually.",
+      { tone: ok ? "ok" : "danger", durationMs: 2600 },
+    );
+    return ok;
+  },
+  async copyItinerary(triggerBtn = null) {
+    if (!state.tripDetail) return;
+    const digest = buildItineraryDigest(state.tripDetail);
+    const ok = await copyText(digest);
+    if (triggerBtn) {
+      flashCopyButtonState(triggerBtn, ok);
+      if (ok) {
+        flashTemporaryLabel(triggerBtn, "Copied ✓", 1600);
+      }
+    }
+    showToast(
+      ok ? "Copied itinerary digest to clipboard." : "Copy failed — please try again.",
+      { tone: ok ? "ok" : "danger", durationMs: 2800 },
+    );
+  },
+  async createStarterChecklist(presetKey) {
+    if (!state.activeTripId) return;
+    const payload = buildStarterChecklistPayload(presetKey);
+    if (!payload) return;
+    try {
+      const res = await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/artifacts`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const art = res.artifact;
+      if (art && state.tripDetail) {
+        const list = state.tripDetail.artifacts || [];
+        const idx = list.findIndex((a) => a.id === art.id);
+        if (idx >= 0) list[idx] = art;
+        else list.unshift(art);
+        state.tripDetail.artifacts = list;
+        state.activeStage = "schedule";
+        state.activeArtifactId = art.id;
+        state.scheduleSubTab = `art:${art.id}`;
+        state.checklistHideChecked = false;
+        setMobilePanel("board");
+        renderStageBar();
+        renderSidebarArtifacts();
+        renderBoardPane();
+        syncUrlHash({ replace: false });
+        showToast(`Created "${art.title}" (ready offline in /plan).`, { tone: "ok" });
+      }
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   },
   openGenerateArtifact({ stage = state.activeStage, templateType = "", artifact = null } = {}) {
     openArtifactDialog({ stage, templateType, artifact });
@@ -2766,6 +2877,10 @@ function renderBoardPane() {
     viewMode: state.viewMode,
     scheduleSubTab: state.scheduleSubTab,
     scheduleFilter: state.scheduleFilter,
+    scheduleMapDay: state.scheduleMapDay,
+    scheduleMapShowStays: state.scheduleMapShowStays,
+    scheduleMapShowIdeas: state.scheduleMapShowIdeas,
+    checklistHideChecked: state.checklistHideChecked,
   };
   if (state.activeStage === "schedule") {
     renderScheduleStage(boardContent, viewState, boardCallbacks);
@@ -2909,8 +3024,21 @@ function updateArtTemplateMeta() {
   const meta = templates.find((t) => t.id === artTemplateSelect.value);
   artTemplateDesc.textContent = meta?.description || "";
   document.getElementById("art-count-wrap").hidden = ["day_plan_proposal", "prep_checklist"].includes(artTemplateSelect.value);
+  const starterBox = document.getElementById("art-starter-checklist-box");
+  if (starterBox) {
+    starterBox.hidden = Boolean(refiningArtifact) || artTemplateSelect.value !== "prep_checklist";
+  }
 }
 artTemplateSelect.addEventListener("change", updateArtTemplateMeta);
+
+for (const presetBtn of document.querySelectorAll("[data-checklist-preset]")) {
+  presetBtn.addEventListener("click", () => {
+    const presetKey = presetBtn.dataset.checklistPreset;
+    if (!presetKey) return;
+    artifactDialog.close("cancel");
+    boardCallbacks.createStarterChecklist(presetKey);
+  });
+}
 
 artifactDialog.addEventListener("close", async () => {
   const rv = artifactDialog.returnValue;
@@ -3671,14 +3799,6 @@ function addPlainDays(iso, deltaDays) {
   if (!parts) return "";
   const ms = Date.UTC(parts.year, parts.month - 1, parts.day) + Math.round(Number(deltaDays)) * 86400000;
   return formatUtcIsoDate(ms);
-}
-
-function diffPlainDays(startIso, endIso) {
-  const s = parsePlainDate(startIso);
-  const e = parsePlainDate(endIso);
-  if (!s || !e) return null;
-  const ms = Date.UTC(e.year, e.month - 1, e.day) - Date.UTC(s.year, s.month - 1, s.day);
-  return Math.round(ms / 86400000);
 }
 
 legStartInput.addEventListener("change", () => {

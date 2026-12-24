@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -375,6 +375,19 @@
         <select id="art-template-select" name="template_type" autofocus></select>
       </label>
       <p id="art-template-desc" class="muted-small"></p>
+      <div id="art-starter-checklist-box" class="starter-checklist-box" hidden>
+        <div class="starter-checklist-head">
+          <strong>Instant Starter Checklists</strong>
+          <span class="muted-small">$0 AI · ready offline in /plan immediately</span>
+        </div>
+        <div class="starter-checklist-grid">
+          <button type="button" class="starter-checklist-btn" data-checklist-preset="international_flight">✈️ International Flight</button>
+          <button type="button" class="starter-checklist-btn" data-checklist-preset="city_weekend">🏙️ City Weekend</button>
+          <button type="button" class="starter-checklist-btn" data-checklist-preset="beach_warm">🏖️ Beach / Warm</button>
+          <button type="button" class="starter-checklist-btn" data-checklist-preset="winter_active">🏔️ Winter / Active</button>
+        </div>
+        <div class="muted-small">Or describe custom trip constraints below and click "Generate with AI".</div>
+      </div>
       <div class="field-row">
         <label class="field" for="art-leg-select" id="art-leg-wrap">
           <span>Target leg / stop (optional)</span>
@@ -784,6 +797,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>

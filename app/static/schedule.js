@@ -1,13 +1,31 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=4";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=4";
+import {
+  formatDateRange,
+  formatMoney,
+  formatPlainDate,
+  formatShortDuration,
+  getTripTimingStatus,
+  parseNextDayOffset,
+  parseTimeMinutes,
+} from "/static/dates.js?v=5";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=5";
+import {
+  appleMapsDirectionsUrl,
+  dayColor,
+  formatDistanceKm,
+  googleMapsDirectionsUrl,
+  googleMapsMultiStopRouteUrl,
+  haversineKm,
+} from "/static/travel_utils.js?v=5";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
+  makeCopyAddressButton,
+  makeCopyTagButton,
   renderArtifactDetail,
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=4";
+} from "/static/boards.js?v=5";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -62,55 +80,274 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-function buildScheduleMapPoints(days, ideasPool) {
+function buildScheduleMapData(days, ideasPool, { selectedDay = "all", showStays = true, showIdeas = true } = {}) {
   const points = [];
   const polylines = [];
+  const daySummaries = [];
+  const seenStayKeys = new Set();
+
   for (const day of days || []) {
-    const coords = [];
-    for (const stay of day.stays || []) {
-      const det = stay.details || {};
-      if (typeof det.lat === "number" && typeof det.lng === "number") {
-        points.push({
-          lat: det.lat,
-          lng: det.lng,
-          label: `🏨 ${stay.title}`,
-          subtitle: day.leg_name || "Stay",
-          address: det.address,
-          kind: "stay",
-          primary: true,
+    const color = dayColor(day.day_index);
+    const inScope = selectedDay === "all" || Number(selectedDay) === Number(day.day_index);
+
+    const coordStops = [];
+    const routeStops = [];
+    const legs = [];
+    let totalKm = 0;
+
+    let prevCoordStop = null;
+    for (const it of day.items || []) {
+      const hasCoord = typeof it.lat === "number" && typeof it.lng === "number" && !Number.isNaN(it.lat) && !Number.isNaN(it.lng);
+      if (hasCoord || it.address || it.location_name) {
+        routeStops.push({
+          name: it.location_name || it.title,
+          address: it.address,
+          lat: hasCoord ? it.lat : null,
+          lng: hasCoord ? it.lng : null,
+          title: it.title,
         });
       }
+      if (hasCoord) {
+        const order = coordStops.length + 1;
+        let legKm = null;
+        if (prevCoordStop) {
+          legKm = haversineKm(prevCoordStop.lat, prevCoordStop.lng, it.lat, it.lng);
+          if (legKm !== null) {
+            totalKm += legKm;
+            legs.push({ from: prevCoordStop.title, to: it.title, km: legKm });
+          }
+        }
+        coordStops.push({
+          order,
+          title: it.title,
+          lat: it.lat,
+          lng: it.lng,
+          address: it.address,
+          time: it.start_time || it.time_slot,
+          legKm,
+        });
+        if (inScope) {
+          points.push({
+            lat: it.lat,
+            lng: it.lng,
+            order,
+            color,
+            label: it.title,
+            subtitle: `Day ${day.day_index}${day.day_date ? ` (${day.day_date})` : ""} · ${it.start_time || it.time_slot}`,
+            legDistanceLabel: legKm !== null ? `${formatDistanceKm(legKm)} from stop #${order - 1}` : "",
+            address: it.address,
+            kind: it.category === "food" || it.category === "coffee" ? "food" : "sight",
+          });
+        }
+        prevCoordStop = it;
+      }
     }
-    for (const it of day.items || []) {
-      if (typeof it.lat === "number" && typeof it.lng === "number") {
-        coords.push([it.lat, it.lng]);
+
+    if (inScope && showStays) {
+      for (const stay of day.stays || []) {
+        const det = stay.details || {};
+        if (typeof det.lat === "number" && typeof det.lng === "number" && !Number.isNaN(det.lat) && !Number.isNaN(det.lng)) {
+          const stayKey = stay.id || `${stay.title}:${det.lat}:${det.lng}`;
+          if (seenStayKeys.has(stayKey)) continue;
+          seenStayKeys.add(stayKey);
+          points.push({
+            lat: det.lat,
+            lng: det.lng,
+            label: `🏨 ${stay.title}`,
+            subtitle: day.leg_name || "Stay",
+            address: det.address,
+            kind: "stay",
+            primary: true,
+          });
+        }
+      }
+    }
+
+    if (inScope && coordStops.length >= 2) {
+      polylines.push({
+        coords: coordStops.map((s) => [s.lat, s.lng]),
+        color,
+      });
+    }
+
+    // Build Google Maps multi-stop route URL (if 1 stop + 1 stay, route stay -> stop)
+    let routeCandidates = routeStops;
+    if (routeCandidates.length === 1 && (day.stays || []).length) {
+      const st = day.stays[0];
+      const det = st.details || {};
+      if ((typeof det.lat === "number" && typeof det.lng === "number") || det.address) {
+        routeCandidates = [
+          { name: st.title, address: det.address, lat: det.lat, lng: det.lng, title: st.title },
+          routeCandidates[0],
+        ];
+      }
+    }
+    const routeUrl = googleMapsMultiStopRouteUrl(routeCandidates);
+
+    daySummaries.push({
+      day,
+      color,
+      coordStops,
+      routeStops: routeCandidates,
+      legs,
+      totalKm,
+      routeUrl,
+    });
+  }
+
+  if (showIdeas) {
+    for (const it of ideasPool || []) {
+      if (typeof it.lat === "number" && typeof it.lng === "number" && !Number.isNaN(it.lat) && !Number.isNaN(it.lng)) {
         points.push({
           lat: it.lat,
           lng: it.lng,
-          label: it.title,
-          subtitle: `Day ${day.day_index}${day.day_date ? ` (${day.day_date})` : ""} · ${it.start_time || it.time_slot}`,
+          label: `💡 ${it.title}`,
+          subtitle: "Ideas Pool",
           address: it.address,
-          kind: it.category === "food" || it.category === "coffee" ? "food" : "sight",
+          kind: "experience",
         });
       }
     }
-    if (coords.length >= 2) {
-      polylines.push({ coords, color: "#a84624" });
+  }
+
+  return { points, polylines, daySummaries };
+}
+
+const SLOT_ANCHOR_MINUTES = {
+  morning: 540,
+  afternoon: 840,
+  evening: 1080,
+  dinner: 1140,
+  anytime: 1440,
+};
+
+function analyzeDaySchedule(day) {
+  const items = day?.items || [];
+  const warningsByItemId = new Map();
+  let conflictCount = 0;
+  let gapCount = 0;
+
+  const addWarning = (itemId, tone, text) => {
+    if (!warningsByItemId.has(itemId)) warningsByItemId.set(itemId, []);
+    const list = warningsByItemId.get(itemId);
+    if (!list.some((w) => w.text === text)) {
+      list.push({ tone, text });
+      if (tone === "danger") conflictCount += 1;
+      else gapCount += 1;
+    }
+  };
+
+  const parsed = items.map((item, origIdx) => {
+    const startMins = parseTimeMinutes(item.start_time);
+    const endMinsRaw = parseTimeMinutes(item.end_time);
+    const endMins = startMins !== null && endMinsRaw !== null
+      ? (endMinsRaw >= startMins ? endMinsRaw : endMinsRaw + 1440)
+      : null;
+    const anchor = startMins !== null ? startMins : (SLOT_ANCHOR_MINUTES[item.time_slot] ?? 1440);
+    return { item, origIdx, startMins, endMins, anchor };
+  });
+
+  // 1. Order drift check (timed items appearing out of ascending start_time order)
+  const timedInManualOrder = parsed.filter((p) => p.startMins !== null);
+  let isOutOfTimeOrder = false;
+  for (let i = 1; i < timedInManualOrder.length; i += 1) {
+    if (timedInManualOrder[i].startMins < timedInManualOrder[i - 1].startMins) {
+      isOutOfTimeOrder = true;
+      break;
     }
   }
-  for (const it of ideasPool || []) {
-    if (typeof it.lat === "number" && typeof it.lng === "number") {
-      points.push({
-        lat: it.lat,
-        lng: it.lng,
-        label: `💡 ${it.title}`,
-        subtitle: "Ideas Pool",
-        address: it.address,
-        kind: "experience",
-      });
+  const sortedIds = [...parsed]
+    .sort((a, b) => {
+      if (a.anchor !== b.anchor) return a.anchor - b.anchor;
+      const aTimed = a.startMins !== null ? 0 : 1;
+      const bTimed = b.startMins !== null ? 0 : 1;
+      if (aTimed !== bTimed) return aTimed - bTimed;
+      return a.origIdx - b.origIdx;
+    })
+    .map((p) => p.item.id);
+
+  // 2. Same-day overlaps (including earlier spanning events) & tight gaps (evaluated chronologically)
+  const chronoTimed = [...timedInManualOrder].sort((a, b) => a.startMins - b.startMins || a.origIdx - b.origIdx);
+  let maxEndEntry = chronoTimed.length && chronoTimed[0].endMins !== null ? chronoTimed[0] : null;
+  for (let i = 1; i < chronoTimed.length; i += 1) {
+    const prev = chronoTimed[i - 1];
+    const cur = chronoTimed[i];
+    const distKm = haversineKm(prev.item.lat, prev.item.lng, cur.item.lat, cur.item.lng);
+    const distSuffix = distKm !== null && distKm >= 0.4 ? ` · ${formatDistanceKm(distKm)} apart` : "";
+
+    let hasOverlap = false;
+    if (cur.startMins === prev.startMins) {
+      addWarning(cur.item.id, "danger", `⚠ Overlaps "${prev.item.title}" (same start time)`);
+      hasOverlap = true;
+    } else if (prev.endMins !== null && cur.startMins < prev.endMins) {
+      const overlap = prev.endMins - cur.startMins;
+      addWarning(cur.item.id, "danger", `⚠ Overlaps "${prev.item.title}" by ${formatShortDuration(overlap)}`);
+      hasOverlap = true;
+    }
+    if (maxEndEntry && maxEndEntry !== prev && cur.startMins < maxEndEntry.endMins) {
+      const spanOverlap = maxEndEntry.endMins - cur.startMins;
+      addWarning(cur.item.id, "danger", `⚠ Overlaps "${maxEndEntry.item.title}" by ${formatShortDuration(spanOverlap)}`);
+      hasOverlap = true;
+    }
+
+    if (!hasOverlap) {
+      if (prev.endMins !== null) {
+        const gap = cur.startMins - prev.endMins;
+        if (gap >= 0 && gap <= 25) {
+          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(gap)} gap after "${prev.item.title}"${distSuffix}`);
+        } else if (gap > 25 && gap <= 60 && distKm !== null && distKm >= 4) {
+          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(gap)} gap${distSuffix}`);
+        }
+      } else {
+        const delta = cur.startMins - prev.startMins;
+        if (delta > 0 && delta <= 25) {
+          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
+        } else if (delta > 25 && delta <= 45 && distKm !== null && distKm >= 4) {
+          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
+        }
+      }
+    }
+
+    if (cur.endMins !== null && (!maxEndEntry || cur.endMins > maxEndEntry.endMins)) {
+      maxEndEntry = cur;
     }
   }
-  return { points, polylines };
+
+  // 3. Flight / transit time conflicts
+  for (const tr of day?.transit || []) {
+    const det = tr.details || {};
+    const depMins = parseTimeMinutes(det.depart_time);
+    if (depMins === null) continue;
+    const arrMinsRaw = parseTimeMinutes(det.arrive_time);
+    const arrOffset = parseNextDayOffset(det.arrive_time);
+    let trEnd = depMins + 120;
+    if (arrOffset > 0) {
+      trEnd = 1440;
+    } else if (arrMinsRaw !== null) {
+      trEnd = arrMinsRaw > depMins ? arrMinsRaw : 1440;
+    }
+    const mode = String(det.mode || "flight").toLowerCase();
+    const trTimeLabel = det.arrive_time ? `${det.depart_time}→${det.arrive_time}` : det.depart_time;
+
+    for (const entry of chronoTimed) {
+      const itStart = entry.startMins;
+      const itEnd = entry.endMins !== null ? entry.endMins : itStart + 60;
+      if (itStart < trEnd && itEnd > depMins) {
+        addWarning(entry.item.id, "danger", `⚠ Conflicts with ${tr.title} (${trTimeLabel})`);
+      } else if (mode === "flight" && itEnd <= depMins && (depMins - itEnd) < 60) {
+        const beforeGap = depMins - itEnd;
+        addWarning(entry.item.id, "warm", `⏱ Ends ${formatShortDuration(beforeGap)} before ${tr.title} (${det.depart_time})`);
+      }
+    }
+  }
+
+  return {
+    warningsByItemId,
+    conflictCount,
+    gapCount,
+    isOutOfTimeOrder,
+    sortedIds,
+  };
 }
 
 function matchesScheduleFilter(item, filter) {
@@ -374,11 +611,13 @@ function clearScheduleDropIndicators(root) {
   }
 }
 
-function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderContext = null, dndContext = null }) {
+function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderContext = null, dndContext = null, warnings = [] }) {
   const isAdmin = user?.role === "admin";
   const canDelete = isAdmin || item.created_by_email === user?.email;
   const approvers = item.approvals || [];
   const gurl = googleMapsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
+  const dirUrl = googleMapsDirectionsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
+  const appleUrl = appleMapsDirectionsUrl({ name: item.location_name || item.title, address: item.address, lat: item.lat, lng: item.lng });
 
   const isBooked = item.booking_status === "booked";
   const statusClass = isBooked ? "ok" : (item.booking_status === "to_book" ? "warm" : "");
@@ -419,11 +658,19 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     el("div", { className: "sched-item-top" },
       el("div", { className: "meta-row", style: "align-items:center" },
         dndContext ? el("span", { className: "drag-handle", "aria-hidden": "true", title: "Drag to reorder or move to another day", textContent: "⠿" }) : null,
-        el("span", { className: "tag-chip", textContent: timeText }),
+        el("span", { className: "tag-chip num", textContent: timeText }),
         el("strong", { textContent: item.title }),
         el("span", { className: `tag-chip ${statusClass}`, textContent: item.booking_status.replace("_", " ") }),
-        item.confirmation_code ? el("span", { className: "tag-chip", textContent: `Conf: ${item.confirmation_code}` }) : null,
-        item.estimated_cost ? el("span", { className: "tag-chip", textContent: formatMoney(item.estimated_cost, item.currency) }) : null,
+        item.confirmation_code
+          ? makeCopyTagButton({
+              value: item.confirmation_code,
+              display: `Conf: ${item.confirmation_code}`,
+              ariaLabel: `Copy confirmation code ${item.confirmation_code}`,
+              toastLabel: "confirmation code",
+              callbacks,
+            })
+          : null,
+        item.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(item.estimated_cost, item.currency) }) : null,
       ),
       el("div", { className: "option-actions" },
         reorderContext
@@ -484,14 +731,28 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     askSlot,
   );
 
+  if (warnings.length) {
+    card.append(
+      el("div", { className: "sched-warnings-row" },
+        ...warnings.map((w) =>
+          el("span", { className: `sched-warning-chip ${w.tone}`, textContent: w.text }),
+        ),
+      ),
+    );
+  }
+
   if (item.location_name || item.address) {
-    card.append(el("div", { className: "muted-small", textContent: [item.location_name, item.address].filter(Boolean).join(" · ") }));
+    const addrToCopy = item.address || item.location_name;
+    const displayAddr = [item.location_name, item.address].filter(Boolean).join(" · ");
+    card.append(makeCopyAddressButton({ value: addrToCopy, display: displayAddr, label: "address", callbacks }));
   }
   if (item.notes) {
     card.append(el("div", { className: "muted-small", textContent: item.notes }));
   }
 
   const linkRow = el("div", { className: "meta-row" });
+  if (dirUrl) linkRow.append(el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+  if (appleUrl) linkRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
   if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
   if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Reservation Link ↗" }));
   if (item.attachment_filename) {
@@ -679,6 +940,10 @@ export function renderScheduleStage(container, state, callbacks) {
     artifacts = [],
     scheduleSubTab = "timeline",
     scheduleFilter = "all",
+    scheduleMapDay = "all",
+    scheduleMapShowStays = true,
+    scheduleMapShowIdeas = true,
+    checklistHideChecked = false,
     activeArtifactId = "",
   } = state;
   const isAdmin = user?.role === "admin";
@@ -718,6 +983,20 @@ export function renderScheduleStage(container, state, callbacks) {
           textContent: "✦ Generate Plan / Shortlist",
           onClick: () => callbacks.openGenerateArtifact({ stage: "schedule", templateType: "activity_food_shortlist" }),
         }),
+        el("button", {
+          type: "button",
+          className: "ghost-btn small",
+          title: "Create a zero-AI starter packing/prep checklist or generate a custom one",
+          textContent: "☑ Checklist",
+          onClick: () => callbacks.openGenerateArtifact({ stage: "schedule", templateType: "prep_checklist" }),
+        }),
+        el("button", {
+          type: "button",
+          className: "ghost-btn small",
+          title: "Copy readable plain-text/Markdown itinerary digest",
+          textContent: "Copy Itinerary",
+          onClick: (ev) => callbacks.copyItinerary?.(ev.currentTarget),
+        }),
         el("a", {
           className: "ghost-btn small",
           href: `/api/trips/${encodeURIComponent(trip.id)}/export.ics`,
@@ -731,6 +1010,165 @@ export function renderScheduleStage(container, state, callbacks) {
       ),
     ),
   );
+
+  // T4: Pre-Trip Action & Readiness Strip
+  const timing = getTripTimingStatus({ days, legs });
+  const stayLegIds = new Set(decisions.filter((d) => d.stage === "accommodations" && d.leg_id).map((d) => d.leg_id));
+  const missingStayLegs = legs.filter((l) => !stayLegIds.has(l.id));
+  const toBookDecs = decisions.filter((d) => d.booking_status === "to_book");
+  const toBookSched = scheduleItems.filter((it) => it.booking_status === "to_book");
+  const totalToBook = toBookDecs.length + toBookSched.length;
+  const missingConfDecs = decisions.filter((d) => d.booking_status === "booked" && !(d.confirmation_code || "").trim());
+  const missingConfSched = scheduleItems.filter((it) => it.booking_status === "booked" && !(it.confirmation_code || "").trim());
+  const totalMissingConf = missingConfDecs.length + missingConfSched.length;
+
+  const prepChecklists = artifacts.filter((a) => a.template_type === "prep_checklist");
+  let prepTotal = 0;
+  let prepDone = 0;
+  let firstIncompleteChecklist = null;
+  for (const cl of prepChecklists) {
+    let clTotal = 0;
+    let clDone = 0;
+    for (const grp of cl.data?.groups || []) {
+      for (const it of grp.items || []) {
+        clTotal += 1;
+        if (it.checked) clDone += 1;
+      }
+    }
+    prepTotal += clTotal;
+    prepDone += clDone;
+    if (!firstIncompleteChecklist && clDone < clTotal) {
+      firstIncompleteChecklist = cl;
+    }
+  }
+  if (!firstIncompleteChecklist && prepChecklists.length) {
+    firstIncompleteChecklist = prepChecklists[0];
+  }
+
+  const readinessStrip = el("nav", { className: "readiness-strip", "aria-label": "Pre-trip readiness summary" });
+  if (timing) {
+    const tone = timing.mode === "active" ? "accent" : (timing.mode === "upcoming" ? "accent" : "ok");
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: `readiness-pill num ${tone}`,
+        title: timing.longLabel,
+        textContent: timing.mode === "active" ? `📍 ${timing.longLabel}` : (timing.mode === "upcoming" ? `🕒 ${timing.label}` : `✓ ${timing.label}`),
+        onClick: () => {
+          callbacks.setScheduleSubTab("timeline");
+          if (timing.todayDay) {
+            window.setTimeout(() => {
+              const target = document.getElementById(`schedule-day-${timing.todayDay.day_index}`);
+              const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+              target?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+            }, 30);
+          }
+        },
+      }),
+    );
+  } else if (legs.length) {
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: "readiness-pill warm",
+        textContent: "📅 Set trip dates",
+        onClick: () => {
+          const inp = container.querySelector('input[aria-label="Set trip start date"]');
+          if (inp) inp.focus();
+          else if (isAdmin) callbacks.openLegDialog(legs[0]);
+        },
+      }),
+    );
+  }
+
+  if (legs.length) {
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: `readiness-pill num ${missingStayLegs.length ? "warm" : "ok"}`,
+        title: missingStayLegs.length
+          ? `Missing stays: ${missingStayLegs.map((l) => l.name).join(", ")}`
+          : "All trip stops have a locked stay",
+        textContent: missingStayLegs.length
+          ? `🏨 ${missingStayLegs.length} stop${missingStayLegs.length === 1 ? "" : "s"} missing stay`
+          : `🏨 Stays locked (${legs.length}/${legs.length})`,
+        onClick: () => callbacks.goToStage?.("accommodations"),
+      }),
+    );
+  }
+
+  readinessStrip.append(
+    el("button", {
+      type: "button",
+      className: `readiness-pill num ${totalToBook ? "warm" : "ok"}`,
+      title: totalToBook
+        ? `${toBookDecs.length} decision(s) + ${toBookSched.length} schedule item(s) marked to book`
+        : "Nothing marked To Book",
+      textContent: totalToBook ? `📋 ${totalToBook} to book` : "✓ 0 to book",
+      onClick: () => {
+        if (toBookSched.length > 0) {
+          const anyOnTimeline = toBookSched.some((it) => it.day_date || it.day_index !== null);
+          callbacks.setScheduleSubTab(anyOnTimeline ? "timeline" : "ideas");
+          callbacks.setScheduleFilter("to_book");
+        } else if (toBookDecs.length > 0) {
+          callbacks.goToStage?.(toBookDecs[0].stage);
+        } else {
+          callbacks.setScheduleSubTab("timeline");
+          callbacks.setScheduleFilter("all");
+        }
+      },
+    }),
+  );
+
+  if (totalMissingConf > 0) {
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: "readiness-pill num warm",
+        title: "Booked items without a confirmation code yet — click to add",
+        textContent: `🔑 ${totalMissingConf} booked missing ref`,
+        onClick: () => {
+          if (missingConfSched.length > 0) {
+            callbacks.openScheduleDialog(missingConfSched[0]);
+          } else if (missingConfDecs.length > 0) {
+            if (isAdmin) callbacks.openDecisionDialog({ decision: missingConfDecs[0] });
+            else callbacks.goToStage?.(missingConfDecs[0].stage);
+          }
+        },
+      }),
+    );
+  }
+
+  if (prepChecklists.length) {
+    const prepDoneAll = prepTotal > 0 && prepDone === prepTotal;
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: `readiness-pill num ${prepDoneAll ? "ok" : ""}`,
+        title: `Open "${firstIncompleteChecklist?.title || "Prep Checklist"}"`,
+        textContent: `☑ Prep ${prepDone}/${prepTotal}`,
+        onClick: () => {
+          if (firstIncompleteChecklist) {
+            callbacks.setScheduleSubTab(`art:${firstIncompleteChecklist.id}`, firstIncompleteChecklist.id);
+          }
+        },
+      }),
+    );
+  } else {
+    readinessStrip.append(
+      el("button", {
+        type: "button",
+        className: "readiness-pill",
+        title: "Create an instant zero-AI packing & prep checklist",
+        textContent: "+ Starter Checklist",
+        onClick: () => callbacks.openGenerateArtifact({ stage: "schedule", templateType: "prep_checklist" }),
+      }),
+    );
+  }
+
+  if (readinessStrip.childElementCount) {
+    container.append(readinessStrip);
+  }
 
   // Legs & Start-Date Shift Bar
   const legBar = el("div", { className: "legs-strip" },
@@ -876,6 +1314,7 @@ export function renderScheduleStage(container, state, callbacks) {
         scheduleItems,
         days,
         viewMode: state.viewMode || "list",
+        checklistHideChecked,
         callbacks,
       });
     }
@@ -883,10 +1322,158 @@ export function renderScheduleStage(container, state, callbacks) {
   }
 
   if (scheduleSubTab === "map") {
+    const validSelectedDay = scheduleMapDay === "all" || days.some((d) => Number(d.day_index) === Number(scheduleMapDay))
+      ? scheduleMapDay
+      : "all";
+    const { points, polylines, daySummaries } = buildScheduleMapData(days, ideasPool, {
+      selectedDay: validSelectedDay,
+      showStays: scheduleMapShowStays,
+      showIdeas: scheduleMapShowIdeas,
+    });
+
+    const controlsCard = el("section", { className: "map-controls-card" });
+    const dayFilterRow = el("div", { className: "map-controls-row", role: "group", "aria-label": "Filter map by day" },
+      el("button", {
+        type: "button",
+        className: `filter-pill ${validSelectedDay === "all" ? "active" : ""}`,
+        "aria-pressed": String(validSelectedDay === "all"),
+        textContent: "All Days",
+        onClick: () => callbacks.setScheduleMapOptions?.({ day: "all" }),
+      }),
+      ...daySummaries.map((sum) => {
+        const isActive = validSelectedDay !== "all" && Number(validSelectedDay) === Number(sum.day.day_index);
+        return el("button", {
+          type: "button",
+          className: `filter-pill num ${isActive ? "active" : ""}`,
+          "aria-pressed": String(isActive),
+          title: sum.day.day_date ? `Day ${sum.day.day_index} · ${formatPlainDate(sum.day.day_date)}` : `Day ${sum.day.day_index}`,
+          onClick: () => callbacks.setScheduleMapOptions?.({ day: sum.day.day_index }),
+        },
+          el("span", { className: "map-day-dot", style: `background:${sum.color}`, "aria-hidden": "true" }),
+          el("span", { textContent: sum.coordStops.length ? `Day ${sum.day.day_index} (${sum.coordStops.length})` : `Day ${sum.day.day_index}` }),
+        );
+      }),
+    );
+
+    const toggleRow = el("div", { className: "map-controls-row", role: "group", "aria-label": "Map layers" },
+      el("button", {
+        type: "button",
+        className: `filter-pill ${scheduleMapShowStays ? "active" : ""}`,
+        "aria-pressed": String(Boolean(scheduleMapShowStays)),
+        textContent: "🏨 Stays",
+        onClick: () => callbacks.setScheduleMapOptions?.({ showStays: !scheduleMapShowStays }),
+      }),
+      el("button", {
+        type: "button",
+        className: `filter-pill ${scheduleMapShowIdeas ? "active" : ""}`,
+        "aria-pressed": String(Boolean(scheduleMapShowIdeas)),
+        textContent: `💡 Ideas (${ideasPool.length})`,
+        onClick: () => callbacks.setScheduleMapOptions?.({ showIdeas: !scheduleMapShowIdeas }),
+      }),
+    );
+
+    controlsCard.append(dayFilterRow, toggleRow);
+    container.append(controlsCard);
+
     const mapPanel = el("div", { className: "map-panel" });
     container.append(mapPanel);
-    const { points, polylines } = buildScheduleMapPoints(days, ideasPool);
     renderLeafletMap(mapPanel, points, { polylines });
+
+    // Route & Haversine leg-distance breakdown
+    if (validSelectedDay !== "all") {
+      const activeSum = daySummaries.find((s) => Number(s.day.day_index) === Number(validSelectedDay));
+      if (activeSum) {
+        const dayHeading = activeSum.day.day_date
+          ? `Day ${activeSum.day.day_index} · ${formatPlainDate(activeSum.day.day_date)}`
+          : `Day ${activeSum.day.day_index}`;
+        const summaryCard = el("section", { className: "map-route-summary" },
+          el("div", { className: "option-head", style: "align-items:center" },
+            el("div", { className: "meta-row", style: "align-items:center" },
+              el("span", { className: "map-day-dot", style: `background:${activeSum.color}`, "aria-hidden": "true" }),
+              el("strong", { textContent: dayHeading }),
+              activeSum.coordStops.length >= 2 && activeSum.totalKm > 0
+                ? el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} pinned stops · ${formatDistanceKm(activeSum.totalKm)} straight-line` })
+                : el("span", { className: "tag-chip num", textContent: `${activeSum.coordStops.length} pinned stop${activeSum.coordStops.length === 1 ? "" : "s"}` }),
+            ),
+            activeSum.routeUrl
+              ? el("a", {
+                  className: "primary-btn small",
+                  href: activeSum.routeUrl,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  textContent: "Open Day Route in Google Maps ↗",
+                })
+              : null,
+          ),
+        );
+
+        if (activeSum.coordStops.length) {
+          const stopStrip = el("ol", { className: "map-route-stops" });
+          activeSum.coordStops.forEach((st, idx) => {
+            if (idx > 0 && st.legKm !== null) {
+              stopStrip.append(
+                el("li", { className: "map-route-leg-sep num", "aria-hidden": "true", textContent: `— ${formatDistanceKm(st.legKm)} →` }),
+              );
+            }
+            stopStrip.append(
+              el("li", { className: "map-route-stop-chip" },
+                el("span", { className: "map-stop-num num", style: `background:${activeSum.color}`, textContent: String(st.order) }),
+                el("span", { textContent: st.title }),
+              ),
+            );
+          });
+          summaryCard.append(stopStrip);
+        } else {
+          summaryCard.append(
+            el("div", { className: "muted-small", textContent: "No geocoded stops on this day yet." }),
+          );
+        }
+        container.append(summaryCard);
+      }
+    } else if (daySummaries.some((s) => s.coordStops.length > 0 || s.routeUrl)) {
+      const legendGrid = el("div", { className: "map-day-legend-grid" });
+      for (const sum of daySummaries) {
+        if (!sum.coordStops.length && !sum.routeUrl) continue;
+        const label = sum.day.day_date
+          ? `Day ${sum.day.day_index} · ${formatPlainDate(sum.day.day_date).replace(/^[A-Za-z]+,\s*/, "")}`
+          : `Day ${sum.day.day_index}`;
+        legendGrid.append(
+          el("div", { className: "map-day-legend-card" },
+            el("button", {
+              type: "button",
+              className: "map-legend-focus-btn",
+              onClick: () => callbacks.setScheduleMapOptions?.({ day: sum.day.day_index }),
+            },
+              el("span", { className: "map-day-dot", style: `background:${sum.color}`, "aria-hidden": "true" }),
+              el("strong", { textContent: label }),
+              el("span", {
+                className: "muted-small num",
+                textContent: sum.coordStops.length >= 2 && sum.totalKm > 0
+                  ? `${sum.coordStops.length} stops · ${formatDistanceKm(sum.totalKm)}`
+                  : `${sum.coordStops.length} stop${sum.coordStops.length === 1 ? "" : "s"}`,
+              }),
+            ),
+            sum.routeUrl
+              ? el("a", {
+                  className: "tag-chip",
+                  href: sum.routeUrl,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  textContent: "Day Route ↗",
+                })
+              : null,
+          ),
+        );
+      }
+      if (legendGrid.childElementCount) {
+        container.append(
+          el("section", { className: "map-route-summary" },
+            el("div", { className: "muted-small", style: "margin-bottom:0.4rem", textContent: "Click any day to isolate its numbered stops & leg distances, or open its multi-stop route directly:" }),
+            legendGrid,
+          ),
+        );
+      }
+    }
     return;
   }
 
@@ -1093,16 +1680,45 @@ export function renderScheduleStage(container, state, callbacks) {
       : (day.leg_name || "Flexible");
     const targetKey = dayTargetKey(day);
 
+    const dayAnalysis = analyzeDaySchedule(day);
     const ctx = el("div", { className: "schedule-day-context" });
     if (day.stays?.length) {
       for (const s of day.stays) {
-        ctx.append(el("span", { textContent: `🏨 ${s.title}${s.confirmation_code ? ` (${s.confirmation_code})` : ""}` }));
+        ctx.append(
+          el("span", { className: "day-context-entry" },
+            el("span", { textContent: `🏨 ${s.title}` }),
+            s.confirmation_code
+              ? makeCopyTagButton({
+                  value: s.confirmation_code,
+                  display: s.confirmation_code,
+                  ariaLabel: `Copy stay confirmation code ${s.confirmation_code}`,
+                  toastLabel: "stay confirmation",
+                  callbacks,
+                })
+              : null,
+          ),
+        );
       }
     } else {
       ctx.append(el("span", { textContent: "🏨 No accommodation locked for this stop yet" }));
     }
     for (const tr of day.transit || []) {
-      ctx.append(el("span", { textContent: `✈️ ${tr.title}` }));
+      const det = tr.details || {};
+      const tInfo = det.depart_time ? ` (${det.depart_time}${det.arrive_time ? `→${det.arrive_time}` : ""})` : "";
+      ctx.append(
+        el("span", { className: "day-context-entry" },
+          el("span", { textContent: `✈️ ${tr.title}${tInfo}` }),
+          tr.confirmation_code
+            ? makeCopyTagButton({
+                value: tr.confirmation_code,
+                display: tr.confirmation_code,
+                ariaLabel: `Copy flight confirmation code ${tr.confirmation_code}`,
+                toastLabel: "flight confirmation",
+                callbacks,
+              })
+            : null,
+        ),
+      );
     }
 
     const dayItems = (day.items || []).filter((it) => matchesScheduleFilter(it, scheduleFilter));
@@ -1127,7 +1743,8 @@ export function renderScheduleStage(container, state, callbacks) {
           allowReorder: scheduleFilter === "all",
           rootContainer: container,
         };
-        body.append(renderScheduleItemCard(it, { user, trip, days, callbacks, reorderContext, dndContext }));
+        const warnings = dayAnalysis.warningsByItemId.get(it.id) || [];
+        body.append(renderScheduleItemCard(it, { user, trip, days, callbacks, reorderContext, dndContext, warnings }));
       });
     }
 
@@ -1136,8 +1753,23 @@ export function renderScheduleStage(container, state, callbacks) {
         el("div", { className: "meta-row", style: "align-items:center" },
           el("strong", { textContent: dayTitle }),
           el("span", { className: "tag-chip ok", textContent: locBadge }),
+          dayAnalysis.conflictCount > 0
+            ? el("span", { className: "tag-chip danger num", textContent: `⚠ ${dayAnalysis.conflictCount} conflict${dayAnalysis.conflictCount === 1 ? "" : "s"}` })
+            : null,
+          dayAnalysis.gapCount > 0
+            ? el("span", { className: "tag-chip warm num", textContent: `⏱ ${dayAnalysis.gapCount} tight gap${dayAnalysis.gapCount === 1 ? "" : "s"}` })
+            : null,
         ),
         el("div", { className: "option-actions" },
+          dayAnalysis.isOutOfTimeOrder && scheduleFilter === "all"
+            ? el("button", {
+                type: "button",
+                className: "ghost-btn small sort-time-btn",
+                title: "Items on this day are out of start-time order — click to sort chronologically",
+                textContent: "⇅ Sort day by time",
+                onClick: () => callbacks.reorderScheduleItems(dayAnalysis.sortedIds),
+              })
+            : null,
           el("button", {
             type: "button",
             className: "ghost-btn small",

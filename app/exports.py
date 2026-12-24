@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.db import Database, utc_now
+
+_TIME_RE = re.compile(
+    r"^\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?(?:\s*\(\s*\+(\d+)\s*\))?",
+    re.IGNORECASE,
+)
 
 
 def _parse_iso_date(raw: str) -> date | None:
@@ -14,6 +20,32 @@ def _parse_iso_date(raw: str) -> date | None:
         return date.fromisoformat(s)
     except ValueError:
         return None
+
+
+def _parse_clock_time(raw: str) -> tuple[int, int, int] | None:
+    """Parse '11:45', '9:30 AM', or '15:10 (+1)' into (hour24, minute, day_offset)."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = _TIME_RE.match(s)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    mer = (m.group(3) or "").lower()
+    day_offset = int(m.group(4) or 0)
+    if mm < 0 or mm > 59:
+        return None
+    if mer:
+        if hh < 1 or hh > 12:
+            return None
+        if mer == "pm" and hh != 12:
+            hh += 12
+        elif mer == "am" and hh == 12:
+            hh = 0
+    elif hh < 0 or hh > 23:
+        return None
+    return hh, mm, max(0, day_offset)
 
 
 def resolve_trip_days(
@@ -321,9 +353,99 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
             "END:VEVENT",
         ])
 
-    # Scheduled items with dates
+    def _append_transit_event(tr: dict[str, Any], fallback_date: date | None, fallback_loc: str = "") -> None:
+        details = tr.get("details") or {}
+        explicit_date = _parse_iso_date(str(details.get("date") or details.get("depart_date") or ""))
+        ev_date = explicit_date or fallback_date
+        if not ev_date:
+            return
+
+        dep_raw = str(details.get("depart_time") or "").strip()
+        arr_raw = str(details.get("arrive_time") or "").strip()
+        dep_parsed = _parse_clock_time(dep_raw)
+        arr_parsed = _parse_clock_time(arr_raw)
+
+        mode = str(details.get("mode") or "flight").strip().lower()
+        title = str(tr.get("title") or "Transit").strip()
+        prefix_map = {
+            "flight": "Flight",
+            "train": "Train",
+            "rail": "Train",
+            "ferry": "Ferry",
+            "bus": "Bus",
+            "car": "Drive",
+            "transfer": "Transfer",
+        }
+        prefix = prefix_map.get(mode, "Transit")
+        summary_text = title if title.lower().startswith(f"{prefix.lower()}:") else f"{prefix}: {title}"
+
+        desc_parts: list[str] = []
+        if details.get("direction_or_leg"):
+            desc_parts.append(str(details["direction_or_leg"]).strip())
+        if details.get("carrier"):
+            desc_parts.append(f"Carrier: {str(details['carrier']).strip()}")
+        if dep_raw and arr_raw:
+            desc_parts.append(f"Times: {dep_raw} -> {arr_raw}")
+        elif dep_raw:
+            desc_parts.append(f"Departs: {dep_raw}")
+        if details.get("duration"):
+            desc_parts.append(f"Duration: {str(details['duration']).strip()}")
+        if details.get("stops"):
+            desc_parts.append(str(details["stops"]).strip())
+        if tr.get("summary"):
+            desc_parts.append(str(tr["summary"]).strip())
+        if tr.get("booking_status") == "booked":
+            desc_parts.append("Status: Booked")
+        if tr.get("confirmation_code"):
+            desc_parts.append(f"Confirmation: {tr['confirmation_code']}")
+        if tr.get("booking_url"):
+            desc_parts.append(str(tr["booking_url"]).strip())
+
+        lines.append("BEGIN:VEVENT")
+        lines.append(f"UID:transit-{tr['id']}@travel-planner")
+        lines.append(f"DTSTAMP:{stamp}")
+        if dep_parsed is not None:
+            dh, dm, d_off = dep_parsed
+            start_dt = datetime(ev_date.year, ev_date.month, ev_date.day, dh, dm) + timedelta(days=d_off)
+            if arr_parsed is not None:
+                ah, am, a_off = arr_parsed
+                end_dt = datetime(ev_date.year, ev_date.month, ev_date.day, ah, am) + timedelta(days=a_off)
+                while end_dt <= start_dt:
+                    end_dt += timedelta(days=1)
+            else:
+                end_dt = start_dt + timedelta(hours=2)
+            lines.append(f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M00')}")
+            lines.append(f"DTEND:{end_dt.strftime('%Y%m%dT%H%M00')}")
+        else:
+            next_d = ev_date + timedelta(days=1)
+            lines.append(f"DTSTART;VALUE=DATE:{ev_date.strftime('%Y%m%d')}")
+            lines.append(f"DTEND;VALUE=DATE:{next_d.strftime('%Y%m%d')}")
+
+        lines.append(f"SUMMARY:{_ics_escape(summary_text)}")
+        loc = (
+            str(details.get("route_label") or "").strip()
+            or str(details.get("direction_or_leg") or "").strip()
+            or fallback_loc
+        )
+        if loc:
+            lines.append(f"LOCATION:{_ics_escape(loc)}")
+        desc = " | ".join(p for p in desc_parts if p)
+        if desc:
+            lines.append(f"DESCRIPTION:{_ics_escape(desc)}")
+        lines.append("END:VEVENT")
+
+    # Locked flights/transit & scheduled items per day
+    seen_transit_ids: set[str] = set()
     for day in plan.get("days") or []:
         dd = _parse_iso_date(day.get("day_date") or "")
+        for tr in day.get("transit") or []:
+            tr_id = str(tr.get("id") or "")
+            if tr_id and tr_id in seen_transit_ids:
+                continue
+            if tr_id:
+                seen_transit_ids.add(tr_id)
+            _append_transit_event(tr, dd, str(day.get("leg_name") or ""))
+
         if not dd:
             continue
         for item in day.get("items") or []:
@@ -363,6 +485,15 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
             if desc:
                 lines.append(f"DESCRIPTION:{_ics_escape(desc)}")
             lines.append("END:VEVENT")
+
+    # Include any remaining explicitly dated flight/transit decisions not attached to a resolved day
+    for fl in (plan.get("decisions") or {}).get("flights") or []:
+        fl_id = str(fl.get("id") or "")
+        if fl_id and fl_id in seen_transit_ids:
+            continue
+        if fl_id:
+            seen_transit_ids.add(fl_id)
+        _append_transit_event(fl, None, "")
 
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"
