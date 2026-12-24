@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import csv
 import re
 import subprocess
@@ -176,32 +177,62 @@ def is_cusip_symbol(symbol: str) -> bool:
     return any(ch.isdigit() for ch in s)
 
 
-def _infer_bond_maturity_years(name: str, as_of: date | None = None) -> float | None:
-    """Parse maturity date from broker bond descriptions like 'US TREASU NT 4.125%10/31/27' or 'US TREASUR NT 3.5%09/29'."""
+def parse_bond_metadata(name: str, as_of: date | None = None) -> dict[str, Any]:
+    """Parse maturity_date (ISO), maturity_years, and coupon_pct from broker bond descriptions.
+
+    Examples:
+      - 'US TREASU NT 4.125%10/31/27' -> maturity_date='2027-10-31', coupon_pct=4.125
+      - 'US TREASUR NT 3.5%09/29'     -> maturity_date='2029-09-15', coupon_pct=3.5
+      - 'US TREASU II 1.75%01/34'     -> maturity_date='2034-01-15', coupon_pct=1.75
+    """
     today = as_of or date.today()
     s = (name or "").strip()
     if not s:
-        return None
-    m_full = re.search(r"(?:^|[\s%])(0?[1-9]|1[0-2])/(0?[1-9]|[12]\d|3[01])/(\d{2}|\d{4})\b", s)
-    if m_full:
-        mo, dy, yr_raw = int(m_full.group(1)), int(m_full.group(2)), m_full.group(3)
-        yr = int(yr_raw) + (2000 if len(yr_raw) == 2 else 0)
+        return {"maturity_date": None, "maturity_years": None, "coupon_pct": None}
+
+    coupon_pct: float | None = None
+    m_cpn = re.search(r"(?:^|[\s,(])(\d{1,2}(?:\.\d{1,4})?)%", s)
+    if m_cpn:
         try:
-            mat = date(yr, mo, min(dy, 28))
-            return round((mat - today).days / 365.25, 2)
+            cpn = float(m_cpn.group(1))
+            if 0.0 <= cpn <= 20.0:
+                coupon_pct = round(cpn, 3)
         except ValueError:
             pass
-    m_my = re.search(r"(?:^|[\s%])(0?[1-9]|1[0-2])/(\d{2}|\d{4})\b", s)
-    if m_my:
-        mo, yr_raw = int(m_my.group(1)), m_my.group(2)
-        yr = int(yr_raw) + (2000 if len(yr_raw) == 2 else 0)
+
+    mat: date | None = None
+    m_iso = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", s)
+    if m_iso:
+        yr, mo, dy = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
         if 2020 <= yr <= 2075:
-            try:
+            mat = date(yr, mo, min(dy, calendar.monthrange(yr, mo)[1]))
+
+    if mat is None:
+        m_full = re.search(r"(?:^|[\s%])(0?[1-9]|1[0-2])/(0?[1-9]|[12]\d|3[01])/(\d{2}|\d{4})\b", s)
+        if m_full:
+            mo, dy, yr_raw = int(m_full.group(1)), int(m_full.group(2)), m_full.group(3)
+            yr = int(yr_raw) + (2000 if len(yr_raw) == 2 else 0)
+            if 2020 <= yr <= 2075:
+                mat = date(yr, mo, min(dy, calendar.monthrange(yr, mo)[1]))
+
+    if mat is None:
+        m_my = re.search(r"(?:^|[\s%])(0?[1-9]|1[0-2])/(\d{2}|\d{4})\b", s)
+        if m_my:
+            mo, yr_raw = int(m_my.group(1)), m_my.group(2)
+            yr = int(yr_raw) + (2000 if len(yr_raw) == 2 else 0)
+            if 2020 <= yr <= 2075:
                 mat = date(yr, mo, 15)
-                return round((mat - today).days / 365.25, 2)
-            except ValueError:
-                pass
-    return None
+
+    return {
+        "maturity_date": mat.isoformat() if mat is not None else None,
+        "maturity_years": round((mat - today).days / 365.25, 2) if mat is not None else None,
+        "coupon_pct": coupon_pct,
+    }
+
+
+def _infer_bond_maturity_years(name: str, as_of: date | None = None) -> float | None:
+    """Parse maturity years from broker bond descriptions like 'US TREASU NT 4.125%10/31/27' or 'US TREASUR NT 3.5%09/29'."""
+    return parse_bond_metadata(name, as_of=as_of)["maturity_years"]
 
 
 def parse_money(raw: Any) -> float | None:

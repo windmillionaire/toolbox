@@ -151,10 +151,15 @@ function createChartTooltip(host) {
   document.addEventListener("keydown", onDocKeyDown);
   document.addEventListener("pointerdown", onDocPointerDown);
 
-  const bind = (target, getLines, { onActivate } = {}) => {
+  let lastPointerType = "";
+
+  const bind = (target, getLines, { onActivate, onSelect } = {}) => {
     target.classList.add("chart-interactive");
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "0");
 
+    target.addEventListener("pointerdown", (e) => {
+      lastPointerType = e.pointerType || "";
+    });
     target.addEventListener("pointerenter", (e) => {
       if (e.pointerType === "touch") return;
       pinnedTarget = null;
@@ -165,6 +170,7 @@ function createChartTooltip(host) {
       scheduleHide();
     });
     target.addEventListener("focus", () => {
+      if (lastPointerType === "touch") return;
       show(target, getLines());
     });
     target.addEventListener("blur", () => {
@@ -172,6 +178,16 @@ function createChartTooltip(host) {
     });
     target.addEventListener("click", (e) => {
       if (onActivate) onActivate(e);
+      if (typeof onSelect === "function") {
+        // On touch devices, tap #1 previews the tooltip and tap #2 triggers the action; on mouse, click acts immediately
+        if (lastPointerType === "touch" && (pinnedTarget !== target || tip.hidden)) {
+          show(target, getLines(), { pin: true });
+          return;
+        }
+        hide(true);
+        onSelect(e);
+        return;
+      }
       if (pinnedTarget === target && !tip.hidden) {
         hide(true);
       } else {
@@ -181,6 +197,11 @@ function createChartTooltip(host) {
     target.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
+        if (typeof onSelect === "function") {
+          hide(true);
+          onSelect(e);
+          return;
+        }
         if (pinnedTarget === target && !tip.hidden) {
           hide(true);
         } else {
@@ -468,10 +489,12 @@ export function renderDonutChart(container, leafAllocations, totalUsd) {
 }
 
 /**
- * Stacked horizontal tax-bucket breakdown bar with interactive touch/click/focus tooltips.
+ * Stacked horizontal tax-bucket breakdown bar with interactive touch/click/focus tooltips
+ * and optional click-through filtering into the Holdings tab.
  */
-export function renderTaxBucketsBar(container, taxBuckets) {
+export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
   container.replaceChildren();
+  const onSelectTaxBucket = typeof opts.onSelectTaxBucket === "function" ? opts.onSelectTaxBucket : null;
   const colors = {
     taxable: "var(--warm)",
     tax_deferred: "var(--info)",
@@ -489,23 +512,52 @@ export function renderTaxBucketsBar(container, taxBuckets) {
     seg.style.background = colors[tb.key] || "var(--accent)";
     seg.setAttribute("role", "button");
     seg.setAttribute("tabindex", "0");
-    seg.setAttribute("aria-label", `${tb.label}: ${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})`);
-    tooltip.bind(seg, () => [tb.label, `${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)} of portfolio)`]);
+    seg.setAttribute(
+      "aria-label",
+      `${tb.label}: ${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})${onSelectTaxBucket ? " — click to filter Holdings" : ""}`,
+    );
+    tooltip.bind(
+      seg,
+      () => [
+        tb.label,
+        `${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)} of portfolio)`,
+        onSelectTaxBucket ? "Click to filter Holdings →" : "",
+      ],
+      onSelectTaxBucket ? { onSelect: () => onSelectTaxBucket(tb.key) } : {},
+    );
     bar.append(seg);
   }
   const rows = document.createElement("div");
   rows.className = "tax-legend-grid";
   for (const tb of taxBuckets || []) {
-    const card = document.createElement("div");
-    card.className = "tax-legend-item";
+    const clickable = Boolean(onSelectTaxBucket);
+    const card = document.createElement(clickable ? "button" : "div");
+    if (clickable) {
+      card.type = "button";
+      card.className = "tax-legend-item tax-legend-btn";
+      card.setAttribute("aria-label", `Filter Holdings to ${tb.label} (${fmtUsd(tb.value_usd)})`);
+      card.addEventListener("click", () => onSelectTaxBucket(tb.key));
+    } else {
+      card.className = "tax-legend-item";
+    }
     const head = document.createElement("div");
-    head.className = "row-inline";
+    head.className = "row-between";
+    const left = document.createElement("div");
+    left.className = "row-inline";
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = colors[tb.key] || "var(--accent)";
     const lbl = document.createElement("span");
     lbl.textContent = tb.label;
-    head.append(sw, lbl);
+    left.append(sw, lbl);
+    head.append(left);
+    if (clickable) {
+      const cue = document.createElement("span");
+      cue.className = "tax-legend-cue muted";
+      cue.setAttribute("aria-hidden", "true");
+      cue.textContent = "→";
+      head.append(cue);
+    }
     const num = document.createElement("div");
     num.className = "num strong";
     num.textContent = `${fmtUsd(tb.value_usd)} (${fmtPct(tb.pct)})`;
@@ -713,4 +765,260 @@ export function renderStressTornado(container, stressTests) {
   }
 
   container.append(list);
+}
+
+const TREASURY_TENORS = ["1M", "3M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y"];
+
+/**
+ * Native SVG U.S. Treasury Nominal Par vs. TIPS Real Yield Curve chart
+ * with WCAG 1.4.13 pixel-clamped touch, pointer, and keyboard tooltips.
+ */
+export function renderTreasuryCurveChart(container, curve) {
+  container.replaceChildren();
+  const nominal = curve?.nominal_par_yields_pct || {};
+  const tipsReal = curve?.tips_real_yields_pct || {};
+  const breakevens = curve?.breakeven_inflation_pct || {};
+
+  const activeTenors = TREASURY_TENORS.filter((t) => nominal[t] != null || tipsReal[t] != null);
+  if (!curve?.available || !activeTenors.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Official U.S. Treasury yield curve unavailable right now. Click Refresh Yields to retry.";
+    container.append(p);
+    return;
+  }
+
+  const tooltip = createChartTooltip(container);
+
+  const w = 540;
+  const h = 195;
+  const padL = 46;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const allRates = [
+    ...activeTenors.map((t) => nominal[t]).filter((v) => v != null),
+    ...activeTenors.map((t) => tipsReal[t]).filter((v) => v != null),
+  ].map(Number);
+
+  const minR = Math.min(0, Math.floor((Math.min(...allRates) - 0.25) * 2) / 2);
+  const maxR = Math.max(minR + 1, Math.ceil((Math.max(...allRates) + 0.35) * 2) / 2);
+  const span = Math.max(0.5, maxR - minR);
+
+  const xForIdx = (idx) =>
+    activeTenors.length === 1 ? padL + plotW / 2 : padL + (idx / (activeTenors.length - 1)) * plotW;
+  const yForRate = (rate) => padT + plotH * (1 - (Number(rate) - minR) / span);
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${w} ${h}`,
+    class: "timeline-svg yield-curve-svg",
+    role: "img",
+    "aria-label": `U.S. Treasury yield curve as of ${curve.as_of_date || "latest"}`,
+  });
+
+  // Horizontal gridlines
+  const gridSteps = 4;
+  for (let g = 0; g <= gridSteps; g += 1) {
+    const frac = g / gridSteps;
+    const y = padT + plotH * (1 - frac);
+    const val = minR + span * frac;
+    svg.append(
+      svgEl("line", {
+        x1: padL,
+        x2: w - padR,
+        y1: y,
+        y2: y,
+        stroke: "var(--border)",
+        "stroke-dasharray": g === 0 ? "none" : "3 3",
+      }),
+    );
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x: padL - 8,
+          y: y + 4,
+          "text-anchor": "end",
+          class: "axis-text",
+        },
+        `${val.toFixed(1)}%`,
+      ),
+    );
+  }
+
+  const nomCoords = activeTenors
+    .map((tenor, idx) => (nominal[tenor] != null ? { tenor, idx, x: xForIdx(idx), y: yForRate(nominal[tenor]), rate: Number(nominal[tenor]) } : null))
+    .filter(Boolean);
+  const realCoords = activeTenors
+    .map((tenor, idx) => (tipsReal[tenor] != null ? { tenor, idx, x: xForIdx(idx), y: yForRate(tipsReal[tenor]), rate: Number(tipsReal[tenor]) } : null))
+    .filter(Boolean);
+
+  // Subtle shaded fill under nominal curve
+  if (nomCoords.length > 1) {
+    const areaD =
+      `M ${nomCoords[0].x} ${padT + plotH} ` +
+      nomCoords.map((c) => `L ${c.x} ${c.y}`).join(" ") +
+      ` L ${nomCoords[nomCoords.length - 1].x} ${padT + plotH} Z`;
+    svg.append(svgEl("path", { d: areaD, fill: "var(--accent)", opacity: "0.10" }));
+
+    const nomD = nomCoords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.y}`).join(" ");
+    svg.append(
+      svgEl("path", {
+        d: nomD,
+        fill: "none",
+        stroke: "var(--accent)",
+        "stroke-width": "2.5",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    );
+  }
+
+  // TIPS Real Yield curve (distinct dashed secondary line)
+  if (realCoords.length > 1) {
+    const realD = realCoords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x} ${c.y}`).join(" ");
+    svg.append(
+      svgEl("path", {
+        d: realD,
+        fill: "none",
+        stroke: "var(--info)",
+        "stroke-width": "2.2",
+        "stroke-dasharray": "5 3",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    );
+  }
+
+  // X-axis labels & interactive tenor targets (covers both nominal and TIPS real at each tenor)
+  activeTenors.forEach((tenor, idx) => {
+    const x = xForIdx(idx);
+    const nomVal = nominal[tenor];
+    const realVal = tipsReal[tenor];
+    const beVal = breakevens[tenor];
+
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x,
+          y: h - 8,
+          "text-anchor": idx === 0 && activeTenors.length > 1 ? "start" : idx === activeTenors.length - 1 && activeTenors.length > 1 ? "end" : "middle",
+          class: "axis-text",
+        },
+        tenor,
+      ),
+    );
+
+    const anchorY = nomVal != null ? yForRate(nomVal) : yForRate(realVal);
+    const ariaParts = [`${tenor} U.S. Treasury`];
+    if (nomVal != null) ariaParts.push(`Nominal ${Number(nomVal).toFixed(2)}%`);
+    if (realVal != null) ariaParts.push(`TIPS Real ${Number(realVal).toFixed(2)}%`);
+    if (beVal != null) ariaParts.push(`Breakeven ${Number(beVal).toFixed(2)}%`);
+
+    const grp = svgEl("g", {
+      role: "button",
+      tabindex: "0",
+      "aria-label": ariaParts.join(", "),
+      class: "timeline-point",
+    });
+
+    // Vertical hit column so users can hover/tap anywhere on the tenor
+    const hitW = activeTenors.length > 1 ? Math.max(20, plotW / activeTenors.length) : 32;
+    grp.append(
+      svgEl("rect", {
+        x: x - hitW / 2,
+        y: padT,
+        width: hitW,
+        height: plotH,
+        fill: "transparent",
+      }),
+    );
+
+    if (nomVal != null) {
+      grp.append(
+        svgEl("circle", {
+          cx: x,
+          cy: yForRate(nomVal),
+          r: "4.2",
+          fill: "var(--surface)",
+          stroke: "var(--accent)",
+          "stroke-width": "2.4",
+          class: "timeline-dot",
+        }),
+      );
+    }
+    if (realVal != null) {
+      grp.append(
+        svgEl("circle", {
+          cx: x,
+          cy: yForRate(realVal),
+          r: "3.8",
+          fill: "var(--surface)",
+          stroke: "var(--info)",
+          "stroke-width": "2.2",
+          class: "timeline-dot",
+        }),
+      );
+    }
+
+    // Invisible anchor circle near top curve point for crisp tooltip placement
+    grp.append(svgEl("circle", { cx: x, cy: anchorY, r: "1", fill: "none" }));
+    grp.append(svgEl("title", {}, ariaParts.join(" · ")));
+
+    tooltip.bind(grp, () => [
+      `${tenor} U.S. Treasury${curve.as_of_date ? ` (${curve.as_of_date})` : ""}`,
+      nomVal != null ? `Nominal Par: ${Number(nomVal).toFixed(2)}%` : "",
+      realVal != null ? `TIPS Real: ${Number(realVal).toFixed(2)}%` : "",
+      beVal != null ? `Implied Breakeven: ${Number(beVal).toFixed(2)}%` : "",
+    ]);
+
+    svg.append(grp);
+  });
+
+  // Compact legend & benchmark pills
+  const legendBar = document.createElement("div");
+  legendBar.className = "yield-curve-legend row-between";
+
+  const keys = document.createElement("div");
+  keys.className = "row-inline";
+  const nomItem = document.createElement("span");
+  nomItem.className = "row-inline";
+  nomItem.style.fontSize = "0.78rem";
+  const nomSw = document.createElement("span");
+  nomSw.className = "curve-line-swatch nominal";
+  nomItem.append(nomSw, document.createTextNode("Nominal Par"));
+  keys.append(nomItem);
+
+  if (realCoords.length > 0) {
+    const realItem = document.createElement("span");
+    realItem.className = "row-inline";
+    realItem.style.fontSize = "0.78rem";
+    const realSw = document.createElement("span");
+    realSw.className = "curve-line-swatch real";
+    realItem.append(realSw, document.createTextNode("TIPS Real"));
+    keys.append(realItem);
+  }
+
+  const pills = document.createElement("div");
+  pills.className = "row-inline";
+  if (nominal["2Y"] != null && nominal["10Y"] != null) {
+    const spread = Number(nominal["10Y"]) - Number(nominal["2Y"]);
+    const spPill = document.createElement("span");
+    spPill.className = `pill num ${spread < 0 ? "pill-warm" : ""}`;
+    spPill.textContent = `10Y–2Y: ${spread >= 0 ? "+" : ""}${spread.toFixed(2)}%`;
+    pills.append(spPill);
+  }
+  if (breakevens["10Y"] != null) {
+    const bePill = document.createElement("span");
+    bePill.className = "pill num";
+    bePill.textContent = `10Y Breakeven: ${Number(breakevens["10Y"]).toFixed(2)}%`;
+    pills.append(bePill);
+  }
+
+  legendBar.append(keys, pills);
+  container.append(svg, legendBar);
 }

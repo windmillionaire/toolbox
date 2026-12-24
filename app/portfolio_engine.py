@@ -8,7 +8,7 @@ import numpy as np
 
 from app.db import Database
 from app.market_data import FALLBACK_ETF_PROFILES
-from app.privacy import is_cusip_symbol, suggest_classification
+from app.privacy import is_cusip_symbol, parse_bond_metadata, suggest_classification
 
 # Institution-aware preferred index ETFs/mutual funds when suggesting a buy proxy
 INSTITUTION_PROXY_PREFS: dict[str, dict[str, list[str]]] = {
@@ -301,6 +301,22 @@ def compute_portfolio_overview(
                 if acc["name"] not in rec["accounts"]:
                     rec["accounts"].append(acc["name"])
 
+            is_cusip = is_cusip_symbol(sym)
+            lower_h_name = (h.get("name") or "").lower()
+            is_bond_like = (
+                asset_kind == "bond"
+                or is_cusip
+                or any(
+                    k in lower_h_name
+                    for k in ("treasury bill", "t-bill", "t-note", "t-bond", "treasu", "cd ", "cert of dep")
+                )
+            )
+            bond_meta = (
+                parse_bond_metadata(h.get("name") or "")
+                if is_bond_like
+                else {"maturity_date": None, "maturity_years": None, "coupon_pct": None}
+            )
+
             h_out = {
                 **h,
                 "account_name": acc["name"],
@@ -322,6 +338,10 @@ def compute_portfolio_overview(
                 "asset_kind": asset_kind,
                 "classification_source": cls_source,
                 "splits": split_details,
+                "is_cusip": is_cusip,
+                "maturity_date": bond_meta["maturity_date"],
+                "maturity_years": bond_meta["maturity_years"],
+                "coupon_pct": bond_meta["coupon_pct"],
                 "sector": (saved_cls or {}).get("sector") or (m_info or {}).get("sector") or "",
                 "expense_ratio_pct": (saved_cls or {}).get("expense_ratio_pct")
                 if (saved_cls or {}).get("expense_ratio_pct") is not None

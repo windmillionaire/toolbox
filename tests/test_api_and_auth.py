@@ -1029,6 +1029,125 @@ def test_stage_quick_paste_rows_and_extractor_normalization(tmp_path: Path) -> N
     )
 
 
+def test_treasury_curve_endpoint_snapshot_diff_and_whatif_comparison_payloads(tmp_path: Path, monkeypatch) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+    bob = TestClient(app)
+
+    # 1. /api/market/treasury-curve requires authentication
+    assert alice.get("/api/market/treasury-curve").status_code == 401
+
+    _login(alice, "alice@example.com")
+    _login(bob, "bob@example.com")
+
+    curve_calls: list[bool] = []
+
+    def fake_curve(*, force: bool = False):
+        curve_calls.append(force)
+        return {
+            "available": True,
+            "as_of_date": "2026-12-24",
+            "nominal_par_yields_pct": {"1M": 4.3, "2Y": 4.75, "5Y": 4.82, "10Y": 5.01, "30Y": 5.18},
+            "tips_real_yields_pct": {"5Y": 2.61, "10Y": 2.84, "30Y": 2.95},
+            "breakeven_inflation_pct": {"5Y": 2.21, "10Y": 2.17, "30Y": 2.23},
+            "source": "U.S. Department of the Treasury (home.treasury.gov)",
+        }
+
+    monkeypatch.setattr(app.state.market, "get_treasury_yield_curve", fake_curve)
+
+    r_curve = alice.get("/api/market/treasury-curve")
+    assert r_curve.status_code == 200
+    body = r_curve.json()["curve"]
+    assert body["available"] is True
+    assert body["nominal_par_yields_pct"]["10Y"] == 5.01
+    assert body["tips_real_yields_pct"]["10Y"] == 2.84
+    assert body["breakeven_inflation_pct"]["10Y"] == 2.17
+    assert curve_calls == [False]
+
+    r_force = alice.get("/api/market/treasury-curve?force=true")
+    assert r_force.status_code == 200
+    assert curve_calls == [False, True]
+
+    # 2. Multi-snapshot account with bond CUSIP -> verify overview maturity fields + GET /api/snapshots/{id} diff payload & isolation
+    acc = alice.post(
+        "/api/accounts",
+        json={"name": "Schwab Brokerage", "institution": "Charles Schwab", "tax_bucket": "taxable"},
+    ).json()["account"]
+
+    snap1 = alice.post(
+        f"/api/accounts/{acc['id']}/snapshots",
+        json={
+            "as_of_date": "2026-09-30",
+            "holdings": [
+                {"ticker": "VTI", "name": "Vanguard Total Stock ETF", "shares": 100, "price_usd": 290.0, "market_value_usd": 29000.0, "cost_basis_usd": 20000.0},
+                {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 20, "price_usd": 500.0, "market_value_usd": 10000.0, "cost_basis_usd": 12000.0},
+            ],
+        },
+    ).json()["snapshot"]
+
+    snap2 = alice.post(
+        f"/api/accounts/{acc['id']}/snapshots",
+        json={
+            "as_of_date": "2026-12-24",
+            "holdings": [
+                {"ticker": "VTI", "name": "Vanguard Total Stock ETF", "shares": 110, "price_usd": 300.0, "market_value_usd": 33000.0, "cost_basis_usd": 23000.0},
+                {"ticker": "91282C001", "name": "US TREASU NT 4.125%10/31/27", "shares": 10000, "price_usd": 100.0, "market_value_usd": 10000.0, "cost_basis_usd": 9950.0},
+            ],
+        },
+    ).json()["snapshot"]
+
+    ov = alice.get("/api/portfolio/overview").json()
+    bond_h = next(h for h in ov["holdings"] if h["ticker"] == "91282C001")
+    assert bond_h["is_cusip"] is True
+    assert bond_h["maturity_date"] == "2027-10-31"
+    assert bond_h["coupon_pct"] == 4.125
+    assert bond_h["maturity_years"] is not None
+
+    # Snapshot detail route returns full holdings for Alice and 404 for Bob
+    d1 = alice.get(f"/api/snapshots/{snap1['id']}")
+    d2 = alice.get(f"/api/snapshots/{snap2['id']}")
+    assert d1.status_code == 200 and d2.status_code == 200
+    assert {h["ticker"] for h in d1.json()["snapshot"]["holdings"]} == {"VTI", "QQQ"}
+    assert {h["ticker"] for h in d2.json()["snapshot"]["holdings"]} == {"VTI", "91282C001"}
+    assert bob.get(f"/api/snapshots/{snap2['id']}").status_code == 404
+
+    # 3. What-If analysis returns allocation_impact and saved scenario preserves full last_result metrics
+    wif = alice.post(
+        "/api/whatif/analyze",
+        json={
+            "ticker": "MU",
+            "funding_source": "new_cash",
+            "target_account_id": acc["id"],
+            "sizing_mode": "pct_portfolio",
+            "sizing_value": 2.0,
+            "refresh_market": False,
+        },
+    )
+    assert wif.status_code == 200
+    res = wif.json()["result"]
+    assert res["allocation_impact"]
+    assert all("before_pct" in row and "after_pct" in row and "delta_pct" in row for row in res["allocation_impact"])
+
+    saved = alice.post(
+        "/api/whatif/scenarios",
+        json={
+            "name": "MU (2% of Portfolio)",
+            "ticker": "MU",
+            "funding_source": "new_cash",
+            "target_account_id": acc["id"],
+            "sizing_mode": "pct_portfolio",
+            "sizing_value": 2.0,
+            "last_result": res,
+        },
+    )
+    assert saved.status_code == 200
+    listed = alice.get("/api/whatif/scenarios").json()["scenarios"]
+    assert len(listed) == 1
+    assert listed[0]["last_result"]["trade_usd"] == res["trade_usd"]
+    assert listed[0]["last_result"]["overlap"]["total_effective_pct"] == res["overlap"]["total_effective_pct"]
+    assert listed[0]["last_result"]["allocation_impact"] == res["allocation_impact"]
+
+
 
 
 

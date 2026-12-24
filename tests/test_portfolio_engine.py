@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from app.db import Database
@@ -9,6 +10,7 @@ from app.portfolio_engine import (
     compute_portfolio_overview,
     generate_rebalance_plan,
 )
+from app.privacy import parse_bond_metadata
 from app.reminders import compute_review_status, generate_review_ics
 
 
@@ -596,6 +598,111 @@ def test_individual_bond_cusip_rebalance_prefers_etfs_and_avoids_single_stock_br
         overview=ov2, target_buckets=buckets, policy=policy, market_cache={}, mode="buy_only", new_cash_usd=5000.0
     )
     assert buy_plan["actions"][0]["ticker"] == "SCHR"
+
+
+def test_bond_maturity_metadata_parsing_and_overview_fields(tmp_path: Path) -> None:
+    as_of = date(2026, 12, 24)
+
+    m1 = parse_bond_metadata("US TREASU NT 4.125%10/31/27", as_of=as_of)
+    assert m1["maturity_date"] == "2027-10-31"
+    assert m1["coupon_pct"] == 4.125
+    assert m1["maturity_years"] is not None and 0.8 <= m1["maturity_years"] <= 0.9
+
+    m2 = parse_bond_metadata("US TREASUR NT 3.5%09/32", as_of=as_of)
+    assert m2["maturity_date"] == "2032-09-15"
+    assert m2["coupon_pct"] == 3.5
+    assert m2["maturity_years"] is not None and 5.5 <= m2["maturity_years"] <= 6.0
+
+    m3 = parse_bond_metadata("US TREASU II 1.75%01/34", as_of=as_of)
+    assert m3["maturity_date"] == "2034-01-15"
+    assert m3["coupon_pct"] == 1.75
+
+    m4 = parse_bond_metadata("US TREASURY BILL 0.00% 02/15/2027", as_of=as_of)
+    assert m4["maturity_date"] == "2027-02-15"
+    assert m4["coupon_pct"] == 0.0
+
+    m5 = parse_bond_metadata("US TREASURY NOTE 4.25% 2028-05-15", as_of=as_of)
+    assert m5["maturity_date"] == "2028-05-15"
+    assert m5["coupon_pct"] == 4.25
+
+    # Out-of-range day clamps to end of month instead of failing
+    m6 = parse_bond_metadata("US TREASU NT 4.0%02/31/27", as_of=as_of)
+    assert m6["maturity_date"] == "2027-02-28"
+    assert m6["coupon_pct"] == 4.0
+
+    # Non-dated ETF description returns None fields
+    m_etf = parse_bond_metadata("Vanguard Total Bond Market ETF", as_of=as_of)
+    assert m_etf == {"maturity_date": None, "maturity_years": None, "coupon_pct": None}
+
+    # Verify compute_portfolio_overview attaches maturity fields ONLY to bond/CUSIP holdings
+    db = Database(tmp_path / "bond_ladder.db")
+    user = db.upsert_user(email="ladder@example.com", name="Ladder", picture="", role="admin")
+    uid = user["id"]
+    buckets = db.list_target_buckets(uid)
+    policy = db.get_policy(uid)
+
+    acc_tax = db.create_account(uid, name="Schwab Taxable", institution="Charles Schwab", tax_bucket="taxable")
+    acc_ira = db.create_account(uid, name="Schwab IRA", institution="Charles Schwab", tax_bucket="tax_deferred")
+
+    db.create_snapshot(
+        uid,
+        account_id=acc_tax["id"],
+        as_of_date="2026-12-24",
+        holdings=[
+            {"ticker": "VTI", "name": "Vanguard Total Stock 500 01/30", "shares": 100, "price_usd": 300.0, "market_value_usd": 30000.0, "cost_basis_usd": 20000.0},
+            {"ticker": "91282C001", "name": "US TREASU NT 4.125%10/31/27", "shares": 25000, "price_usd": 100.0, "market_value_usd": 25000.0, "cost_basis_usd": 24800.0},
+            {"ticker": "912797AB1", "name": "US TREASURY BILL 0.00% 02/15/2027", "shares": 15000, "price_usd": 99.5, "market_value_usd": 14925.0, "cost_basis_usd": 14800.0},
+        ],
+    )
+    db.create_snapshot(
+        uid,
+        account_id=acc_ira["id"],
+        as_of_date="2026-12-24",
+        holdings=[
+            {"ticker": "91282C002", "name": "US TREASUR NT 3.5%09/32", "shares": 20000, "price_usd": 98.0, "market_value_usd": 19600.0, "cost_basis_usd": 19500.0},
+            {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 100, "price_usd": 75.0, "market_value_usd": 7500.0},
+        ],
+    )
+
+    ov = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications={},
+        policy=policy,
+        market_cache={},
+    )
+    by_tkr = {h["ticker"]: h for h in ov["holdings"]}
+
+    # Equity ETF never parses bond maturity metadata
+    assert by_tkr["VTI"]["is_cusip"] is False
+    assert by_tkr["VTI"]["maturity_date"] is None
+    assert by_tkr["VTI"]["maturity_years"] is None
+    assert by_tkr["VTI"]["coupon_pct"] is None
+
+    # Undated bond ETF has None maturity fields
+    assert by_tkr["BND"]["is_cusip"] is False
+    assert by_tkr["BND"]["maturity_date"] is None
+    assert by_tkr["BND"]["coupon_pct"] is None
+
+    # Dated Treasury CUSIPs expose full parsed maturity & coupon metadata
+    assert by_tkr["91282C001"]["is_cusip"] is True
+    assert by_tkr["91282C001"]["maturity_date"] == "2027-10-31"
+    assert by_tkr["91282C001"]["maturity_years"] is not None
+    assert by_tkr["91282C001"]["coupon_pct"] == 4.125
+
+    assert by_tkr["912797AB1"]["is_cusip"] is True
+    assert by_tkr["912797AB1"]["maturity_date"] == "2027-02-15"
+    assert by_tkr["912797AB1"]["coupon_pct"] == 0.0
+
+    assert by_tkr["91282C002"]["is_cusip"] is True
+    assert by_tkr["91282C002"]["maturity_date"] == "2032-09-15"
+    assert by_tkr["91282C002"]["coupon_pct"] == 3.5
+
+    # Asset-location tax_breakdown sums across taxable & tax_deferred bonds
+    bonds_leaf = next(b for b in ov["leaf_allocations"] if b["slug"] == "bonds")
+    assert bonds_leaf["tax_breakdown"]["taxable"] == 25000.0
+    assert bonds_leaf["tax_breakdown"]["tax_deferred"] == 27100.0
 
 
 

@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Portfolio Planner</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -130,6 +130,7 @@
         <div class="advisor-prompts">
           <button type="button" class="btn btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves.">Explain drift</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves.">Raise cash</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="I have idle cash to deploy — review my uninvested cash across Taxable, Roth/HSA, and IRA/401(k) accounts against my Cash target, and suggest the cleanest tax-aware buys to close my underweight target sleeves.">Deploy cash</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are.">Review bonds</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules.">Formalize plan</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?">Review What-If</button>
@@ -213,6 +214,7 @@
           </div>
 
           <div class="kpi-grid" id="overview-kpis"></div>
+          <div id="overview-runway-card" class="card" hidden></div>
           <div id="overview-legacy-card" class="card" hidden></div>
           <div id="overview-callouts" class="callout-list"></div>
 
@@ -239,10 +241,24 @@
               <div id="overview-donut"></div>
             </div>
             <div class="card">
-              <h3>Tax-Bucket Placement</h3>
+              <div class="card-header">
+                <h3>Tax-Bucket Placement</h3>
+                <div class="segmented" role="group" aria-label="Tax-bucket placement view">
+                  <button id="tax-view-summary-btn" type="button" aria-pressed="true">Summary</button>
+                  <button id="tax-view-matrix-btn" type="button" aria-pressed="false">
+                    Location Matrix
+                    <span id="tax-misplaced-badge" class="tab-badge num" hidden>0</span>
+                  </button>
+                </div>
+              </div>
               <div id="overview-tax-buckets"></div>
+              <div id="overview-idle-cash" hidden></div>
+              <div id="overview-asset-location" hidden></div>
             </div>
           </div>
+
+          <div id="overview-tax-opportunities" class="card" hidden></div>
+          <div id="overview-fixed-income-card" class="card" hidden></div>
 
           <div class="card">
             <h3>Policy Guardrails</h3>
@@ -324,6 +340,16 @@
           <div id="staged-imports-section" hidden></div>
 
           <div id="holdings-toolbar" class="card holdings-toolbar" hidden>
+            <div class="row-between">
+              <div class="row-inline">
+                <div class="segmented" role="group" aria-label="Holdings view mode">
+                  <button id="holdings-view-account-btn" type="button" aria-pressed="true">By Account</button>
+                  <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false">Consolidated</button>
+                </div>
+                <span id="holdings-filter-summary" class="muted" style="font-size:0.82rem;"></span>
+              </div>
+              <button type="button" id="holdings-filter-clear" class="btn btn-ghost btn-sm" hidden>Clear Filters</button>
+            </div>
             <div class="holdings-toolbar-grid">
               <div class="field">
                 <label for="holdings-search">Search Holdings <span class="muted">(press /)</span></label>
@@ -345,9 +371,19 @@
                 </select>
               </div>
               <div class="field">
+                <label for="holdings-tax-filter">Tax Bucket</label>
+                <select id="holdings-tax-filter">
+                  <option value="">All Tax Buckets</option>
+                  <option value="taxable">Taxable</option>
+                  <option value="tax_deferred">Tax-Deferred (IRA / 401k)</option>
+                  <option value="tax_free">Tax-Free (Roth / HSA)</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="holdings-flag-filter">Filter</label>
                 <select id="holdings-flag-filter">
                   <option value="">All Holdings</option>
+                  <option value="loss">Unrealized Loss (&lt;$0)</option>
                   <option value="core">Core Only</option>
                   <option value="legacy">Legacy / Attrition-Only</option>
                   <option value="daf">DAF Priority</option>
@@ -366,10 +402,6 @@
                   <option value="ticker_asc">Ticker (A → Z)</option>
                 </select>
               </div>
-            </div>
-            <div class="row-between">
-              <span id="holdings-filter-summary" class="muted" style="font-size:0.82rem;"></span>
-              <button type="button" id="holdings-filter-clear" class="btn btn-ghost btn-sm" hidden>Clear Filters</button>
             </div>
           </div>
 
@@ -618,7 +650,13 @@
           <div id="whatif-results-area" style="display:flex; flex-direction:column; gap:1rem;"></div>
 
           <div class="card" id="whatif-saved-card" hidden>
-            <h3>Saved Scenarios</h3>
+            <div class="card-header">
+              <div>
+                <h3>Saved Scenarios Comparison</h3>
+                <p class="muted" style="font-size:0.82rem;">Compare sizing, overlap, volatility impact, -50% drawdown stress, and guardrail status side-by-side.</p>
+              </div>
+              <button type="button" id="whatif-compare-advisor-btn" class="btn btn-sm" hidden>Compare Saved in Advisor →</button>
+            </div>
             <div id="whatif-saved-list"></div>
           </div>
         </section>
@@ -882,7 +920,7 @@
   </dialog>
 
   <!-- Native Modal Dialog: Account Snapshot History -->
-  <dialog id="snapshots-dialog" closedby="any" aria-labelledby="snapshots-dialog-title">
+  <dialog id="snapshots-dialog" class="dialog-wide" closedby="any" aria-labelledby="snapshots-dialog-title">
     <div class="dialog-head">
       <h1 id="snapshots-dialog-title">Account Snapshot History</h1>
       <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="snapshots-dialog" aria-label="Close">✕</button>
@@ -890,6 +928,7 @@
     <div class="dialog-body">
       <p id="snapshots-dialog-sub" class="muted" style="font-size:0.86rem;"></p>
       <div id="snapshots-history-wrap"></div>
+      <div id="snapshots-diff-wrap" hidden></div>
     </div>
     <div class="dialog-foot">
       <button type="button" class="btn" data-close-dialog="snapshots-dialog">Close</button>
@@ -936,6 +975,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=5"></script>
+  <script type="module" src="/static/app.js?v=6"></script>
 </body>
 </html>

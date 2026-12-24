@@ -6,8 +6,11 @@ import {
   renderStressTornado,
   renderTaxBucketsBar,
   renderTimelineChart,
-} from "./charts.js?v=5";
-import { renderMarkdown } from "./markdown.js?v=5";
+  renderTreasuryCurveChart,
+} from "./charts.js?v=6";
+import { renderMarkdown } from "./markdown.js?v=6";
+
+const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 
 const state = {
   config: null,
@@ -16,7 +19,11 @@ const state = {
   pricingMode: "statement",
   activeTab: "overview",
   advisorOpen: false,
+  taxView: "summary",
   overview: null,
+  treasuryCurve: null,
+  treasuryCurveLoading: false,
+  treasuryCurveError: "",
   stagedImports: [],
   rebalancePlans: [],
   selectedPlanId: "",
@@ -39,8 +46,10 @@ const state = {
   holdingsFilter: {
     q: "",
     bucketId: "",
+    taxBucket: "",
     flag: "",
     sort: "value_desc",
+    view: "by_account",
   },
   quickPasteRows: [],
   lastLookupTicker: "",
@@ -643,6 +652,9 @@ function showAuthView(errorMsg = "") {
   state.user = null;
   state.suite = null;
   state.rebalancePlans = [];
+  state.treasuryCurve = null;
+  state.treasuryCurveLoading = false;
+  state.treasuryCurveError = "";
   updateRebalanceTodoBadge();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
@@ -938,6 +950,17 @@ function wireTopbarAndTabs() {
   $("print-overview-btn")?.addEventListener("click", () => window.print());
   $("print-rebalance-btn")?.addEventListener("click", () => window.print());
 
+  $("tax-view-summary-btn")?.addEventListener("click", () => {
+    if (state.taxView === "summary") return;
+    state.taxView = "summary";
+    if (state.overview) renderTaxBucketSection(state.overview);
+  });
+  $("tax-view-matrix-btn")?.addEventListener("click", () => {
+    if (state.taxView === "matrix") return;
+    state.taxView = "matrix";
+    if (state.overview) renderTaxBucketSection(state.overview);
+  });
+
   $("seed-demo-btn").addEventListener("click", async () => {
     try {
       await api("/api/demo/seed", { method: "POST" });
@@ -1205,7 +1228,7 @@ function renderOverviewTab() {
   const ov = state.overview;
   $("empty-onboarding-card").hidden = ov.accounts.length > 0;
 
-  // KPI strip
+  // KPI strip (P2: separate Taxable G/L on KPI #3)
   const kpis = $("overview-kpis");
   kpis.replaceChildren();
   const taxAdvPct = ov.tax_buckets
@@ -1218,6 +1241,17 @@ function renderOverviewTab() {
     0,
   );
   const outsideNote = outsideNetEquity > 0 ? ` · +${fmtUsd(outsideNetEquity)} outside equity` : "";
+
+  const taxableBasisHoldings = (ov.holdings || []).filter(
+    (h) => h.tax_bucket === "taxable" && !h.is_cash && h.cost_basis_usd != null,
+  );
+  const hasTaxableBasis = taxableBasisHoldings.length > 0;
+  const taxableGainUsd = taxableBasisHoldings.reduce((s, h) => s + Number(h.unrealized_gain_usd || 0), 0);
+  const taxableBasisUsd = taxableBasisHoldings.reduce((s, h) => s + Number(h.cost_basis_usd || 0), 0);
+  const taxableLossTotalUsd = taxableBasisHoldings
+    .filter((h) => Number(h.unrealized_gain_usd || 0) < -1)
+    .reduce((s, h) => s + Math.abs(Number(h.unrealized_gain_usd || 0)), 0);
+
   const kpiCards = [
     {
       label: hasLegacy ? "Total Investable Net Worth" : ov.pricing_mode === "live" ? "Estimated Live Value" : "Statement Value",
@@ -1235,20 +1269,29 @@ function renderOverviewTab() {
       valClass: ov.drift_count > 0 ? "text-warm" : "text-ok",
       sub: `Band: ±${ov.policy.drift_abs_threshold_pct}% abs / ±${ov.policy.drift_rel_threshold_pct}% rel`,
     },
-    {
-      label: "Unrealized Gain / Loss",
-      val: ov.total_unrealized_gain_usd !== null ? fmtUsd(ov.total_unrealized_gain_usd, true) : "—",
-      valClass:
-        ov.total_unrealized_gain_usd === null
-          ? ""
-          : ov.total_unrealized_gain_usd >= 0
-            ? "text-ok"
-            : "text-danger",
-      sub:
-        ov.total_cost_basis_usd !== null
-          ? `Tracked cost basis: ${fmtUsd(ov.total_cost_basis_usd)}`
-          : "Add cost basis to estimate tax impact",
-    },
+    hasTaxableBasis
+      ? {
+          label: "Taxable Unrealized G/L",
+          val: fmtUsd(taxableGainUsd, true),
+          valClass: taxableGainUsd >= 0 ? "text-ok" : "text-danger",
+          sub:
+            `All accounts: ${ov.total_unrealized_gain_usd !== null ? fmtUsd(ov.total_unrealized_gain_usd, true) : "—"} · Taxable basis ${fmtUsd(taxableBasisUsd)}` +
+            (taxableLossTotalUsd >= 1 ? ` · ${fmtUsd(taxableLossTotalUsd)} loss` : ""),
+        }
+      : {
+          label: "Unrealized Gain / Loss",
+          val: ov.total_unrealized_gain_usd !== null ? fmtUsd(ov.total_unrealized_gain_usd, true) : "—",
+          valClass:
+            ov.total_unrealized_gain_usd === null
+              ? ""
+              : ov.total_unrealized_gain_usd >= 0
+                ? "text-ok"
+                : "text-danger",
+          sub:
+            ov.total_cost_basis_usd !== null
+              ? `Tracked cost basis: ${fmtUsd(ov.total_cost_basis_usd)}`
+              : "Add cost basis to estimate tax impact",
+        },
     {
       label: "Tax-Advantaged Share",
       val: fmtPct(taxAdvPct),
@@ -1266,6 +1309,9 @@ function renderOverviewTab() {
       ),
     );
   }
+
+  // P6: Conditional Financial Runway & Combined Net Worth Card
+  renderFinancialRunwayCard(ov);
 
   // Dedicated Legacy / Attrition-Only Sleeve card (shown only when user marks legacy holdings)
   const legCard = $("overview-legacy-card");
@@ -1391,16 +1437,14 @@ function renderOverviewTab() {
       row.classList.add("clickable");
       row.title = `Click to view ${titleEl.textContent} holdings`;
       row.addEventListener("click", () => {
-        state.holdingsFilter.bucketId = bId;
-        const sel = $("holdings-bucket-filter");
-        if (sel) sel.value = bId;
-        setActiveTab("holdings");
-        renderAccountsList();
+        jumpToHoldingsFiltered({ bucketId: bId, resetOthers: true });
       });
     }
   });
   renderDonutChart($("overview-donut"), ov.leaf_allocations, ov.allocation_base_usd || ov.total_value_usd);
-  renderTaxBucketsBar($("overview-tax-buckets"), ov.tax_buckets);
+  renderTaxBucketSection(ov);
+  renderTaxOpportunitiesCard(ov);
+  renderFixedIncomeCard(ov);
 
   // Guardrails
   const grBox = $("overview-guardrails");
@@ -1471,6 +1515,1086 @@ function renderOverviewTab() {
       ),
     );
     secBox.append(tbl);
+  }
+}
+
+function jumpToHoldingsFiltered({ taxBucket = null, bucketId = null, flag = null, q = null, view = null, resetOthers = true } = {}) {
+  if (resetOthers) {
+    state.holdingsFilter.q = "";
+    state.holdingsFilter.bucketId = "";
+    state.holdingsFilter.taxBucket = "";
+    state.holdingsFilter.flag = "";
+    if ($("holdings-search")) $("holdings-search").value = "";
+    if ($("holdings-bucket-filter")) $("holdings-bucket-filter").value = "";
+    if ($("holdings-tax-filter")) $("holdings-tax-filter").value = "";
+    if ($("holdings-flag-filter")) $("holdings-flag-filter").value = "";
+  }
+  if (taxBucket !== null) {
+    state.holdingsFilter.taxBucket = taxBucket;
+    if ($("holdings-tax-filter")) $("holdings-tax-filter").value = taxBucket;
+  }
+  if (bucketId !== null) {
+    state.holdingsFilter.bucketId = bucketId;
+    if ($("holdings-bucket-filter")) $("holdings-bucket-filter").value = bucketId;
+  }
+  if (flag !== null) {
+    state.holdingsFilter.flag = flag;
+    if ($("holdings-flag-filter")) $("holdings-flag-filter").value = flag;
+  }
+  if (q !== null) {
+    state.holdingsFilter.q = String(q).trim().toLowerCase();
+    if ($("holdings-search")) $("holdings-search").value = String(q).trim();
+  }
+  if (view === "by_account" || view === "consolidated") {
+    state.holdingsFilter.view = view;
+    try {
+      localStorage.setItem(HOLDINGS_VIEW_STORAGE_KEY, view);
+    } catch {
+      /* ignore */
+    }
+  }
+  setActiveTab("holdings");
+  renderAccountsList();
+}
+
+function computeFixedIncomeAndCashUsd(ov) {
+  return (ov.holdings || [])
+    .filter((h) => {
+      if (h.is_cash) return true;
+      if (h.asset_kind === "bond" || h.asset_kind === "cash") return true;
+      return (h.splits || []).some((sp) => {
+        const nm = String(sp.bucket_name || "").toLowerCase();
+        return nm.includes("bond") || nm.includes("treasur") || nm.includes("tips") || nm.includes("cash");
+      });
+    })
+    .reduce((sum, h) => sum + Number(h.effective_value_usd || 0), 0);
+}
+
+/**
+ * P6: Conditional Financial Runway & Combined Net Worth Card on Overview.
+ */
+function renderFinancialRunwayCard(ov) {
+  const card = $("overview-runway-card");
+  if (!card) return;
+  card.replaceChildren();
+
+  const policy = ov.policy || {};
+  const annualSpending = Number(policy.annual_spending_usd || 0);
+  const otherIncome = Number(policy.other_annual_income_usd || 0);
+  const outsideAssets = policy.outside_assets || [];
+  if (annualSpending <= 0 && outsideAssets.length === 0) {
+    card.hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  const totalOutsideVal = outsideAssets.reduce((s, a) => s + Number(a.estimated_value_usd || 0), 0);
+  const totalOutsideDebt = outsideAssets.reduce((s, a) => s + Number(a.debt_usd || 0), 0);
+  const netOutsideEquity = Math.max(0, totalOutsideVal - totalOutsideDebt);
+  const totalInvestable = Number(ov.total_value_usd || 0);
+  const coreInvestable = Number(ov.core_value_usd || totalInvestable);
+  const combinedNetWorth = totalInvestable + netOutsideEquity;
+  const hasLegacyCarve = Math.abs(coreInvestable - totalInvestable) > 1;
+
+  const netDraw = Math.max(0, annualSpending - otherIncome);
+  const wrTotalPct = annualSpending > 0 && totalInvestable > 0 ? (netDraw / totalInvestable) * 100 : null;
+  const wrCorePct = annualSpending > 0 && coreInvestable > 0 ? (netDraw / coreInvestable) * 100 : null;
+  const fiCashUsd = computeFixedIncomeAndCashUsd(ov);
+  const runwayYears = annualSpending > 0 && netDraw > 0 ? fiCashUsd / netDraw : null;
+
+  const wrTone =
+    wrTotalPct == null
+      ? ""
+      : wrTotalPct <= 3.5
+        ? "text-ok"
+        : wrTotalPct <= 4.5
+          ? "text-warm"
+          : "text-danger";
+  const runwayTone =
+    annualSpending <= 0
+      ? ""
+      : netDraw === 0 || (runwayYears != null && runwayYears >= 5)
+        ? "text-ok"
+        : runwayYears != null && runwayYears >= 2
+          ? "text-warm"
+          : "text-danger";
+
+  const stats = [
+    {
+      label: "Combined Net Worth",
+      val: fmtUsd(combinedNetWorth),
+      valClass: "",
+      sub:
+        netOutsideEquity > 0
+          ? `Investable ${fmtUsd(totalInvestable)} + Outside Equity ${fmtUsd(netOutsideEquity)}${totalOutsideDebt > 0 ? ` (${fmtUsd(totalOutsideDebt)} debt)` : ""}`
+          : `Investable portfolio (${ov.accounts.length} account(s))`,
+    },
+  ];
+
+  if (annualSpending > 0) {
+    stats.push({
+      label: "Implied Withdrawal Rate",
+      val: wrTotalPct != null ? `${wrTotalPct.toFixed(2)}%` : "—",
+      valClass: wrTone,
+      sub:
+        (wrCorePct != null && hasLegacyCarve ? `Core ex-Legacy: ${wrCorePct.toFixed(2)}% · ` : "") +
+        `Net draw ${fmtUsd(netDraw)}/yr (${fmtUsd(annualSpending)} spend${otherIncome > 0 ? ` − ${fmtUsd(otherIncome)} income` : ""})`,
+    });
+    stats.push({
+      label: "Bond + Cash Runway",
+      val: netDraw === 0 ? "Covered" : runwayYears != null ? `${runwayYears.toFixed(1)} yrs` : "—",
+      valClass: runwayTone,
+      sub: `${fmtUsd(fiCashUsd)} in Fixed Income & Cash (${totalInvestable > 0 ? fmtPct((fiCashUsd / totalInvestable) * 100) : "0.0%"} of investable)`,
+    });
+  } else {
+    const netOutsideCashflow = outsideAssets.reduce((s, a) => s + Number(a.annual_cashflow_usd || 0), 0);
+    stats.push({
+      label: "Outside / Illiquid Equity",
+      val: fmtUsd(netOutsideEquity),
+      valClass: "",
+      sub: `${outsideAssets.length} outside asset(s)${totalOutsideDebt > 0 ? ` · ${fmtUsd(totalOutsideVal)} gross / ${fmtUsd(totalOutsideDebt)} debt` : " · Paid off"}`,
+    });
+    stats.push({
+      label: "Fixed Income & Cash Buffer",
+      val: fmtUsd(fiCashUsd),
+      valClass: "",
+      sub:
+        `${totalInvestable > 0 ? fmtPct((fiCashUsd / totalInvestable) * 100) : "0.0%"} of investable` +
+        (netOutsideCashflow !== 0 ? ` · Outside cashflow ${fmtUsd(netOutsideCashflow, true)}/yr` : " · Add target spending in Targets & Policy for runway years"),
+    });
+  }
+
+  const promptSummary =
+    `Review my Spending Runway & Balance Sheet: Combined Net Worth ${fmtUsd(combinedNetWorth)} (Investable ${fmtUsd(totalInvestable)}, Outside Equity ${fmtUsd(netOutsideEquity)})` +
+    (annualSpending > 0
+      ? `, Target Spending ${fmtUsd(annualSpending)}/yr (net draw ${fmtUsd(netDraw)}/yr, Implied WR ${wrTotalPct != null ? `${wrTotalPct.toFixed(2)}%` : "n/a"} total${wrCorePct != null && hasLegacyCarve ? ` / ${wrCorePct.toFixed(2)}% Core` : ""}), Bond + Cash Runway ${runwayYears != null ? `${runwayYears.toFixed(1)} yrs` : "covered"} (${fmtUsd(fiCashUsd)}).`
+      : ".") +
+    " Stress-test my safe spending rate, liquidity runway, and asset mix.";
+
+  card.append(
+    el(
+      "div",
+      { className: "card-header" },
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "row-inline" },
+          el("h3", { textContent: "Spending Runway & Balance Sheet" }),
+          policy.current_age != null ? el("span", { className: "pill num", textContent: `Age ${policy.current_age}` }) : null,
+          annualSpending > 0 && otherIncome > 0
+            ? el("span", { className: "pill pill-info num", textContent: `Other Income ${fmtUsd(otherIncome)}/yr` })
+            : null,
+        ),
+        el("p", {
+          className: "muted",
+          style: { fontSize: "0.83rem", marginTop: "0.2rem" },
+          textContent: "Outside assets remain excluded from brokerage allocation targets & drift math.",
+        }),
+      ),
+      el(
+        "div",
+        { className: "row-inline" },
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          textContent: "Edit Life Context",
+          onClick: () => setActiveTab("targets"),
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-sm ask-advisor-link",
+          textContent: "Stress-Test in Advisor →",
+          onClick: () => openAdvisorWithPrompt(promptSummary),
+        }),
+      ),
+    ),
+    el(
+      "div",
+      { className: "grid-3" },
+      stats.map((s) =>
+        el(
+          "div",
+          { className: "runway-stat" },
+          el("span", { className: "kpi-label", textContent: s.label }),
+          el("span", { className: `runway-stat-val num ${s.valClass || ""}`, textContent: s.val }),
+          el("span", { className: "kpi-sub", textContent: s.sub }),
+        ),
+      ),
+    ),
+  );
+
+  if (outsideAssets.length > 0) {
+    card.append(
+      el(
+        "div",
+        { className: "row-inline", style: { fontSize: "0.82rem" } },
+        el("span", { className: "muted", textContent: "Outside assets:" }),
+        ...outsideAssets.map((a) => {
+          const eq = Math.max(0, Number(a.estimated_value_usd || 0) - Number(a.debt_usd || 0));
+          const cf = a.annual_cashflow_usd != null && Number(a.annual_cashflow_usd) !== 0 ? ` · ${fmtUsd(a.annual_cashflow_usd, true)}/yr` : "";
+          return el("span", { className: "pill num", textContent: `${a.name}: ${fmtUsd(eq)} equity${cf}` });
+        }),
+      ),
+    );
+  }
+}
+
+/**
+ * P1 + P3: Tax-Bucket Placement card (clickable bars, Idle Cash breakdown, & Asset-Location Matrix).
+ */
+function renderTaxBucketSection(ov) {
+  const summaryBtn = $("tax-view-summary-btn");
+  const matrixBtn = $("tax-view-matrix-btn");
+  const barsHost = $("overview-tax-buckets");
+  const idleCashHost = $("overview-idle-cash");
+  const matrixHost = $("overview-asset-location");
+  const misplacedBadge = $("tax-misplaced-badge");
+  if (!barsHost || !matrixHost) return;
+
+  const isMatrix = state.taxView === "matrix";
+  summaryBtn?.setAttribute("aria-pressed", isMatrix ? "false" : "true");
+  matrixBtn?.setAttribute("aria-pressed", isMatrix ? "true" : "false");
+
+  // 1. Clickable Tax-Bucket stacked bar + legend cards (P1)
+  renderTaxBucketsBar(barsHost, ov.tax_buckets, {
+    onSelectTaxBucket: (tbKey) => {
+      jumpToHoldingsFiltered({ taxBucket: tbKey });
+    },
+  });
+
+  // 2. Per-Account Idle Cash Summary (P3)
+  if (idleCashHost) {
+    idleCashHost.replaceChildren();
+    const cashByAccount = [];
+    for (const acc of ov.accounts || []) {
+      const cashUsd = (acc.holdings || [])
+        .filter((h) => h.is_cash || h.asset_kind === "cash")
+        .reduce((s, h) => s + Number(h.effective_value_usd || 0), 0);
+      if (cashUsd >= 1) {
+        cashByAccount.push({
+          id: acc.id,
+          name: acc.name,
+          tax_bucket: acc.tax_bucket,
+          cash_usd: cashUsd,
+          is_tax_adv: acc.tax_bucket !== "taxable",
+        });
+      }
+    }
+    const totalCashUsd = cashByAccount.reduce((s, a) => s + a.cash_usd, 0);
+    const taxAdvIdleUsd = cashByAccount.filter((a) => a.is_tax_adv).reduce((s, a) => s + a.cash_usd, 0);
+    const cashTargetBucket = (ov.leaf_allocations || []).find(
+      (b) => b.slug === "cash" || String(b.name || "").toLowerCase().includes("cash"),
+    );
+    const cashTargetUsd = cashTargetBucket ? Number(cashTargetBucket.target_usd || 0) : 0;
+    const excessCashUsd = cashTargetBucket ? totalCashUsd - cashTargetUsd : totalCashUsd;
+
+    if (totalCashUsd >= 1) {
+      const cashBox = el(
+        "div",
+        { className: "idle-cash-box" },
+        el(
+          "div",
+          { className: "row-between" },
+          el(
+            "div",
+            { className: "row-inline" },
+            el("strong", { textContent: `Idle Cash: ${fmtUsd(totalCashUsd)}` }),
+            cashTargetBucket
+              ? el("span", {
+                  className: `pill num ${excessCashUsd > 500 ? "pill-warm" : "pill-ok"}`,
+                  textContent: `vs ${fmtUsd(cashTargetUsd)} target (${fmtUsd(excessCashUsd, true)})`,
+                })
+              : null,
+            taxAdvIdleUsd >= 250
+              ? el("span", {
+                  className: "pill pill-warm num",
+                  textContent: `${fmtUsd(taxAdvIdleUsd)} uninvested in Roth/IRA`,
+                })
+              : null,
+          ),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm ask-advisor-link",
+            textContent: "Deploy Cash →",
+            onClick: () => {
+              const breakdown = cashByAccount
+                .map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}]: ${fmtUsd(a.cash_usd)}`)
+                .join("; ");
+              openAdvisorWithPrompt(
+                `I have ${fmtUsd(totalCashUsd)} in cash across my accounts (${breakdown})${cashTargetBucket ? ` vs my ${fmtUsd(cashTargetUsd)} Cash target` : ""}. Which underweight sleeves should I buy first to eliminate cash drag—especially any uninvested tax-advantaged cash?`,
+              );
+            },
+          }),
+        ),
+        el(
+          "div",
+          { className: "idle-cash-list" },
+          cashByAccount
+            .sort((a, b) => b.cash_usd - a.cash_usd)
+            .map((a) =>
+              el("button", {
+                type: "button",
+                className: `pill account-pill-btn num ${taxBucketPillClass(a.tax_bucket)}`,
+                title: `Click to view cash holdings in ${a.name}`,
+                textContent: `${a.name}: ${fmtUsd(a.cash_usd)}`,
+                onClick: () => jumpToHoldingsFiltered({ taxBucket: a.tax_bucket, flag: "cash" }),
+              }),
+            ),
+        ),
+      );
+      idleCashHost.append(cashBox);
+      idleCashHost.hidden = isMatrix;
+    } else {
+      idleCashHost.hidden = true;
+    }
+  }
+
+  // 3. Asset-Location Matrix (Bucket × Tax Bucket) (P3)
+  matrixHost.replaceChildren();
+  const taxTotals = Object.fromEntries((ov.tax_buckets || []).map((tb) => [tb.key, Number(tb.value_usd || 0)]));
+  const leaves = (ov.leaf_allocations || []).filter((b) => Number(b.actual_usd || 0) > 0 || Number(b.target_pct || 0) > 0);
+  const misplacedSleeves = [];
+
+  const tbody = el("tbody");
+  for (const b of leaves) {
+    const tb = b.tax_breakdown || {};
+    const vTax = Number(tb.taxable || 0);
+    const vDef = Number(tb.tax_deferred || 0);
+    const vFree = Number(tb.tax_free || 0);
+    const pref = b.preferred_tax_bucket || "any";
+    const actualUsd = Number(b.actual_usd || 0);
+    const inPref = pref === "any" ? actualUsd : Number(tb[pref] || 0);
+    const misplacedUsd = pref === "any" ? 0 : Math.max(0, actualUsd - inPref);
+    const hasPrefCapacity = pref !== "any" && Number(taxTotals[pref] || 0) > 0;
+    const isMisplaced =
+      pref !== "any" &&
+      hasPrefCapacity &&
+      actualUsd > 0 &&
+      misplacedUsd >= 250 &&
+      (misplacedUsd >= 1000 || misplacedUsd / actualUsd >= 0.2);
+
+    if (isMisplaced) {
+      misplacedSleeves.push({
+        name: b.name,
+        preferred: taxBucketLabel(pref),
+        misplacedUsd,
+        actualUsd,
+      });
+    }
+
+    const cellClass = (colKey, val) => {
+      if (val <= 0) return "num muted";
+      if (isMisplaced && colKey !== pref && val >= 250) return "num cell-misplaced";
+      return "num";
+    };
+
+    const statusEl =
+      pref === "any"
+        ? el("span", { className: "muted", textContent: "Flexible" })
+        : actualUsd <= 0
+          ? el("span", { className: "muted", textContent: "Empty" })
+          : isMisplaced
+            ? el("span", {
+                className: "pill pill-warm",
+                title: `${fmtUsd(misplacedUsd)} of ${b.name} sits outside preferred ${taxBucketLabel(pref)} accounts`,
+                textContent: `${fmtUsd(misplacedUsd)} off-loc`,
+              })
+            : el("span", { className: "pill pill-ok", textContent: "Aligned" });
+
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el(
+          "th",
+          { scope: "row" },
+          el(
+            "div",
+            { className: "row-inline", style: { flexWrap: "nowrap" } },
+            el("span", { className: "swatch", style: { background: b.color || "var(--accent)" } }),
+            el("span", { textContent: b.name }),
+          ),
+        ),
+        el("td", { "data-label": "Preferred" }, pref === "any" ? el("span", { className: "muted", textContent: "Any" }) : el("span", { className: `pill ${taxBucketPillClass(pref)}`, textContent: taxBucketLabel(pref) })),
+        el("td", { className: cellClass("taxable", vTax), "data-label": "Taxable", textContent: vTax > 0 ? fmtUsd(vTax) : "—" }),
+        el("td", { className: cellClass("tax_deferred", vDef), "data-label": "Tax-Deferred", textContent: vDef > 0 ? fmtUsd(vDef) : "—" }),
+        el("td", { className: cellClass("tax_free", vFree), "data-label": "Tax-Free", textContent: vFree > 0 ? fmtUsd(vFree) : "—" }),
+        el("td", { "data-label": "Placement" }, statusEl),
+      ),
+    );
+  }
+
+  if (misplacedBadge) {
+    if (misplacedSleeves.length > 0) {
+      misplacedBadge.textContent = String(misplacedSleeves.length);
+      misplacedBadge.hidden = false;
+      misplacedBadge.title = `${misplacedSleeves.length} sleeve(s) outside preferred tax bucket`;
+    } else {
+      misplacedBadge.hidden = true;
+    }
+  }
+
+  if (!leaves.length) {
+    matrixHost.append(el("p", { className: "muted", textContent: "No target buckets configured yet." }));
+  } else {
+    matrixHost.append(
+      el(
+        "div",
+        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Asset-location matrix by bucket and tax bucket" },
+        el(
+          "table",
+          {},
+          el(
+            "thead",
+            {},
+            el(
+              "tr",
+              {},
+              el("th", { textContent: "Bucket" }),
+              el("th", { textContent: "Preferred" }),
+              el("th", { className: "num", textContent: "Taxable" }),
+              el("th", { className: "num", textContent: "Tax-Deferred" }),
+              el("th", { className: "num", textContent: "Tax-Free" }),
+              el("th", { textContent: "Placement" }),
+            ),
+          ),
+          tbody,
+        ),
+      ),
+    );
+    if (misplacedSleeves.length > 0) {
+      const desc = misplacedSleeves
+        .map((m) => `${m.name}: ${fmtUsd(m.misplacedUsd)} outside preferred ${m.preferred}`)
+        .join("; ");
+      matrixHost.append(
+        el(
+          "div",
+          { className: "row-between", style: { marginTop: "0.5rem" } },
+          el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: "Highlighted cells hold funds outside their preferred tax bucket." }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm ask-advisor-link",
+            textContent: "Optimize Placement in Advisor →",
+            onClick: () =>
+              openAdvisorWithPrompt(
+                `Review my Asset-Location Matrix. These sleeves sit partially outside their preferred tax buckets: ${desc}. Suggest tax-free exchanges inside IRA/Roth or future cash flows to improve asset location without triggering unnecessary capital gains.`,
+              ),
+          }),
+        ),
+      );
+    }
+  }
+
+  barsHost.hidden = isMatrix;
+  matrixHost.hidden = !isMatrix;
+}
+
+/**
+ * P2: Taxable Tax-Loss Harvesting & Embedded-Gain / DAF Spotlight Card on Overview.
+ */
+function renderTaxOpportunitiesCard(ov) {
+  const card = $("overview-tax-opportunities");
+  if (!card) return;
+  card.replaceChildren();
+
+  const holdings = ov.holdings || [];
+  const ltcgRate = Number(ov.policy?.default_ltcg_rate_pct || 15);
+  const stcgRate = Number(ov.policy?.default_stcg_rate_pct || 32);
+
+  // Map tickers held in Tax-Deferred or Tax-Free accounts for cross-account IRA/Roth wash-sale checks
+  const taxAdvAccountsByTicker = new Map();
+  for (const h of holdings) {
+    if (h.tax_bucket === "taxable" || h.is_cash) continue;
+    const tkr = String(h.ticker || "").trim().toUpperCase();
+    if (!tkr) continue;
+    if (!taxAdvAccountsByTicker.has(tkr)) taxAdvAccountsByTicker.set(tkr, new Set());
+    taxAdvAccountsByTicker.get(tkr).add(h.account_name);
+  }
+
+  const lossLots = holdings
+    .filter((h) => h.tax_bucket === "taxable" && !h.is_cash && h.unrealized_gain_usd != null && Number(h.unrealized_gain_usd) < -1)
+    .map((h) => {
+      const lossAbs = Math.abs(Number(h.unrealized_gain_usd));
+      const rate = h.has_short_term_lots ? stcgRate : ltcgRate;
+      const tkr = String(h.ticker || "").trim().toUpperCase();
+      const washAccounts = tkr && taxAdvAccountsByTicker.has(tkr) ? Array.from(taxAdvAccountsByTicker.get(tkr)) : [];
+      return {
+        ...h,
+        lossAbs,
+        taxRate: rate,
+        estOffsetUsd: lossAbs * (rate / 100),
+        washAccounts,
+      };
+    })
+    .sort((a, b) => b.lossAbs - a.lossAbs);
+
+  const dafCandidates = holdings
+    .filter(
+      (h) =>
+        h.tax_bucket === "taxable" &&
+        !h.is_cash &&
+        !h.has_short_term_lots &&
+        h.unrealized_gain_usd != null &&
+        Number(h.unrealized_gain_usd) > 100,
+    )
+    .map((h) => {
+      const gain = Number(h.unrealized_gain_usd);
+      const val = Number(h.effective_value_usd || 0);
+      const embeddedSharePct = val > 0 ? (gain / val) * 100 : 0;
+      return {
+        ...h,
+        gain,
+        embeddedSharePct,
+        estLtcgAvoidedUsd: gain * (ltcgRate / 100),
+      };
+    })
+    .sort((a, b) => {
+      if (Boolean(b.daf_priority) !== Boolean(a.daf_priority)) return b.daf_priority ? 1 : -1;
+      const aLeg = a.rebalance_policy === "attrition_only" ? 1 : 0;
+      const bLeg = b.rebalance_policy === "attrition_only" ? 1 : 0;
+      if (bLeg !== aLeg) return bLeg - aLeg;
+      if (Math.abs(b.embeddedSharePct - a.embeddedSharePct) > 5) return b.embeddedSharePct - a.embeddedSharePct;
+      return b.gain - a.gain;
+    })
+    .slice(0, 5);
+
+  if (!lossLots.length && !dafCandidates.length) {
+    card.hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  const totalHarvestableLoss = lossLots.reduce((s, l) => s + l.lossAbs, 0);
+  const totalEstTaxOffset = lossLots.reduce((s, l) => s + l.estOffsetUsd, 0);
+
+  const summaryPromptParts = [];
+  if (lossLots.length) {
+    const topL = lossLots
+      .slice(0, 4)
+      .map(
+        (l) =>
+          `${l.ticker || l.name} (${fmtUsd(l.unrealized_gain_usd, true)}, ~${fmtUsd(l.estOffsetUsd)} offset @ ${l.taxRate}%${l.washAccounts.length ? `; WATCH IRA/ROTH WASH-SALE in ${l.washAccounts.join(", ")}` : ""})`,
+      )
+      .join("; ");
+    summaryPromptParts.push(`Tax-Loss Harvesting candidates: ${topL}`);
+  }
+  if (dafCandidates.length) {
+    const topD = dafCandidates
+      .slice(0, 4)
+      .map((d) => `${d.ticker || d.name} (+${fmtUsd(d.gain)} gain, ${d.embeddedSharePct.toFixed(0)}% embedded, ~${fmtUsd(d.estLtcgAvoidedUsd)} LTCG avoided @ ${ltcgRate}%)`)
+      .join("; ");
+    summaryPromptParts.push(`Top DAF-gift candidates: ${topD}`);
+  }
+
+  const lossPanel = el(
+    "div",
+    { className: "opp-panel" },
+    el(
+      "div",
+      { className: "row-between" },
+      el("strong", { textContent: "Tax-Loss Harvesting Lots" }),
+      lossLots.length
+        ? el("span", {
+            className: "pill pill-ok num",
+            textContent: `~${fmtUsd(totalEstTaxOffset)} est. tax offset`,
+          })
+        : el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: "None currently" }),
+    ),
+  );
+
+  if (!lossLots.length) {
+    lossPanel.append(el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: "No taxable positions are currently below cost basis." }));
+  } else {
+    for (const lot of lossLots.slice(0, 5)) {
+      lossPanel.append(
+        el(
+          "div",
+          { className: "opp-row" },
+          el(
+            "div",
+            {},
+            el(
+              "div",
+              { className: "row-inline" },
+              el("strong", { textContent: lot.ticker || lot.name }),
+              el("span", { className: "pill", textContent: lot.has_short_term_lots ? `ST ${lot.taxRate}%` : `LTCG ${lot.taxRate}%` }),
+              lot.washAccounts.length
+                ? el("span", {
+                    className: "pill pill-danger",
+                    title: `Also held in ${lot.washAccounts.join(", ")} — selling at a loss and buying/reinvesting within 30 days in an IRA/Roth permanently disallows the loss`,
+                    textContent: "IRA/Roth Wash-Sale",
+                  })
+                : null,
+            ),
+            el("div", {
+              className: "muted",
+              style: { fontSize: "0.78rem" },
+              textContent: `${lot.account_name} · Value ${fmtUsd(lot.effective_value_usd)}`,
+            }),
+          ),
+          el(
+            "div",
+            { className: "row-inline" },
+            el(
+              "div",
+              { style: { textAlign: "right" } },
+              el("div", { className: "num strong text-danger", textContent: `${fmtUsd(lot.unrealized_gain_usd, true)}${lot.unrealized_gain_pct != null ? ` (${fmtPct(lot.unrealized_gain_pct, true)})` : ""}` }),
+              el("div", { className: "muted num", style: { fontSize: "0.76rem" }, textContent: `~${fmtUsd(lot.estOffsetUsd)} tax offset` }),
+            ),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              textContent: "Plan →",
+              onClick: () =>
+                openAdvisorWithPrompt(
+                  `Plan a tax-loss harvest for ${lot.ticker || lot.name} in ${lot.account_name} (value ${fmtUsd(lot.effective_value_usd)}, unrealized loss ${fmtUsd(lot.unrealized_gain_usd, true)}, est. ${fmtUsd(lot.estOffsetUsd)} offset @ ${lot.taxRate}%).${lot.washAccounts.length ? ` Note: I also hold ${lot.ticker} in ${lot.washAccounts.join(", ")}, so check 30-day IRA/Roth wash-sale rules and dividend reinvestment.` : ""} Recommend a clean non-substantially-identical replacement ETF.`,
+                ),
+            }),
+          ),
+        ),
+      );
+    }
+  }
+
+  const dafPanel = el(
+    "div",
+    { className: "opp-panel" },
+    el(
+      "div",
+      { className: "row-between" },
+      el("strong", { textContent: "Top Embedded-Gain / DAF Candidates" }),
+      el("span", { className: "muted num", style: { fontSize: "0.78rem" }, textContent: `Est. @ ${ltcgRate}% LTCG` }),
+    ),
+  );
+
+  if (!dafCandidates.length) {
+    dafPanel.append(el("p", { className: "muted", style: { fontSize: "0.82rem" }, textContent: "No long-term appreciated taxable lots recorded yet." }));
+  } else {
+    for (const cand of dafCandidates) {
+      dafPanel.append(
+        el(
+          "div",
+          { className: "opp-row" },
+          el(
+            "div",
+            {},
+            el(
+              "div",
+              { className: "row-inline" },
+              el("strong", { textContent: cand.ticker || cand.name }),
+              cand.daf_priority ? el("span", { className: "pill pill-ok", textContent: "DAF ★" }) : null,
+              cand.rebalance_policy === "attrition_only" ? el("span", { className: "pill pill-info", textContent: "Legacy" }) : null,
+            ),
+            el("div", {
+              className: "muted",
+              style: { fontSize: "0.78rem" },
+              textContent: `${cand.account_name} · ${cand.embeddedSharePct.toFixed(0)}% embedded gain`,
+            }),
+          ),
+          el(
+            "div",
+            { className: "row-inline" },
+            el(
+              "div",
+              { style: { textAlign: "right" } },
+              el("div", { className: "num strong text-ok", textContent: fmtUsd(cand.gain, true) }),
+              el("div", { className: "muted num", style: { fontSize: "0.76rem" }, textContent: `~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided` }),
+            ),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              textContent: "Plan →",
+              onClick: () =>
+                openAdvisorWithPrompt(
+                  `Evaluate gifting appreciated shares of ${cand.ticker || cand.name} from ${cand.account_name} to my Donor-Advised Fund (value ${fmtUsd(cand.effective_value_usd)}, unrealized gain ${fmtUsd(cand.gain, true)}, ${cand.embeddedSharePct.toFixed(0)}% embedded gain, ~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided on full lot @ ${ltcgRate}%). How much should I donate and pair with cash re-entry?`,
+                ),
+            }),
+          ),
+        ),
+      );
+    }
+  }
+
+  card.append(
+    el(
+      "div",
+      { className: "card-header" },
+      el(
+        "div",
+        {},
+        el("h3", { textContent: "Taxable Opportunities: Loss Harvesting & DAF Gifting" }),
+        el("p", {
+          className: "muted",
+          style: { fontSize: "0.83rem", marginTop: "0.18rem" },
+          textContent: lossLots.length
+            ? `${lossLots.length} taxable loss lot(s) totaling -${fmtUsd(totalHarvestableLoss)} alongside top long-term appreciated DAF candidates.`
+            : "Highest embedded-gain long-term taxable lots ranked for charitable DAF gifting.",
+        }),
+      ),
+      el(
+        "div",
+        { className: "row-inline" },
+        lossLots.length
+          ? el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              textContent: "Filter Taxable Losses",
+              onClick: () => jumpToHoldingsFiltered({ taxBucket: "taxable", flag: "loss" }),
+            })
+          : null,
+        el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          textContent: "Plan in Advisor →",
+          onClick: () =>
+            openAdvisorWithPrompt(
+              `Review my Taxable Opportunities and help me build a concrete tax-saving checklist.\n${summaryPromptParts.join("\n")}\nFlag wash-sale traps, pick replacement ETFs for any harvested losses, and recommend optimal DAF gift sizing.`,
+            ),
+        }),
+      ),
+    ),
+    el("div", { className: "grid-2" }, lossPanel, dafPanel),
+  );
+}
+
+let _treasuryCurvePromise = null;
+
+async function loadTreasuryCurve(force = false) {
+  if (!state.user) return;
+  if (_treasuryCurvePromise && !force) return _treasuryCurvePromise;
+  state.treasuryCurveLoading = true;
+  state.treasuryCurveError = "";
+  if (state.overview) renderFixedIncomeCard(state.overview);
+
+  const req = (async () => {
+    try {
+      const data = await api(`/api/market/treasury-curve${force ? "?force=true" : ""}`);
+      state.treasuryCurve = data.curve || { available: false };
+    } catch (err) {
+      state.treasuryCurveError = err.message || "Unable to load Treasury yield curve.";
+      if (!state.treasuryCurve) state.treasuryCurve = { available: false };
+    } finally {
+      state.treasuryCurveLoading = false;
+      _treasuryCurvePromise = null;
+      if (state.overview) renderFixedIncomeCard(state.overview);
+    }
+  })();
+  _treasuryCurvePromise = req;
+  return req;
+}
+
+/**
+ * P4: Fixed-Income Maturity Ladder & Live U.S. Treasury Yield Curve Card on Overview.
+ */
+function renderFixedIncomeCard(ov) {
+  const card = $("overview-fixed-income-card");
+  if (!card) return;
+  card.replaceChildren();
+
+  const fiHoldings = (ov.holdings || []).filter((h) => {
+    if (h.is_cash || h.asset_kind === "bond" || h.asset_kind === "cash" || h.maturity_date || h.is_cusip) return true;
+    return (h.splits || []).some((sp) => {
+      const nm = String(sp.bucket_name || "").toLowerCase();
+      return nm.includes("bond") || nm.includes("treasur") || nm.includes("tips") || nm.includes("cash");
+    });
+  });
+
+  if (!fiHoldings.length) {
+    card.hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  if (!state.treasuryCurve && !state.treasuryCurveLoading && !state.treasuryCurveError && state.user) {
+    void loadTreasuryCurve(false);
+  }
+
+  const todayMs = new Date().setHours(0, 0, 0, 0);
+  const datedBonds = fiHoldings
+    .filter((h) => Boolean(h.maturity_date))
+    .map((h) => {
+      const matMs = new Date(`${h.maturity_date}T00:00:00`).getTime();
+      const daysLeft = Number.isFinite(matMs) ? Math.round((matMs - todayMs) / 86400000) : null;
+      return {
+        ...h,
+        daysLeft,
+        matYear: String(h.maturity_date).slice(0, 4),
+        maturingSoon: daysLeft != null && daysLeft <= 90,
+      };
+    })
+    .sort((a, b) => String(a.maturity_date).localeCompare(String(b.maturity_date)));
+
+  const maturingSoonBonds = datedBonds.filter((b) => b.maturingSoon);
+  const undatedFi = fiHoldings.filter((h) => !h.maturity_date);
+  const totalFiUsd = fiHoldings.reduce((s, h) => s + Number(h.effective_value_usd || 0), 0);
+
+  const rolloverPrompt = (bonds) => {
+    const listStr = bonds
+      .map(
+        (b) =>
+          `${b.ticker || b.name} (${b.name}, ${fmtUsd(b.effective_value_usd)} in ${b.account_name}, matures ${b.maturity_date}${b.coupon_pct != null ? `, ${b.coupon_pct}% coupon` : ""})`,
+      )
+      .join("; ");
+    const curveNote = state.treasuryCurve?.available
+      ? ` Current Treasury par yields (${state.treasuryCurve.as_of_date || "latest"}): 2Y ${state.treasuryCurve.nominal_par_yields_pct?.["2Y"] ?? "n/a"}%, 5Y ${state.treasuryCurve.nominal_par_yields_pct?.["5Y"] ?? "n/a"}%, 10Y ${state.treasuryCurve.nominal_par_yields_pct?.["10Y"] ?? "n/a"}%; 5Y TIPS real ${state.treasuryCurve.tips_real_yields_pct?.["5Y"] ?? "n/a"}%.`
+      : "";
+    return `Plan a maturity rollover for my soon-maturing bond(s): ${listStr}.${curveNote} Compare rolling into a new Treasury rung, TIPS, a bond ETF, or deploying into underweight sleeves based on my target bond allocation and tax buckets.`;
+  };
+
+  // Left: U.S. Treasury Yield Curve
+  const curveCol = el("div", { style: { display: "flex", flexDirection: "column", gap: "0.45rem", minWidth: "0" } });
+  curveCol.append(
+    el(
+      "div",
+      { className: "row-between" },
+      el("strong", { textContent: "U.S. Treasury Nominal vs. TIPS Real Curve" }),
+      state.treasuryCurve?.as_of_date
+        ? el("span", { className: "muted num", style: { fontSize: "0.76rem" }, textContent: `As of ${state.treasuryCurve.as_of_date}` })
+        : null,
+    ),
+  );
+  const curveHost = el("div");
+  if (state.treasuryCurveLoading && !state.treasuryCurve?.available) {
+    curveHost.append(el("p", { className: "muted", style: { fontSize: "0.84rem" }, textContent: "Loading official daily U.S. Treasury yields..." }));
+  } else if (state.treasuryCurve?.available) {
+    renderTreasuryCurveChart(curveHost, state.treasuryCurve);
+  } else {
+    curveHost.append(
+      el("p", {
+        className: "muted",
+        style: { fontSize: "0.84rem" },
+        textContent: state.treasuryCurveError || "Official Treasury yield curve unavailable right now. Click Refresh Yields to retry.",
+      }),
+    );
+  }
+  curveCol.append(curveHost);
+  if (state.treasuryCurve?.available) {
+    curveCol.append(
+      el("span", {
+        className: "muted",
+        style: { fontSize: "0.74rem" },
+        textContent: "Source: U.S. Department of the Treasury (home.treasury.gov) · Hover, tap, or focus points for breakeven inflation.",
+      }),
+    );
+  }
+
+  // Right: Bond Maturity Ladder (by Year)
+  const ladderCol = el("div", { style: { display: "flex", flexDirection: "column", gap: "0.55rem", minWidth: "0" } });
+  ladderCol.append(
+    el(
+      "div",
+      { className: "row-between" },
+      el("strong", { textContent: datedBonds.length ? "Individual Bond Maturity Ladder" : "Fixed-Income & Cash Sleeves" }),
+      datedBonds.length
+        ? el("span", {
+            className: "pill num",
+            textContent: `${datedBonds.length} dated bond(s) · ${fmtUsd(datedBonds.reduce((s, b) => s + Number(b.effective_value_usd || 0), 0))}`,
+          })
+        : el("span", { className: "pill num", textContent: `${undatedFi.length} holding(s) · ${fmtUsd(totalFiUsd)}` }),
+    ),
+  );
+
+  if (datedBonds.length > 0) {
+    const byYear = new Map();
+    for (const b of datedBonds) {
+      if (!byYear.has(b.matYear)) {
+        byYear.set(b.matYear, { year: b.matYear, totalUsd: 0, count: 0, weightedCpnNum: 0, weightedCpnDen: 0, hasSoon: false });
+      }
+      const grp = byYear.get(b.matYear);
+      const val = Number(b.effective_value_usd || 0);
+      grp.totalUsd += val;
+      grp.count += 1;
+      if (b.coupon_pct != null) {
+        grp.weightedCpnNum += Number(b.coupon_pct) * val;
+        grp.weightedCpnDen += val;
+      }
+      if (b.maturingSoon) grp.hasSoon = true;
+    }
+    const rungs = Array.from(byYear.values()).sort((a, b) => a.year.localeCompare(b.year));
+    const maxRungUsd = Math.max(1, ...rungs.map((r) => r.totalUsd));
+    const barsWrap = el("div", { className: "maturity-ladder-bars" });
+    for (const rung of rungs) {
+      const avgCpn = rung.weightedCpnDen > 0 ? rung.weightedCpnNum / rung.weightedCpnDen : null;
+      barsWrap.append(
+        el(
+          "div",
+          { className: "maturity-rung" },
+          el("strong", { className: "num", textContent: rung.year }),
+          el(
+            "div",
+            { className: "maturity-rung-track" },
+            el("div", {
+              className: `maturity-rung-fill${rung.hasSoon ? " soon" : ""}`,
+              style: { width: `${Math.max(4, Math.min(100, (rung.totalUsd / maxRungUsd) * 100))}%` },
+            }),
+          ),
+          el(
+            "div",
+            { className: "row-inline num", style: { justifyContent: "flex-end" } },
+            el("strong", { textContent: fmtUsd(rung.totalUsd) }),
+            avgCpn != null ? el("span", { className: "muted", style: { fontSize: "0.76rem" }, textContent: `${avgCpn.toFixed(2)}% avg` }) : null,
+            rung.hasSoon ? el("span", { className: "pill pill-warm", textContent: "≤90d" }) : null,
+          ),
+        ),
+      );
+    }
+    ladderCol.append(barsWrap);
+    if (undatedFi.length > 0) {
+      const undatedUsd = undatedFi.reduce((s, h) => s + Number(h.effective_value_usd || 0), 0);
+      ladderCol.append(
+        el("p", {
+          className: "muted num",
+          style: { fontSize: "0.78rem" },
+          textContent: `Plus ${fmtUsd(undatedUsd)} in bond ETFs / money-market cash (${undatedFi.length} position(s)).`,
+        }),
+      );
+    }
+  } else {
+    const listWrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "0.35rem" } });
+    for (const h of undatedFi.sort((a, b) => Number(b.effective_value_usd || 0) - Number(a.effective_value_usd || 0)).slice(0, 6)) {
+      listWrap.append(
+        el(
+          "div",
+          { className: "row-between", style: { fontSize: "0.84rem" } },
+          el(
+            "div",
+            { className: "row-inline" },
+            el("strong", { textContent: h.ticker || (h.is_cash ? "CASH" : h.name) }),
+            el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: h.account_name }),
+          ),
+          el("span", { className: "num strong", textContent: fmtUsd(h.effective_value_usd) }),
+        ),
+      );
+    }
+    ladderCol.append(
+      listWrap,
+      el("p", {
+        className: "muted",
+        style: { fontSize: "0.78rem" },
+        textContent: "Individual Treasury/bond CUSIPs with maturity dates in their descriptions automatically populate a yearly maturity ladder here.",
+      }),
+    );
+  }
+
+  card.append(
+    el(
+      "div",
+      { className: "card-header" },
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { className: "row-inline" },
+          el("h3", { textContent: "Fixed-Income Maturity Ladder & Treasury Curve" }),
+          maturingSoonBonds.length > 0
+            ? el("span", {
+                className: "pill pill-warm num",
+                textContent: `${maturingSoonBonds.length} maturing ≤90d`,
+              })
+            : null,
+        ),
+        el("p", {
+          className: "muted num",
+          style: { fontSize: "0.83rem", marginTop: "0.18rem" },
+          textContent: `Total Fixed Income & Cash: ${fmtUsd(totalFiUsd)} across ${fiHoldings.length} position(s).`,
+        }),
+      ),
+      el(
+        "div",
+        { className: "row-inline" },
+        maturingSoonBonds.length > 0
+          ? el("button", {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              textContent: "Plan Rollover in Advisor →",
+              onClick: () => openAdvisorWithPrompt(rolloverPrompt(maturingSoonBonds)),
+            })
+          : null,
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          disabled: state.treasuryCurveLoading,
+          textContent: state.treasuryCurveLoading ? "Loading..." : "Refresh Yields",
+          onClick: () => void loadTreasuryCurve(true),
+        }),
+      ),
+    ),
+    el("div", { className: "grid-2" }, curveCol, ladderCol),
+  );
+
+  // Dated bonds detail table (when dated individual bonds exist)
+  if (datedBonds.length > 0) {
+    const tbody = el("tbody");
+    for (const b of datedBonds) {
+      const statusBadge =
+        b.daysLeft != null && b.daysLeft <= 0
+          ? el("span", { className: "pill pill-danger", textContent: "Matured" })
+          : b.maturingSoon
+            ? el("span", { className: "pill pill-warm num", textContent: `Matures in ${b.daysLeft}d` })
+            : b.maturity_years != null
+              ? el("span", { className: "muted num", textContent: `${Number(b.maturity_years).toFixed(1)} yrs` })
+              : el("span", { className: "muted", textContent: "—" });
+      tbody.append(
+        el(
+          "tr",
+          {},
+          el("th", { scope: "row", className: "num" }, el("strong", { textContent: b.maturity_date })),
+          el(
+            "td",
+            { "data-label": "Bond / CUSIP" },
+            el(
+              "div",
+              {},
+              el("div", { className: "strong", textContent: b.ticker || "Bond" }),
+              el("div", { className: "muted", style: { fontSize: "0.76rem" }, textContent: b.name }),
+            ),
+          ),
+          el("td", { "data-label": "Account" }, el("span", { className: `pill ${taxBucketPillClass(b.tax_bucket)}`, textContent: b.account_name })),
+          el("td", { className: "num", "data-label": "Coupon", textContent: b.coupon_pct != null ? `${Number(b.coupon_pct).toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%` : "—" }),
+          el("td", { className: "num strong", "data-label": "Value", textContent: fmtUsd(b.effective_value_usd) }),
+          el("td", { "data-label": "Horizon" }, statusBadge),
+          el(
+            "td",
+            { "data-label": "Action", style: { textAlign: "right" } },
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              textContent: b.maturingSoon ? "Plan Rollover →" : "Ask →",
+              onClick: () => openAdvisorWithPrompt(rolloverPrompt([b])),
+            }),
+          ),
+        ),
+      );
+    }
+    card.append(
+      el(
+        "div",
+        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Dated individual bond holdings" },
+        el(
+          "table",
+          {},
+          el(
+            "thead",
+            {},
+            el(
+              "tr",
+              {},
+              el("th", { textContent: "Maturity" }),
+              el("th", { textContent: "Bond / CUSIP" }),
+              el("th", { textContent: "Account" }),
+              el("th", { className: "num", textContent: "Coupon" }),
+              el("th", { className: "num", textContent: "Value" }),
+              el("th", { textContent: "Horizon" }),
+              el("th", { textContent: "" }),
+            ),
+          ),
+          tbody,
+        ),
+      ),
+    );
   }
 }
 
@@ -1898,12 +3022,47 @@ function wireHoldingsAndImport() {
     updateClassifySumPill();
   });
 
+  // Restore saved Holdings view mode preference (P1)
+  try {
+    const savedView = localStorage.getItem(HOLDINGS_VIEW_STORAGE_KEY);
+    if (savedView === "consolidated" || savedView === "by_account") {
+      state.holdingsFilter.view = savedView;
+    }
+  } catch {
+    /* ignore */
+  }
+
+  $("holdings-view-account-btn")?.addEventListener("click", () => {
+    if (state.holdingsFilter.view === "by_account") return;
+    state.holdingsFilter.view = "by_account";
+    try {
+      localStorage.setItem(HOLDINGS_VIEW_STORAGE_KEY, "by_account");
+    } catch {
+      /* ignore */
+    }
+    renderAccountsList();
+  });
+  $("holdings-view-consolidated-btn")?.addEventListener("click", () => {
+    if (state.holdingsFilter.view === "consolidated") return;
+    state.holdingsFilter.view = "consolidated";
+    try {
+      localStorage.setItem(HOLDINGS_VIEW_STORAGE_KEY, "consolidated");
+    } catch {
+      /* ignore */
+    }
+    renderAccountsList();
+  });
+
   $("holdings-search")?.addEventListener("input", () => {
     state.holdingsFilter.q = $("holdings-search").value.trim().toLowerCase();
     renderAccountsList();
   });
   $("holdings-bucket-filter")?.addEventListener("change", () => {
     state.holdingsFilter.bucketId = $("holdings-bucket-filter").value;
+    renderAccountsList();
+  });
+  $("holdings-tax-filter")?.addEventListener("change", () => {
+    state.holdingsFilter.taxBucket = $("holdings-tax-filter").value;
     renderAccountsList();
   });
   $("holdings-flag-filter")?.addEventListener("change", () => {
@@ -1915,9 +3074,17 @@ function wireHoldingsAndImport() {
     renderAccountsList();
   });
   $("holdings-filter-clear")?.addEventListener("click", () => {
-    state.holdingsFilter = { q: "", bucketId: "", flag: "", sort: "value_desc" };
+    state.holdingsFilter = {
+      ...state.holdingsFilter,
+      q: "",
+      bucketId: "",
+      taxBucket: "",
+      flag: "",
+      sort: "value_desc",
+    };
     if ($("holdings-search")) $("holdings-search").value = "";
     if ($("holdings-bucket-filter")) $("holdings-bucket-filter").value = "";
+    if ($("holdings-tax-filter")) $("holdings-tax-filter").value = "";
     if ($("holdings-flag-filter")) $("holdings-flag-filter").value = "";
     if ($("holdings-sort")) $("holdings-sort").value = "value_desc";
     renderAccountsList();
@@ -2900,16 +4067,21 @@ function renderHoldingsBucketFilterOptions() {
 }
 
 function matchesHoldingFilter(h, acc) {
-  const { q, bucketId, flag } = state.holdingsFilter;
+  const { q, bucketId, taxBucket, flag } = state.holdingsFilter;
   if (bucketId) {
     const hasBucket = (h.splits || []).some((s) => s.bucket_id === bucketId);
     if (!hasBucket) return false;
   }
+  if (taxBucket) {
+    const tb = h.tax_bucket || acc?.tax_bucket || "";
+    if (tb !== taxBucket) return false;
+  }
+  if (flag === "loss" && !(h.unrealized_gain_usd != null && Number(h.unrealized_gain_usd) < 0)) return false;
   if (flag === "core" && h.rebalance_policy === "attrition_only") return false;
   if (flag === "legacy" && h.rebalance_policy !== "attrition_only") return false;
   if (flag === "daf" && !h.daf_priority) return false;
   if (flag === "short_term" && !h.has_short_term_lots) return false;
-  if (flag === "cash" && !h.is_cash) return false;
+  if (flag === "cash" && !(h.is_cash || h.asset_kind === "cash")) return false;
   if (flag === "unclassified" && (h.splits || []).length > 0) return false;
 
   if (q) {
@@ -2937,12 +4109,341 @@ function sortHoldingsList(holdings) {
   return arr;
 }
 
+/**
+ * P1: Cross-Account Consolidated Holdings View (merges tickers across accounts).
+ */
+function renderConsolidatedHoldings(container, accounts, isFiltered) {
+  const totalPortfolioUsd = Number(state.overview?.total_value_usd || 0);
+
+  // Precompute cross-account tax-advantaged tickers over ALL unfiltered holdings so wash-sale warnings stay accurate under Taxable/Loss filters
+  const taxAdvAccountsByTicker = new Map();
+  for (const acc of accounts) {
+    if (acc.tax_bucket === "taxable") continue;
+    for (const h of acc.holdings || []) {
+      if (h.is_cash || h.asset_kind === "cash") continue;
+      const tkr = String(h.ticker || "").trim().toUpperCase();
+      if (!tkr) continue;
+      if (!taxAdvAccountsByTicker.has(tkr)) taxAdvAccountsByTicker.set(tkr, new Set());
+      taxAdvAccountsByTicker.get(tkr).add(acc.name);
+    }
+  }
+
+  const allHoldings = [];
+  for (const acc of accounts) {
+    for (const h of acc.holdings || []) {
+      if (matchesHoldingFilter(h, acc)) {
+        allHoldings.push({ h, acc });
+      }
+    }
+  }
+  const totalHoldings = accounts.reduce((acc, a) => acc + (a.holdings || []).length, 0);
+
+  const grouped = new Map();
+  for (const { h, acc } of allHoldings) {
+    const normTicker = String(h.ticker || "").trim().toUpperCase();
+    const key = normTicker || (h.is_cash ? "CASH" : String(h.symbol_key || h.name || h.id).toUpperCase());
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        key,
+        ticker: normTicker || (h.is_cash ? "CASH" : "—"),
+        name: h.name || normTicker || "Cash / Money Market",
+        primaryHolding: h,
+        is_cash: Boolean(h.is_cash || h.asset_kind === "cash"),
+        splits: h.splits || [],
+        effective_value_usd: 0,
+        shares: 0,
+        hasShares: false,
+        cost_basis_usd: 0,
+        basisLots: 0,
+        basisShares: 0,
+        basisUsdWithShares: 0,
+        unrealized_gain_usd: 0,
+        gainLots: 0,
+        totalLots: 0,
+        hasLegacy: false,
+        hasDaf: false,
+        hasShortTerm: false,
+        taxableLoss: false,
+        inTaxAdv: false,
+        accounts: [],
+      });
+    }
+    const g = grouped.get(key);
+    const val = Number(h.effective_value_usd || 0);
+    g.effective_value_usd += val;
+    g.totalLots += 1;
+    const hasValidShares = h.shares != null && Number.isFinite(Number(h.shares));
+    const hasValidBasis = h.cost_basis_usd != null && Number.isFinite(Number(h.cost_basis_usd));
+    if (hasValidShares) {
+      g.shares += Number(h.shares);
+      g.hasShares = true;
+    }
+    if (hasValidBasis) {
+      g.cost_basis_usd += Number(h.cost_basis_usd);
+      g.basisLots += 1;
+      if (hasValidShares && Number(h.shares) > 0) {
+        g.basisShares += Number(h.shares);
+        g.basisUsdWithShares += Number(h.cost_basis_usd);
+      }
+    }
+    if (h.unrealized_gain_usd != null && Number.isFinite(Number(h.unrealized_gain_usd))) {
+      g.unrealized_gain_usd += Number(h.unrealized_gain_usd);
+      g.gainLots += 1;
+    }
+    if (h.rebalance_policy === "attrition_only") g.hasLegacy = true;
+    if (h.daf_priority) g.hasDaf = true;
+    if (h.has_short_term_lots) g.hasShortTerm = true;
+    if (acc.tax_bucket === "taxable" && h.unrealized_gain_usd != null && Number(h.unrealized_gain_usd) < -1) {
+      g.taxableLoss = true;
+    }
+    if (acc.tax_bucket !== "taxable") g.inTaxAdv = true;
+
+    const existingAcct = g.accounts.find((a) => a.id === acc.id);
+    if (existingAcct) {
+      existingAcct.value_usd += val;
+    } else {
+      g.accounts.push({
+        id: acc.id,
+        name: acc.name,
+        tax_bucket: acc.tax_bucket,
+        value_usd: val,
+      });
+    }
+  }
+
+  const rows = sortHoldingsList(
+    Array.from(grouped.values()).map((g) => {
+      const washAccounts =
+        g.ticker && g.ticker !== "—" && taxAdvAccountsByTicker.has(g.ticker)
+          ? Array.from(taxAdvAccountsByTicker.get(g.ticker))
+          : [];
+      return {
+        ...g,
+        shares: g.hasShares ? g.shares : null,
+        cost_basis_usd: g.basisLots > 0 ? g.cost_basis_usd : null,
+        basisPartial: g.basisLots > 0 && g.basisLots < g.totalLots,
+        unrealized_gain_usd: g.gainLots > 0 ? g.unrealized_gain_usd : null,
+        portfolio_pct: totalPortfolioUsd > 0 ? (g.effective_value_usd / totalPortfolioUsd) * 100 : 0,
+        washAccounts,
+        washOverlap: !g.is_cash && g.taxableLoss && (g.inTaxAdv || washAccounts.length > 0),
+      };
+    }),
+  );
+
+  const summaryEl = $("holdings-filter-summary");
+  const clearBtn = $("holdings-filter-clear");
+  const totalFilteredUsd = rows.reduce((s, r) => s + r.effective_value_usd, 0);
+  if (summaryEl) {
+    summaryEl.textContent = isFiltered
+      ? `Showing ${rows.length} consolidated ticker(s) (${allHoldings.length} of ${totalHoldings} lots · ${fmtUsd(totalFilteredUsd)})`
+      : `${rows.length} consolidated holding(s) (${totalHoldings} lots across ${accounts.length} account(s))`;
+  }
+  if (clearBtn) clearBtn.hidden = !isFiltered;
+
+  if (!rows.length) {
+    container.append(
+      el(
+        "div",
+        { className: "card" },
+        el("p", { className: "muted", textContent: "No holdings match your current search or filters." }),
+      ),
+    );
+    return;
+  }
+
+  const tbody = el("tbody");
+  for (const r of rows) {
+    const splitsSummary = (r.splits || []).map((s) => `${s.bucket_name} ${Math.round(s.weight_pct)}%`).join(" / ");
+    const blendedPerShare = r.basisShares > 0 ? r.basisUsdWithShares / r.basisShares : null;
+    const gainPct = r.cost_basis_usd != null && r.cost_basis_usd > 0 && r.unrealized_gain_usd != null
+      ? (r.unrealized_gain_usd / r.cost_basis_usd) * 100
+      : null;
+
+    const tags = el("div", { className: "row-inline", style: { marginTop: "0.2rem" } });
+    if (r.hasLegacy) tags.append(el("span", { className: "pill pill-info", textContent: "Legacy" }));
+    if (r.hasDaf) tags.append(el("span", { className: "pill pill-ok", textContent: "DAF ★" }));
+    if (r.hasShortTerm) tags.append(el("span", { className: "pill pill-warm", textContent: "ST (<1yr)" }));
+    if (r.washOverlap) {
+      tags.append(
+        el("span", {
+          className: "pill pill-danger",
+          title: r.washAccounts.length
+            ? `Held at a taxable loss AND also held in ${r.washAccounts.join(", ")} (30-day IRA/Roth wash-sale risk)`
+            : "Held at a taxable loss AND also held in a Tax-Deferred/Tax-Free account (30-day IRA/Roth wash-sale risk)",
+          textContent: "Wash-Sale Overlap",
+        }),
+      );
+    }
+
+    const acctPills = el(
+      "div",
+      { className: "account-pills-wrap" },
+      r.accounts
+        .sort((a, b) => b.value_usd - a.value_usd)
+        .map((a) =>
+          el("button", {
+            type: "button",
+            className: `pill account-pill-btn num ${taxBucketPillClass(a.tax_bucket)}`,
+            title: `${a.name} (${taxBucketLabel(a.tax_bucket)}): ${fmtUsd(a.value_usd)} — click to view by account`,
+            textContent: `${a.name} (${fmtUsd(a.value_usd)})`,
+            onClick: () => jumpToHoldingsFiltered({ q: r.ticker !== "—" ? r.ticker : r.name, view: "by_account" }),
+          }),
+        ),
+    );
+
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el(
+          "th",
+          { scope: "row" },
+          el("div", { className: "strong", textContent: r.ticker }),
+          el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: r.name }),
+          r.primaryHolding?.maturity_date
+            ? el("div", {
+                className: "muted num",
+                style: { fontSize: "0.74rem", fontWeight: 500 },
+                textContent: `Matures ${r.primaryHolding.maturity_date}${r.primaryHolding.coupon_pct != null ? ` · ${r.primaryHolding.coupon_pct}% coupon` : ""}`,
+              })
+            : null,
+          tags.childNodes.length ? tags : null,
+        ),
+        el("td", { "data-label": "Accounts" }, acctPills),
+        el(
+          "td",
+          { "data-label": "Look-Through" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            style: { fontSize: "0.76rem", padding: "0.2rem 0.5rem" },
+            title: "Edit look-through asset-class splits",
+            textContent: splitsSummary || "Classify...",
+            onClick: () => openClassifyDialog(r.primaryHolding),
+          }),
+        ),
+        el("td", { className: "num", "data-label": "Shares", textContent: r.shares != null ? Number(r.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),
+        el(
+          "td",
+          { className: "num", "data-label": "Total Value & %" },
+          el(
+            "div",
+            {},
+            el("div", { className: "strong", textContent: fmtUsd(r.effective_value_usd) }),
+            el("div", { className: "muted", style: { fontSize: "0.75rem" }, textContent: `${fmtPct(r.portfolio_pct)} of portfolio` }),
+          ),
+        ),
+        el(
+          "td",
+          { className: "num", "data-label": "Blended Basis" },
+          r.cost_basis_usd != null
+            ? el(
+                "div",
+                {
+                  title: r.basisPartial
+                    ? `Cost basis tracked on ${r.basisLots} of ${r.totalLots} lots (per-share average uses tracked lots only)`
+                    : undefined,
+                },
+                el("div", { textContent: `${fmtUsd(r.cost_basis_usd)}${r.basisPartial ? "*" : ""}` }),
+                blendedPerShare != null
+                  ? el("div", {
+                      className: "muted",
+                      style: { fontSize: "0.75rem" },
+                      textContent: `${fmtUsd(blendedPerShare)}/sh avg${r.basisPartial ? " (tracked)" : ""}`,
+                    })
+                  : null,
+              )
+            : el("span", { className: "muted", textContent: "—" }),
+        ),
+        el(
+          "td",
+          { className: `num ${r.unrealized_gain_usd == null ? "muted" : r.unrealized_gain_usd >= 0 ? "text-ok" : "text-danger"}`, "data-label": "Combined G/L" },
+          r.unrealized_gain_usd != null
+            ? el(
+                "div",
+                {},
+                el("div", { className: "strong", textContent: fmtUsd(r.unrealized_gain_usd, true) }),
+                gainPct != null ? el("div", { style: { fontSize: "0.75rem" }, textContent: fmtPct(gainPct, true) }) : null,
+              )
+            : "—",
+        ),
+        el(
+          "td",
+          { "data-label": "Actions", style: { textAlign: "right" } },
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm ask-advisor-link",
+            textContent: "Ask →",
+            onClick: () => {
+              const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
+              openAdvisorWithPrompt(
+                `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
+              );
+            },
+          }),
+        ),
+      ),
+    );
+  }
+
+  container.append(
+    el(
+      "div",
+      { className: "card" },
+      el(
+        "div",
+        { className: "card-header" },
+        el(
+          "div",
+          {},
+          el("h3", { textContent: "Consolidated Portfolio Holdings" }),
+          el("p", {
+            className: "muted",
+            style: { fontSize: "0.82rem", marginTop: "0.15rem" },
+            textContent: "Tickers merged across all accounts for true concentration, blended basis, and wash-sale visibility. Click any account pill to edit lots.",
+          }),
+        ),
+        el("strong", { className: "num", style: { fontSize: "1.05rem" }, textContent: fmtUsd(totalFilteredUsd) }),
+      ),
+      el(
+        "div",
+        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
+        el(
+          "table",
+          {},
+          el(
+            "thead",
+            {},
+            el(
+              "tr",
+              {},
+              el("th", { textContent: "Holding" }),
+              el("th", { textContent: "Accounts" }),
+              el("th", { textContent: "Look-Through" }),
+              el("th", { className: "num", textContent: "Shares" }),
+              el("th", { className: "num", textContent: "Total Value & %" }),
+              el("th", { className: "num", textContent: "Blended Basis" }),
+              el("th", { className: "num", textContent: "Combined G/L" }),
+              el("th", { textContent: "" }),
+            ),
+          ),
+          tbody,
+        ),
+      ),
+    ),
+  );
+}
+
 function renderAccountsList() {
   const container = $("accounts-list");
   container.replaceChildren();
   const accounts = state.overview?.accounts || [];
   const toolbar = $("holdings-toolbar");
   if (toolbar) toolbar.hidden = accounts.length === 0;
+
+  const isConsolidated = state.holdingsFilter.view === "consolidated";
+  $("holdings-view-account-btn")?.setAttribute("aria-pressed", isConsolidated ? "false" : "true");
+  $("holdings-view-consolidated-btn")?.setAttribute("aria-pressed", isConsolidated ? "true" : "false");
 
   if (!accounts.length) {
     container.append(
@@ -2956,8 +4457,13 @@ function renderAccountsList() {
   }
 
   const isFiltered = Boolean(
-    state.holdingsFilter.q || state.holdingsFilter.bucketId || state.holdingsFilter.flag,
+    state.holdingsFilter.q || state.holdingsFilter.bucketId || state.holdingsFilter.taxBucket || state.holdingsFilter.flag,
   );
+  if (isConsolidated) {
+    renderConsolidatedHoldings(container, accounts, isFiltered);
+    return;
+  }
+
   const totalHoldings = accounts.reduce((acc, a) => acc + (a.holdings || []).length, 0);
   let shownHoldings = 0;
   let shownAccounts = 0;
@@ -3160,6 +4666,13 @@ function renderAccountsList() {
               { scope: "row" },
               el("div", { className: "strong", textContent: h.ticker || (h.is_cash ? "CASH" : "—") }),
               el("div", { className: "muted", style: { fontSize: "0.78rem", fontWeight: 400 }, textContent: h.name }),
+              h.maturity_date
+                ? el("div", {
+                    className: "muted num",
+                    style: { fontSize: "0.74rem", fontWeight: 500 },
+                    textContent: `Matures ${h.maturity_date}${h.coupon_pct != null ? ` · ${h.coupon_pct}% coupon` : ""}`,
+                  })
+                : null,
             ),
             el(
               "td",
@@ -3178,14 +4691,18 @@ function renderAccountsList() {
             el(
               "td",
               { className: "num strong", "data-label": "Value" },
-              fmtUsd(h.effective_value_usd),
-              h.price_source === "live"
-                ? el("div", {
-                    className: `num ${h.live_delta_usd >= 0 ? "text-ok" : "text-danger"}`,
-                    style: { fontSize: "0.74rem" },
-                    textContent: `${fmtUsd(h.live_delta_usd, true)} live`,
-                  })
-                : null,
+              el(
+                "div",
+                {},
+                el("div", { textContent: fmtUsd(h.effective_value_usd) }),
+                h.price_source === "live"
+                  ? el("div", {
+                      className: `num ${h.live_delta_usd >= 0 ? "text-ok" : "text-danger"}`,
+                      style: { fontSize: "0.74rem", fontWeight: 500 },
+                      textContent: `${fmtUsd(h.live_delta_usd, true)} live`,
+                    })
+                  : null,
+              ),
             ),
             el(
               "td",
@@ -3315,14 +4832,273 @@ function renderAccountsList() {
   }
 }
 
+/**
+ * P7: Account Snapshot History & Diff Inspector ("Compare vs Prior").
+ */
 async function openSnapshotsDialog(acc) {
   $("snapshots-dialog-title").textContent = `Snapshot History — ${acc.name}`;
-  $("snapshots-dialog-sub").textContent = "Inspect dated statements or interim rebalance snapshots. Deleting a mistaken snapshot automatically restores the previous latest snapshot.";
+  $("snapshots-dialog-sub").textContent = "Inspect dated statements or interim rebalance snapshots, compare per-ticker changes vs prior snapshots, or delete mistaken snapshots.";
   const wrap = $("snapshots-history-wrap");
+  const diffWrap = $("snapshots-diff-wrap");
   wrap.replaceChildren(el("p", { className: "muted", textContent: "Loading snapshots..." }));
+  if (diffWrap) {
+    diffWrap.replaceChildren();
+    diffWrap.hidden = true;
+  }
   $("snapshots-dialog").showModal();
 
+  const snapDetailCache = new Map();
+  let activeCompareSnapId = "";
+
+  const fetchSnapshotDetail = async (snapId) => {
+    if (snapDetailCache.has(snapId)) return snapDetailCache.get(snapId);
+    const data = await api(`/api/snapshots/${encodeURIComponent(snapId)}`);
+    const snap = data.snapshot;
+    snapDetailCache.set(snapId, snap);
+    return snap;
+  };
+
+  const aggregateHoldingsMap = (holdings) => {
+    const map = new Map();
+    for (const h of holdings || []) {
+      const sym = String(h.ticker || "").trim().toUpperCase();
+      const key = String(h.symbol_key || sym || (h.is_cash ? "CASH" : h.name || h.id)).toUpperCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          ticker: sym || (h.is_cash ? "CASH" : "—"),
+          name: h.name || sym || "Cash / Money Market",
+          shares: 0,
+          hasShares: false,
+          value_usd: 0,
+          is_cash: Boolean(h.is_cash),
+        });
+      }
+      const rec = map.get(key);
+      rec.value_usd += Number(h.market_value_usd || 0);
+      if (h.shares != null && Number.isFinite(Number(h.shares))) {
+        rec.shares += Number(h.shares);
+        rec.hasShares = true;
+      }
+    }
+    return map;
+  };
+
+  const fmtSharesDelta = (delta) => {
+    if (delta == null || !Number.isFinite(delta)) return "—";
+    if (Math.abs(delta) < 0.0005) return "0";
+    const s = Math.abs(delta).toLocaleString("en-US", { maximumFractionDigits: 3 });
+    return delta > 0 ? `+${s}` : `-${s}`;
+  };
+
+  const closeDiff = () => {
+    activeCompareSnapId = "";
+    if (diffWrap) {
+      diffWrap.replaceChildren();
+      diffWrap.hidden = true;
+    }
+    wrap.querySelectorAll("button[data-compare-snap]").forEach((b) => {
+      b.setAttribute("aria-expanded", "false");
+    });
+  };
+
+  const openDiff = async (currMeta, priorMeta) => {
+    if (!diffWrap) return;
+    if (activeCompareSnapId === currMeta.id && !diffWrap.hidden) {
+      closeDiff();
+      return;
+    }
+    activeCompareSnapId = currMeta.id;
+    wrap.querySelectorAll("button[data-compare-snap]").forEach((b) => {
+      b.setAttribute("aria-expanded", b.dataset.compareSnap === currMeta.id ? "true" : "false");
+    });
+
+    diffWrap.hidden = false;
+    diffWrap.replaceChildren(
+      el("div", { className: "snapshot-diff-panel" }, el("p", { className: "muted", textContent: "Loading snapshot holdings diff..." })),
+    );
+
+    try {
+      const [currSnap, priorSnap] = await Promise.all([
+        fetchSnapshotDetail(currMeta.id),
+        priorMeta ? fetchSnapshotDetail(priorMeta.id) : Promise.resolve(null),
+      ]);
+      if (activeCompareSnapId !== currMeta.id) return;
+
+      const curMap = aggregateHoldingsMap(currSnap.holdings);
+      const prevMap = priorSnap ? aggregateHoldingsMap(priorSnap.holdings) : new Map();
+      const allKeys = Array.from(new Set([...curMap.keys(), ...prevMap.keys()]));
+
+      const diffRows = allKeys.map((k) => {
+        const cur = curMap.get(k) || null;
+        const prev = prevMap.get(k) || null;
+        const curVal = cur ? cur.value_usd : 0;
+        const prevVal = prev ? prev.value_usd : 0;
+        const valDelta = curVal - prevVal;
+        const curShares = cur?.hasShares ? cur.shares : null;
+        const prevShares = prev?.hasShares ? prev.shares : null;
+        let shareDelta = null;
+        if (cur && prev) {
+          if (curShares != null && prevShares != null) shareDelta = curShares - prevShares;
+        } else if (cur && !prev) {
+          shareDelta = curShares;
+        } else if (!cur && prev) {
+          shareDelta = prevShares != null ? -prevShares : null;
+        }
+
+        let status = "unchanged";
+        if (!priorSnap) status = "initial";
+        else if (cur && !prev) status = "added";
+        else if (!cur && prev) status = "removed";
+        else if (shareDelta != null && Math.abs(shareDelta) >= 0.001) status = shareDelta > 0 ? "increased" : "trimmed";
+        else if (Math.abs(valDelta) >= 0.5) status = "market";
+
+        return {
+          ticker: (cur || prev).ticker,
+          name: (cur || prev).name,
+          status,
+          prevVal,
+          curVal,
+          valDelta,
+          prevShares,
+          curShares,
+          shareDelta,
+        };
+      });
+
+      const orderRank = { added: 0, removed: 1, increased: 2, trimmed: 3, market: 4, initial: 5, unchanged: 6 };
+      diffRows.sort((a, b) => {
+        if (orderRank[a.status] !== orderRank[b.status]) return orderRank[a.status] - orderRank[b.status];
+        return Math.abs(b.valDelta) - Math.abs(a.valDelta);
+      });
+
+      const statusMeta = (st) =>
+        ({
+          added: { cls: "pill-ok", label: "Added" },
+          removed: { cls: "pill-danger", label: "Removed" },
+          increased: { cls: "pill-info", label: "Shares +" },
+          trimmed: { cls: "pill-warm", label: "Shares −" },
+          market: { cls: "", label: "Market Move" },
+          initial: { cls: "pill-info", label: "Initial" },
+          unchanged: { cls: "", label: "Unchanged" },
+        })[st] || { cls: "", label: st };
+
+      const counts = {
+        added: diffRows.filter((r) => r.status === "added").length,
+        removed: diffRows.filter((r) => r.status === "removed").length,
+        sharesChanged: diffRows.filter((r) => r.status === "increased" || r.status === "trimmed").length,
+      };
+      const totalDelta = priorSnap
+        ? Number(currSnap.computed_total_usd || 0) - Number(priorSnap.computed_total_usd || 0)
+        : Number(currSnap.computed_total_usd || 0);
+
+      const tbody = el("tbody");
+      for (const r of diffRows) {
+        const sm = statusMeta(r.status);
+        tbody.append(
+          el(
+            "tr",
+            { className: r.status === "unchanged" ? "row-muted" : "" },
+            el(
+              "th",
+              { scope: "row" },
+              el("div", { className: "strong", textContent: r.ticker }),
+              el("div", { className: "muted", style: { fontSize: "0.75rem", fontWeight: 400 }, textContent: r.name }),
+            ),
+            el("td", { "data-label": "Change" }, el("span", { className: `pill ${sm.cls}`, textContent: sm.label })),
+            priorSnap ? el("td", { className: "num muted", "data-label": "Prior Value", textContent: r.status === "added" ? "—" : fmtUsd(r.prevVal) }) : null,
+            el("td", { className: "num strong", "data-label": priorSnap ? "New Value" : "Value", textContent: r.status === "removed" ? "—" : fmtUsd(r.curVal) }),
+            el(
+              "td",
+              {
+                className: `num ${r.shareDelta == null || Math.abs(r.shareDelta) < 0.001 ? "muted" : r.shareDelta > 0 ? "text-ok" : "text-danger"}`,
+                "data-label": priorSnap ? "Share Δ" : "Shares",
+                textContent: priorSnap
+                  ? fmtSharesDelta(r.shareDelta)
+                  : r.curShares != null
+                    ? Number(r.curShares).toLocaleString("en-US", { maximumFractionDigits: 3 })
+                    : "—",
+              },
+            ),
+            priorSnap
+              ? el("td", {
+                  className: `num strong ${Math.abs(r.valDelta) < 0.5 ? "muted" : r.valDelta > 0 ? "text-ok" : "text-danger"}`,
+                  "data-label": "Value Δ",
+                  textContent: fmtUsd(r.valDelta, true),
+                })
+              : null,
+          ),
+        );
+      }
+
+      const panel = el(
+        "div",
+        { className: "snapshot-diff-panel" },
+        el(
+          "div",
+          { className: "row-between" },
+          el(
+            "div",
+            {},
+            el("strong", {
+              textContent: priorSnap
+                ? `Diff: ${currSnap.as_of_date} vs ${priorSnap.as_of_date}`
+                : `Snapshot Holdings (${currSnap.as_of_date})`,
+            }),
+            el(
+              "div",
+              { className: "row-inline", style: { marginTop: "0.25rem" } },
+              priorSnap
+                ? el("span", {
+                    className: `pill num ${totalDelta >= 0 ? "pill-ok" : "pill-danger"}`,
+                    textContent: `Net Δ ${fmtUsd(totalDelta, true)}`,
+                  })
+                : null,
+              counts.added > 0 ? el("span", { className: "pill pill-ok num", textContent: `+${counts.added} Added` }) : null,
+              counts.removed > 0 ? el("span", { className: "pill pill-danger num", textContent: `-${counts.removed} Removed` }) : null,
+              counts.sharesChanged > 0 ? el("span", { className: "pill pill-info num", textContent: `${counts.sharesChanged} Share Δ` }) : null,
+            ),
+          ),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "Close Diff",
+            onClick: closeDiff,
+          }),
+        ),
+        el(
+          "div",
+          { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Snapshot holdings comparison" },
+          el(
+            "table",
+            {},
+            el(
+              "thead",
+              {},
+              el(
+                "tr",
+                {},
+                el("th", { textContent: "Holding" }),
+                el("th", { textContent: "Change" }),
+                priorSnap ? el("th", { className: "num", textContent: "Prior Value" }) : null,
+                el("th", { className: "num", textContent: priorSnap ? "New Value" : "Value" }),
+                el("th", { className: "num", textContent: priorSnap ? "Share Δ" : "Shares" }),
+                priorSnap ? el("th", { className: "num", textContent: "Value Δ" }) : null,
+              ),
+            ),
+            tbody,
+          ),
+        ),
+      );
+      diffWrap.replaceChildren(panel);
+      diffWrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (err) {
+      diffWrap.replaceChildren(el("div", { className: "snapshot-diff-panel" }, el("p", { className: "text-danger", textContent: err.message })));
+    }
+  };
+
   const loadList = async () => {
+    closeDiff();
     try {
       const data = await api(`/api/snapshots?account_id=${encodeURIComponent(acc.id)}`);
       const snaps = data.snapshots || [];
@@ -3333,6 +5109,8 @@ async function openSnapshotsDialog(acc) {
       }
       const tbody = el("tbody");
       snaps.forEach((s, idx) => {
+        const prior = idx < snaps.length - 1 ? snaps[idx + 1] : null;
+        const deltaVsPrior = prior ? Number(s.computed_total_usd || 0) - Number(prior.computed_total_usd || 0) : null;
         tbody.append(
           el(
             "tr",
@@ -3345,32 +5123,56 @@ async function openSnapshotsDialog(acc) {
             ),
             el("td", {}, el("span", { className: "pill", textContent: s.source_type })),
             el("td", { className: "muted", style: { fontSize: "0.82rem" }, textContent: s.source_filename || s.notes || "—" }),
-            el("td", { className: "num strong", textContent: fmtUsd(s.computed_total_usd) }),
+            el(
+              "td",
+              { className: "num" },
+              el("div", { className: "strong", textContent: fmtUsd(s.computed_total_usd) }),
+              deltaVsPrior != null
+                ? el("div", {
+                    className: deltaVsPrior >= 0 ? "text-ok" : "text-danger",
+                    style: { fontSize: "0.75rem" },
+                    textContent: `${fmtUsd(deltaVsPrior, true)} vs prior`,
+                  })
+                : null,
+            ),
             el(
               "td",
               { style: { textAlign: "right" } },
-              el("button", {
-                type: "button",
-                className: "btn btn-ghost btn-sm text-danger",
-                textContent: "Delete",
-                onClick: async () => {
-                  const ok = await confirmAction({
-                    title: `Delete ${s.as_of_date} snapshot?`,
-                    body: `Remove this ${s.source_type} snapshot (${fmtUsd(s.computed_total_usd)}) from "${acc.name}"?`,
-                    confirmLabel: "Delete Snapshot",
-                    danger: true,
-                  });
-                  if (!ok) return;
-                  try {
-                    await api(`/api/snapshots/${s.id}`, { method: "DELETE" });
-                    await refreshOverview();
-                    await loadList();
-                    showToast(`Deleted snapshot from ${s.as_of_date}.`);
-                  } catch (err) {
-                    showToast(err.message, true);
-                  }
-                },
-              }),
+              el(
+                "div",
+                { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
+                el("button", {
+                  type: "button",
+                  className: "btn btn-sm",
+                  dataset: { compareSnap: s.id },
+                  "aria-expanded": "false",
+                  textContent: prior ? "Compare vs Prior" : "View Holdings",
+                  onClick: () => void openDiff(s, prior),
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm text-danger",
+                  textContent: "Delete",
+                  onClick: async () => {
+                    const ok = await confirmAction({
+                      title: `Delete ${s.as_of_date} snapshot?`,
+                      body: `Remove this ${s.source_type} snapshot (${fmtUsd(s.computed_total_usd)}) from "${acc.name}"?`,
+                      confirmLabel: "Delete Snapshot",
+                      danger: true,
+                    });
+                    if (!ok) return;
+                    try {
+                      await api(`/api/snapshots/${s.id}`, { method: "DELETE" });
+                      snapDetailCache.delete(s.id);
+                      await refreshOverview();
+                      await loadList();
+                      showToast(`Deleted snapshot from ${s.as_of_date}.`);
+                    } catch (err) {
+                      showToast(err.message, true);
+                    }
+                  },
+                }),
+              ),
             ),
           ),
         );
@@ -4630,6 +6432,37 @@ function wireWhatIfControls() {
       `I'm looking at taking a ${$("wif-slider-readout").textContent} flyer on ${sym} in the What-If Lab. Based on my live scenario metrics (overlap, volatility, drawdowns, and policy caps), how should I size it, which account (Roth vs Taxable) makes more sense, and what risks am I overlooking?`;
     $("advisor-input").focus();
   });
+
+  $("whatif-compare-advisor-btn")?.addEventListener("click", () => {
+    if (!state.whatifScenarios.length) return;
+    const lines = state.whatifScenarios.slice(0, 8).map((sc) => {
+      const res = sc.last_result || {};
+      const rm = res.risk_metrics || {};
+      const stress50 = (res.stress_tests || []).find((s) => Number(s.move_pct) === -50);
+      const grStatus = summarizeGuardrailsStatus(res.guardrails).label;
+      return `- ${sc.name} (${sc.ticker}, ${whatifFundingLabel(sc.funding_source)}${res.target_account?.name ? `, ${res.target_account.name}` : ""}): Size ${res.trade_usd != null ? fmtUsd(res.trade_usd) : sc.sizing_value}, Effective ${res.overlap?.total_effective_pct != null ? fmtPct(res.overlap.total_effective_pct, false, 2) : "n/a"}, Vol Δ ${rm.available ? fmtPct(rm.portfolio_vol_delta_pct, true, 2) : "n/a"}, Corr ${rm.correlation_to_portfolio != null ? Number(rm.correlation_to_portfolio).toFixed(2) : "n/a"}, -50% Stress ${stress50 ? fmtUsd(stress50.flyer_delta_usd, true) : "n/a"}, Guardrails: ${grStatus}`;
+    });
+    openAdvisorWithPrompt(
+      `Compare my saved What-If flyer scenarios side-by-side and tell me which one (if any) offers the cleanest risk/reward, tax placement, and lowest hidden overlap:\n${lines.join("\n")}`,
+    );
+  });
+}
+
+function whatifFundingLabel(src) {
+  return (
+    {
+      new_cash: "New Cash",
+      account_cash: "Account Cash",
+      trim_holding: "Trim Holding",
+    }[src] || src || "—"
+  );
+}
+
+function summarizeGuardrailsStatus(guardrails) {
+  if (!Array.isArray(guardrails) || !guardrails.length) return { cls: "", label: "—" };
+  if (guardrails.some((g) => g.status === "breach")) return { cls: "pill-danger", label: "BREACH" };
+  if (guardrails.some((g) => g.status === "warn")) return { cls: "pill-warm", label: "WARN" };
+  return { cls: "pill-ok", label: "PASS" };
 }
 
 async function runWhatIfAnalysis(refreshMarket = true) {
@@ -4750,6 +6583,86 @@ function renderWhatIfResults() {
     ),
   );
 
+  // P5: Before / After Allocation Impact Table
+  if (Array.isArray(r.allocation_impact) && r.allocation_impact.length > 0) {
+    const absBand = Number(state.overview?.policy?.drift_abs_threshold_pct || 3.0);
+    const relBand = Number(state.overview?.policy?.drift_rel_threshold_pct || 25.0);
+    area.append(
+      el(
+        "div",
+        { className: "card" },
+        el(
+          "div",
+          { className: "row-between" },
+          el("h3", { textContent: "Before vs. After Bucket Allocation Impact" }),
+          el("span", { className: "muted num", style: { fontSize: "0.8rem" }, textContent: `Post-trade basis: ${fmtUsd(r.post_total_usd)}` }),
+        ),
+        el(
+          "div",
+          { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Before and after bucket allocation impact" },
+          el(
+            "table",
+            {},
+            el(
+              "thead",
+              {},
+              el(
+                "tr",
+                {},
+                el("th", { textContent: "Bucket" }),
+                el("th", { className: "num", textContent: "Target %" }),
+                el("th", { className: "num", textContent: "Before %" }),
+                el("th", { className: "num", textContent: "After %" }),
+                el("th", { className: "num", textContent: "Delta" }),
+                el("th", { className: "num", textContent: "Post-Trade Drift" }),
+              ),
+            ),
+            el(
+              "tbody",
+              {},
+              r.allocation_impact.map((row) => {
+                const delta = Number(row.delta_pct || 0);
+                const drift = Number(row.after_drift_pct || 0);
+                const tgt = Number(row.target_pct || 0);
+                const relDrift = tgt > 0 ? (Math.abs(drift) / tgt) * 100 : 0;
+                const breached = Math.abs(drift) >= absBand || (tgt > 0 && relDrift >= relBand);
+                const driftPillCls = breached ? (drift > 0 ? "pill-warm" : "pill-info") : "pill-ok";
+                return el(
+                  "tr",
+                  {},
+                  el(
+                    "th",
+                    { scope: "row" },
+                    el(
+                      "div",
+                      { className: "row-inline", style: { flexWrap: "nowrap" } },
+                      el("span", { className: "swatch", style: { background: row.color || "var(--accent)" } }),
+                      el("span", { textContent: row.name }),
+                      row.is_flyer_sleeve ? el("span", { className: "pill pill-warm", textContent: "Flyer" }) : null,
+                    ),
+                  ),
+                  el("td", { className: "num muted", "data-label": "Target %", textContent: fmtPct(tgt) }),
+                  el("td", { className: "num", "data-label": "Before %", textContent: fmtPct(row.before_pct, false, 2) }),
+                  el("td", { className: "num strong", "data-label": "After %", textContent: fmtPct(row.after_pct, false, 2) }),
+                  el("td", {
+                    className: `num ${Math.abs(delta) < 0.005 ? "muted" : delta > 0 ? "text-ok" : "text-warm"}`,
+                    "data-label": "Delta",
+                    textContent: Math.abs(delta) < 0.005 ? "0.00%" : fmtPct(delta, true, 2),
+                  }),
+                  el(
+                    "td",
+                    { className: "num", "data-label": "Post-Trade Drift" },
+                    el("span", { className: `pill ${driftPillCls}`, textContent: fmtPct(drift, true, 2) }),
+                  ),
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // Overlap + Stress Tests side by side
   const overlapCard = el(
     "div",
@@ -4862,77 +6775,181 @@ async function refreshWhatIfScenarios() {
   state.whatifScenarios = data.scenarios || [];
   const card = $("whatif-saved-card");
   const list = $("whatif-saved-list");
+  const compareBtn = $("whatif-compare-advisor-btn");
   list.replaceChildren();
   if (!state.whatifScenarios.length) {
     card.hidden = true;
+    if (compareBtn) compareBtn.hidden = true;
     return;
   }
   card.hidden = false;
+  if (compareBtn) compareBtn.hidden = state.whatifScenarios.length < 1;
+
+  const accountsById = new Map((state.overview?.accounts || []).map((a) => [a.id, a]));
+  const tbody = el("tbody");
+
   for (const sc of state.whatifScenarios) {
-    list.append(
+    const res = sc.last_result || {};
+    const rm = res.risk_metrics || {};
+    const overlap = res.overlap || {};
+    const stress50 = (res.stress_tests || []).find((s) => Number(s.move_pct) === -50);
+    const grMeta = summarizeGuardrailsStatus(res.guardrails);
+    const acctObj = res.target_account || accountsById.get(sc.target_account_id) || null;
+    const acctTag = acctObj ? `${acctObj.name} (${taxBucketLabel(acctObj.tax_bucket)})` : "";
+
+    tbody.append(
       el(
-        "div",
-        { className: "row-between", style: { padding: "0.45rem 0", borderBottom: "1px solid var(--border)" } },
-        el("div", {}, el("strong", { textContent: sc.name }), el("span", { className: "muted", style: { marginLeft: "0.5rem", fontSize: "0.82rem" }, textContent: `${sc.ticker} · ${sc.funding_source}` })),
+        "tr",
+        {},
         el(
-          "div",
-          { className: "row-inline" },
-          el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            textContent: "Load",
-            onClick: () => {
-              $("wif-ticker").value = sc.ticker;
-              $("wif-funding").value = sc.funding_source;
-              $("wif-trim-wrap").hidden = sc.funding_source !== "trim_holding";
-              if (sc.target_account_id) $("wif-account").value = sc.target_account_id;
-              if (sc.trim_holding_id) $("wif-trim-holding").value = sc.trim_holding_id;
-              $("wif-sizing-mode").value = sc.sizing_mode;
-              updateWhatIfSliderBounds();
-              $("wif-slider").value = String(sc.sizing_value);
-              $("wif-size-input").value = String(sc.sizing_value);
-              updateWhatIfReadout();
-              runWhatIfAnalysis(false);
-            },
+          "th",
+          { scope: "row" },
+          el("div", { className: "strong", textContent: sc.name }),
+          el("div", {
+            className: "muted",
+            style: { fontSize: "0.76rem", fontWeight: 400 },
+            textContent: `${sc.ticker} · ${whatifFundingLabel(sc.funding_source)}${acctTag ? ` · ${acctTag}` : ""}`,
           }),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm text-danger",
-            textContent: "✕",
-            "aria-label": `Delete scenario ${sc.name}`,
-            onClick: async () => {
-              const backup = {
-                name: sc.name,
-                ticker: sc.ticker,
-                funding_source: sc.funding_source,
-                target_account_id: sc.target_account_id || "",
-                trim_holding_id: sc.trim_holding_id || "",
-                sizing_mode: sc.sizing_mode || "pct_portfolio",
-                sizing_value: Number(sc.sizing_value || 1.5),
-                notes: sc.notes || "",
-                last_result: sc.last_result || {},
-              };
-              try {
-                await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
-                await refreshWhatIfScenarios();
-                showToast(`Deleted scenario "${sc.name}"`, {
-                  tone: "warm",
-                  durationMs: 5000,
-                  onUndo: async () => {
-                    await api("/api/whatif/scenarios", { method: "POST", body: backup });
-                    await refreshWhatIfScenarios();
-                    showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
-                  },
-                });
-              } catch (err) {
-                showToast(err.message, true);
-              }
-            },
-          }),
+        ),
+        el(
+          "td",
+          { className: "num", "data-label": "Size ($ / %)" },
+          res.trade_usd != null
+            ? el(
+                "div",
+                {},
+                el("div", { className: "strong", textContent: fmtUsd(res.trade_usd) }),
+                res.trade_pct_portfolio != null
+                  ? el("div", { className: "muted", style: { fontSize: "0.75rem" }, textContent: fmtPct(res.trade_pct_portfolio, false, 2) })
+                  : null,
+              )
+            : el("span", { className: "muted", textContent: `${sc.sizing_value ?? "—"}` }),
+        ),
+        el(
+          "td",
+          { className: "num", "data-label": "Effective % (w/ ETFs)" },
+          overlap.total_effective_pct != null
+            ? el(
+                "div",
+                {},
+                el("div", { className: "strong", textContent: fmtPct(overlap.total_effective_pct, false, 2) }),
+                Number(overlap.indirect_etf_usd || 0) > 0
+                  ? el("div", { className: "muted", style: { fontSize: "0.75rem" }, textContent: `+${fmtUsd(overlap.indirect_etf_usd)} ETFs` })
+                  : null,
+              )
+            : el("span", { className: "muted", textContent: "—" }),
+        ),
+        el("td", {
+          className: `num ${rm.available ? (Number(rm.portfolio_vol_delta_pct || 0) > 0.25 ? "text-warm" : "") : "muted"}`,
+          "data-label": "Vol Δ",
+          textContent: rm.available ? fmtPct(rm.portfolio_vol_delta_pct, true, 2) : "—",
+        }),
+        el("td", {
+          className: "num",
+          "data-label": "Corr",
+          textContent: rm.correlation_to_portfolio != null ? Number(rm.correlation_to_portfolio).toFixed(2) : "—",
+        }),
+        el("td", {
+          className: `num ${stress50 ? "text-danger strong" : "muted"}`,
+          "data-label": "-50% Stress $",
+          textContent: stress50 ? fmtUsd(stress50.flyer_delta_usd, true) : "—",
+        }),
+        el(
+          "td",
+          { "data-label": "Guardrails" },
+          grMeta.cls ? el("span", { className: `pill ${grMeta.cls}`, textContent: grMeta.label }) : el("span", { className: "muted", textContent: grMeta.label }),
+        ),
+        el(
+          "td",
+          { "data-label": "Actions", style: { textAlign: "right" } },
+          el(
+            "div",
+            { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              textContent: "Load",
+              onClick: () => {
+                $("wif-ticker").value = sc.ticker;
+                $("wif-funding").value = sc.funding_source;
+                $("wif-trim-wrap").hidden = sc.funding_source !== "trim_holding";
+                if (sc.target_account_id) $("wif-account").value = sc.target_account_id;
+                if (sc.trim_holding_id) $("wif-trim-holding").value = sc.trim_holding_id;
+                $("wif-sizing-mode").value = sc.sizing_mode;
+                updateWhatIfSliderBounds();
+                $("wif-slider").value = String(sc.sizing_value);
+                $("wif-size-input").value = String(sc.sizing_value);
+                updateWhatIfReadout();
+                runWhatIfAnalysis(false);
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm text-danger",
+              textContent: "✕",
+              "aria-label": `Delete scenario ${sc.name}`,
+              onClick: async () => {
+                const backup = {
+                  name: sc.name,
+                  ticker: sc.ticker,
+                  funding_source: sc.funding_source,
+                  target_account_id: sc.target_account_id || "",
+                  trim_holding_id: sc.trim_holding_id || "",
+                  sizing_mode: sc.sizing_mode || "pct_portfolio",
+                  sizing_value: Number(sc.sizing_value || 1.5),
+                  notes: sc.notes || "",
+                  last_result: sc.last_result || {},
+                };
+                try {
+                  await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
+                  await refreshWhatIfScenarios();
+                  showToast(`Deleted scenario "${sc.name}"`, {
+                    tone: "warm",
+                    durationMs: 5000,
+                    onUndo: async () => {
+                      await api("/api/whatif/scenarios", { method: "POST", body: backup });
+                      await refreshWhatIfScenarios();
+                      showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
+                    },
+                  });
+                } catch (err) {
+                  showToast(err.message, true);
+                }
+              },
+            }),
+          ),
         ),
       ),
     );
   }
+
+  list.append(
+    el(
+      "div",
+      { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Saved What-If scenarios comparison matrix" },
+      el(
+        "table",
+        {},
+        el(
+          "thead",
+          {},
+          el(
+            "tr",
+            {},
+            el("th", { textContent: "Scenario" }),
+            el("th", { className: "num", textContent: "Size ($ / %)" }),
+            el("th", { className: "num", textContent: "Effective % (w/ ETFs)" }),
+            el("th", { className: "num", textContent: "Vol Δ" }),
+            el("th", { className: "num", textContent: "Corr" }),
+            el("th", { className: "num", textContent: "-50% Stress $" }),
+            el("th", { textContent: "Guardrails" }),
+            el("th", { textContent: "" }),
+          ),
+        ),
+        tbody,
+      ),
+    ),
+  );
 }
 
 // ── AI Advisor Sidebar & 1-Click Proposals ────────────────────────────────────
