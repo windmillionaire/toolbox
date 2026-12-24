@@ -1,0 +1,10 @@
+# Copy to /etc/cloudflared/config.yml after creating a Cloudflare Tunnel named "study-studio"
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: study.example.com
+    service: http://127.0.0.1:8080
+  - hostname: artifacts.example.com
+    service: http://127.0.0.1:8081
+  - service: http_status:404

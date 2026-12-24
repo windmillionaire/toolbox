@@ -1,0 +1,39 @@
+name: Close external pull requests
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close-external-pr:
+    if: github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and close external PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body: [
+                "Thanks for the interest in Study Studio!",
+                "",
+                "This is a personal/family project shared as-is on a best-effort basis, and this repository is not accepting pull requests.",
+                "",
+                "- If you found a bug, please open a GitHub issue instead.",
+                "- If you'd like to extend or customize it for your own use, feel free to fork the repo and make it your own (MIT licensed)."
+              ].join("\n"),
+            });
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: issue_number,
+              state: "closed",
+            });

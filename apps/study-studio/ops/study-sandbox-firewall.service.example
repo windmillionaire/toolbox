@@ -1,0 +1,13 @@
+# Copy to /etc/systemd/system/study-sandbox-firewall.service and update ExecStart path
+[Unit]
+Description=Study Studio Docker sandbox network and metadata firewall
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/path/to/study-studio/ops/setup-firewall.sh
+
+[Install]
+WantedBy=multi-user.target
