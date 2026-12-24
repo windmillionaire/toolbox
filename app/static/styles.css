@@ -595,12 +595,18 @@ kbd {
 }
 
 .status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
   font-size: 0.75rem;
-  padding: 0.2rem 0.55rem;
-  border-radius: 999px;
-  background: var(--warm-soft);
-  border: 1px solid var(--warn-border);
-  color: var(--text);
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warm) 32%, var(--border));
+  color: var(--warm);
   white-space: nowrap;
 }
 
@@ -787,10 +793,14 @@ kbd {
 
 .starter-chip {
   appearance: none;
-  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  font-family: inherit;
   font-size: 0.79rem;
+  font-weight: 500;
+  line-height: 1.25;
   padding: 0.35rem 0.65rem;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
@@ -1037,9 +1047,6 @@ kbd {
 }
 
 .chat-model-pill {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--muted);
   margin-inline-start: auto;
 }
 
@@ -1100,20 +1107,33 @@ kbd {
   border-bottom-color: var(--accent);
 }
 
-.tab-badge {
-  font-size: 0.72rem;
+/* Type C — Compact Numeric Counter (only badge retaining 999px pill radius) */
+.tab-badge,
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
   font-weight: 700;
-  padding: 0.14rem 0.45rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent);
+  font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  min-width: 1.25rem;
+  min-height: auto;
+  padding: 0.12rem 0.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: 1px solid transparent;
+  white-space: nowrap;
 }
 @supports (text-box: trim-both cap alphabetic) {
   .tab-badge,
-  .status-pill {
-    padding-block: 0.26rem;
+  .count-pill {
+    padding-block: 0.22rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .tab-badge > span,
+  .count-pill > span {
     text-box: trim-both cap alphabetic;
   }
 }
@@ -1416,17 +1436,6 @@ kbd {
   color: var(--text);
 }
 
-.med-type-pill {
-  font-size: 0.7rem;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--surface);
-}
-
-.med-logged-pill {
-  font-size: 0.7rem;
-}
-
 .med-seg-row {
   gap: 0.35rem;
 }
@@ -1479,28 +1488,44 @@ kbd {
 .removable-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.25rem 0.55rem 0.25rem 0.7rem;
-  border-radius: 999px;
+  gap: 0.25rem;
+  padding: 0.14rem 0.25rem 0.14rem 0.55rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--surface-alt);
-  font-size: 0.83rem;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .removable-chip > span {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .chip-x {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   background: transparent;
   color: var(--muted);
   font-size: 0.95rem;
   line-height: 1;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
   padding: 0.1rem 0.2rem;
-  border-radius: 999px;
+  border-radius: 4px;
   cursor: pointer;
 }
 
 .chip-x:hover {
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .med-list-row {
@@ -1589,16 +1614,21 @@ kbd {
 
 .chip-btn {
   appearance: none;
-  font: inherit;
-  font-size: 0.83rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  font-size: 0.82rem;
   font-weight: 500;
-  min-height: 36px;
-  padding: 0.32rem 0.68rem;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
+  line-height: 1.2;
+  min-height: 34px;
+  padding: 0.3rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .chip-btn:hover {
@@ -1606,11 +1636,25 @@ kbd {
   border-color: var(--muted);
 }
 
-.chip-btn[aria-pressed="true"] {
-  background: var(--accent-soft);
+.chip-btn[aria-pressed="true"],
+.chip-btn[aria-expanded="true"] {
+  background: var(--accent);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-fg);
   font-weight: 600;
+}
+
+.chip-btn[aria-pressed="true"]:hover,
+.chip-btn[aria-expanded="true"]:hover {
+  color: var(--accent-fg);
+  border-color: var(--accent);
+  filter: brightness(1.06);
+}
+
+@media (pointer: coarse) {
+  .chip-btn {
+    min-height: 44px;
+  }
 }
 
 .capture-actions {
@@ -1681,8 +1725,8 @@ select {
 .suggestion-pill {
   display: inline-flex;
   align-items: center;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  border: 1px solid var(--border);
   background: var(--surface);
   overflow: hidden;
 }
@@ -1721,6 +1765,13 @@ select {
 .suggestion-dismiss-btn:hover {
   color: var(--danger);
   background: var(--danger-soft);
+}
+
+@media (pointer: coarse) {
+  .suggestion-dismiss-btn,
+  .preset-del-btn {
+    min-inline-size: var(--target-size);
+  }
 }
 
 .moment-actions {
@@ -1776,67 +1827,99 @@ select:focus {
   flex-wrap: wrap;
 }
 
-/* Shared Pills & Badges with optical cap-height/alphabetic trim */
-.pill, .badge {
+/* ── Editorial Badge & Pill System (Type A Entity / Type B Semantic) ────── */
+.pill,
+.badge {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;
-  padding: 0.25rem 0.6rem;
-  border-radius: 999px;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  border-radius: 6px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text);
+  white-space: nowrap;
 }
+
+.badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: currentColor;
+}
+
 @supports (text-box: trim-both cap alphabetic) {
-  .pill, .badge {
-    padding: 0.36rem 0.6rem;
+  .pill,
+  .badge,
+  .status-pill {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .pill > span:not(.badge-dot),
+  .badge > span:not(.badge-dot),
+  .status-pill > span:not(.badge-dot) {
     text-box: trim-both cap alphabetic;
   }
 }
 
-.pill-accent { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
-.pill-ok     { background: var(--ok);     color: var(--ok-fg);     border-color: transparent; }
-.pill-warm   { background: var(--warm);   color: var(--warm-fg);   border-color: transparent; }
-.pill-danger { background: var(--danger); color: var(--danger-fg); border-color: transparent; }
-
-.badge-accent {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+/* Type B — Restrained Semantic Tints (12% bg / 32% border / semantic ink) */
+.pill-accent,
+.badge-accent,
+.post-dose-badge {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
   color: var(--accent);
 }
 
-.badge-warn {
-  background: var(--warm-soft);
-  border-color: var(--warn-border);
-  color: var(--text);
+.pill-ok,
+.badge-ok {
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  color: var(--ok);
 }
 
-.badge-ok {
-  background: var(--ok-soft);
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
-  color: var(--ok);
+.pill-warm,
+.pill-warn,
+.badge-warn {
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
+  color: var(--warm);
+}
+
+.pill-danger,
+.badge-danger {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+  color: var(--danger);
 }
 
 .badge-med-skip {
   background: var(--surface);
   border-style: dashed;
+  border-color: var(--border);
   color: var(--muted);
 }
 
-.badge-danger {
-  background: var(--danger-soft);
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-  color: var(--danger);
+.badge.med-type-pill,
+.badge.chat-model-pill {
+  background: var(--surface);
+  color: var(--muted);
 }
 
-.post-dose-badge {
-  font-size: 0.72rem;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+.deal-match-row .badge {
+  white-space: normal;
+  max-width: 100%;
+}
+
+.moment-activity-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .legend-actions {
@@ -1847,14 +1930,15 @@ select:focus {
 
 .chip-btn-xs {
   min-height: 28px;
-  padding: 0.16rem 0.55rem;
-  font-size: 0.77rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.76rem;
 }
 
 @media (pointer: coarse) {
   .chip-btn-xs {
-    min-height: 36px;
-    padding: 0.28rem 0.65rem;
+    min-height: 44px;
+    padding: 0.3rem 0.68rem;
   }
 }
 
@@ -1878,8 +1962,8 @@ select:focus {
 .preset-pill {
   display: inline-flex;
   align-items: center;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  border: 1px solid var(--border);
   background: var(--surface);
   overflow: hidden;
 }

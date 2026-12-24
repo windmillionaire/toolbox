@@ -1,12 +1,12 @@
-import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=9";
-import { renderMarkdown } from "/static/markdown.js?v=9";
+import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=10";
+import { renderMarkdown } from "/static/markdown.js?v=10";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=9";
+} from "/static/offline_queue.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 
@@ -60,24 +60,59 @@ const GOAL_FILTERS = [
   ["start", "Starting"],
   ["focus", "Focus"],
   ["mood", "Mood"],
-  ["meds", "Med effects"],
+  ["meds", "Med Effects"],
   ["sleep", "Sleep"],
 ];
+
+const GOAL_SHORT_TEXT = {
+  start: "Starting",
+  focus: "Focus",
+  mood: "Mood",
+  meds: "Med Effects",
+  sleep: "Sleep",
+  custom: "General",
+};
+
+const EXPERIMENT_STATUS_TEXT = {
+  active: "Active",
+  playbook: "Playbook",
+  shelved: "Shelved",
+  archived: "Archived",
+};
+
+function titleCaseLabel(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function experimentStatusLabel(status) {
+  const key = String(status || "").trim().toLowerCase();
+  return EXPERIMENT_STATUS_TEXT[key] || titleCaseLabel(key);
+}
+
+function experimentStatusBadgeClass(status) {
+  const key = String(status || "").trim().toLowerCase();
+  if (key === "playbook") return "badge badge-ok";
+  if (key === "active") return "badge badge-accent";
+  return "badge";
+}
 
 const FOCUS_TEXT = { 1: "Low", 2: "Okay", 3: "High" };
 const MOOD_TEXT = { 1: "Low", 2: "Flat", 3: "Good" };
 const ENERGY_TEXT = { 1: "Low", 2: "Steady", 3: "Wired" };
 const MED_EVENT_TEXT = {
-  no_med: "No med",
-  took_med: "Took med",
-  kicking_in: "Kicking in",
+  no_med: "No Med",
+  took_med: "Took Med",
+  kicking_in: "Kicking In",
   peaking: "Peaking",
-  wearing_off: "Wearing off",
+  wearing_off: "Wearing Off",
   crash: "Crash",
 };
 const MED_TYPE_TEXT = {
   stimulant: "Stimulant",
-  non_stimulant: "Non-stimulant",
+  non_stimulant: "Non-Stimulant",
   antidepressant: "Antidepressant",
   mood: "Antidepressant",
   mood_anxiety: "Anxiety / Sleep",
@@ -120,19 +155,20 @@ function medButtonsFor(med) {
 function formatMedEventPill(ev) {
   const name = String(ev?.med_name || "").trim();
   const kind = String(ev?.event || "").trim().toLowerCase();
-  if (!name) return MED_EVENT_TEXT[kind] || kind;
+  if (!name) return MED_EVENT_TEXT[kind] || titleCaseLabel(kind);
   if (kind === "took_med") return `Took ${name}`;
   if (kind === "no_med") return `Skipped ${name}`;
-  if (kind === "wearing_off") return `${name} wearing off`;
-  if (kind === "crash") return `${name} crash`;
-  if (kind === "kicking_in") return `${name} kicking in`;
-  if (kind === "peaking") return `${name} peaking`;
-  return `${MED_EVENT_TEXT[kind] || kind} · ${name}`;
+  if (kind === "wearing_off") return `${name} Wearing Off`;
+  if (kind === "crash") return `${name} Crash`;
+  if (kind === "kicking_in") return `${name} Kicking In`;
+  if (kind === "peaking") return `${name} Peaking`;
+  return `${MED_EVENT_TEXT[kind] || titleCaseLabel(kind)} · ${name}`;
 }
 
 function medEventBadgeClass(kind) {
   if (kind === "no_med") return "badge badge-med-skip";
-  if (kind === "wearing_off" || kind === "crash") return "badge badge-warn";
+  if (kind === "crash") return "badge badge-danger";
+  if (kind === "wearing_off") return "badge badge-warn";
   return "badge badge-accent";
 }
 
@@ -692,7 +728,7 @@ function activeMedications() {
 
 function tagLabelFor(slug) {
   const found = (state.userTags || []).find((t) => t.slug === slug);
-  return found ? found.label : String(slug || "").replace(/_/g, " ");
+  return found ? found.label : titleCaseLabel(slug);
 }
 
 // ── Native Dialogs (§5.3 Safari closedBy Fallback + Confirm Modal) ───────────
@@ -1101,7 +1137,7 @@ async function updateOfflineBadge() {
   state.pendingCount = pending.length;
   const pill = $("offline-pill");
   if (state.pendingCount > 0) {
-    pill.textContent = `${state.pendingCount} queued`;
+    pill.textContent = `${state.pendingCount} Queued`;
     pill.hidden = false;
   } else if (state.offlineMode) {
     pill.textContent = "Offline";
@@ -1561,13 +1597,13 @@ function buildMedLoggedBadge(loggedInfo, med, { isToday = true, isSingle = false
       }
     }
     badge.className = "badge badge-ok med-logged-pill num";
-    badge.textContent = clockText ? `Took ${clockText} ✓` : isToday ? "Logged today ✓" : "Logged ✓";
+    badge.textContent = clockText ? `Took ${clockText} ✓` : isToday ? "Logged Today ✓" : "Logged ✓";
     badge.title = "Marked Took earlier";
     return badge;
   }
 
   badge.className = "badge badge-med-skip med-logged-pill";
-  badge.textContent = isToday ? "Skipped today" : "Skipped";
+  badge.textContent = isToday ? "Skipped Today" : "Skipped";
   badge.title = "Marked Skipped earlier";
   return badge;
 }
@@ -1687,7 +1723,7 @@ function renderMedControls({
       if (med.med_type) {
         const typePill = document.createElement("span");
         typePill.className = "badge med-type-pill";
-        typePill.textContent = MED_TYPE_TEXT[med.med_type] || med.med_type;
+        typePill.textContent = MED_TYPE_TEXT[med.med_type] || titleCaseLabel(med.med_type);
         titleWrap.append(typePill);
       }
       if (med._paused) {
@@ -1791,7 +1827,7 @@ function renderPulseMedControls() {
     tookAllBtn.hidden = !showTookAll;
     if (showTookAll) {
       tookAllBtn.textContent =
-        unlogged.length === actives.length ? "Took all" : `Took all (${unlogged.length})`;
+        unlogged.length === actives.length ? "Took All" : `Took All (${unlogged.length})`;
     }
   }
 }
@@ -1888,13 +1924,13 @@ function renderActiveExperiments() {
     if (exp.ready_for_verdict) {
       const b4 = document.createElement("span");
       b4.className = "badge badge-warn";
-      b4.textContent = "Ready to review";
+      b4.textContent = "Ready to Review";
       meta.append(b4);
     }
     if (hasAnyQueued) {
       const bq = document.createElement("span");
       bq.className = "badge badge-warn";
-      bq.textContent = "Queued offline";
+      bq.textContent = "Queued Offline";
       meta.append(bq);
     }
 
@@ -3494,7 +3530,7 @@ function renderTodayMoments() {
     if (item._offlineQueued) {
       const q = document.createElement("span");
       q.className = "badge badge-warn";
-      q.textContent = "Queued offline";
+      q.textContent = "Queued Offline";
       top.append(q);
     }
 
@@ -3524,8 +3560,9 @@ function renderTodayMoments() {
     }
     if (item.activity) {
       const b = document.createElement("span");
-      b.className = "badge badge-warn";
+      b.className = "badge moment-activity-badge";
       b.textContent = item.activity;
+      b.title = `Activity: ${item.activity}`;
       top.append(b);
     }
     for (const tag of item.tags || []) {
@@ -3779,7 +3816,7 @@ function renderRotateReady() {
     meta.className = "exp-meta-row";
     const b = document.createElement("span");
     b.className = "badge badge-accent";
-    b.textContent = "Shelved · ready to retest";
+    b.textContent = "Shelved · Ready to Retest";
     meta.append(b);
 
     const h = document.createElement("h2");
@@ -3840,15 +3877,11 @@ function renderPlaybookList() {
     const badges = document.createElement("div");
     badges.className = "exp-meta-row";
     const sb = document.createElement("span");
-    sb.className = exp.status === "playbook" || exp.status === "active" ? "badge badge-accent" : "badge";
+    sb.className = experimentStatusBadgeClass(exp.status);
     sb.textContent =
-      exp.status === "playbook"
-        ? "Playbook"
-        : exp.status === "shelved"
-          ? "Shelved"
-          : exp.status === "active"
-            ? `Testing · Day ${exp.elapsed_days}/${exp.target_days}`
-            : "Archived";
+      exp.status === "active"
+        ? `Testing · Day ${exp.elapsed_days}/${exp.target_days}`
+        : experimentStatusLabel(exp.status);
     const eb = document.createElement("span");
     eb.className = "badge";
     eb.textContent = effortDisplay(exp.effort || exp.lift);
@@ -4031,15 +4064,15 @@ function renderDealtCards(meta) {
     const badges = document.createElement("div");
     badges.className = "exp-meta-row";
     const effB = document.createElement("span");
-    effB.className = "badge badge-accent";
+    effB.className = "badge";
     effB.textContent = effortDisplay(item.effort);
     const goalB = document.createElement("span");
     goalB.className = "badge";
-    goalB.textContent = meta.goals?.[item.goal]?.short || item.goal;
+    goalB.textContent = GOAL_SHORT_TEXT[item.goal] || meta.goals?.[item.goal]?.short || titleCaseLabel(item.goal);
     badges.append(effB, goalB);
     if (item.is_custom) {
       const srcB = document.createElement("span");
-      srcB.className = "badge badge-warn";
+      srcB.className = "badge badge-accent";
       srcB.textContent = item.source === "advisor" || item.source === "research" ? "Advisor" : "Custom";
       badges.append(srcB);
     }
@@ -4131,8 +4164,8 @@ async function loadFullCatalog() {
       right.className = "med-list-actions";
       if (item.user_status) {
         const b = document.createElement("span");
-        b.className = "badge";
-        b.textContent = item.user_status;
+        b.className = experimentStatusBadgeClass(item.user_status);
+        b.textContent = experimentStatusLabel(item.user_status);
         right.append(b);
       } else {
         const btn = document.createElement("button");
@@ -4289,7 +4322,7 @@ function renderCrashFingerprint(cfp) {
   topRow.className = "exp-meta-row";
   const badge = document.createElement("span");
   badge.className = "badge badge-warn";
-  badge.textContent = "Crash / wear-off fingerprint";
+  badge.textContent = "Crash / Wear-Off Fingerprint";
   topRow.append(badge);
   if (cfp.typical_clock_window) {
     const cw = document.createElement("span");
@@ -4300,7 +4333,7 @@ function renderCrashFingerprint(cfp) {
   if (cfp.typical_post_dose_window) {
     const pdw = document.createElement("span");
     pdw.className = "badge num";
-    pdw.textContent = `${cfp.typical_post_dose_window} post-dose`;
+    pdw.textContent = `${cfp.typical_post_dose_window} Post-Dose`;
     topRow.append(pdw);
   }
   const viewDropsBtn = document.createElement("button");
@@ -4646,7 +4679,7 @@ function renderMedComparison(mc, series = []) {
       if (bm.med_type_label || bm.med_type) {
         const pill = document.createElement("span");
         pill.className = "badge med-type-pill";
-        pill.textContent = bm.med_type_label || MED_TYPE_TEXT[bm.med_type] || bm.med_type;
+        pill.textContent = MED_TYPE_TEXT[bm.med_type] || bm.med_type_label || titleCaseLabel(bm.med_type);
         head.append(pill);
       }
       card.append(head);
@@ -5643,7 +5676,7 @@ function buildProposalCard(pr) {
   actions.className = "proposal-actions";
   if (pr.status === "applied") {
     const b = document.createElement("span");
-    b.className = "badge badge-accent";
+    b.className = "badge badge-ok";
     b.textContent = "Applied";
     actions.append(b);
   } else if (pr.status === "dismissed") {

@@ -6,7 +6,7 @@ GOALS: dict[str, dict[str, str]] = {
     "start": {"label": "Task initiation", "short": "Starting"},
     "focus": {"label": "Sustained focus", "short": "Focus"},
     "mood": {"label": "Mood & steadiness", "short": "Mood"},
-    "meds": {"label": "Medication feel", "short": "Med effects"},
+    "meds": {"label": "Medication feel", "short": "Med Effects"},
     "sleep": {"label": "Sleep & mornings", "short": "Sleep"},
 }
 

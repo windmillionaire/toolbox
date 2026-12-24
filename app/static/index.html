@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <link rel="stylesheet" href="/static/styles.css?v=10">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -256,7 +256,7 @@
                   <legend class="legend-row">
                     <span><span id="pulse-med-legend-label">Medication</span> <span id="active-med-hint" class="muted normal-weight tiny"></span></span>
                     <span class="legend-actions">
-                      <button type="button" id="took-all-meds-btn" class="chip-btn chip-btn-xs" hidden>Took all</button>
+                      <button type="button" id="took-all-meds-btn" class="chip-btn chip-btn-xs" hidden>Took All</button>
                       <button type="button" id="jump-meds-btn" class="inline-link-btn">Manage meds</button>
                     </span>
                   </legend>
@@ -378,7 +378,7 @@
                       data-form-type="other"
                     >
                     <button type="button" id="today-jump-btn" class="inline-link-btn" hidden>Back to today</button>
-                    <button type="button" id="timeline-filter-toggle-btn" class="chip-btn chip-btn-xs" aria-expanded="false">Search &amp; filter</button>
+                    <button type="button" id="timeline-filter-toggle-btn" class="chip-btn chip-btn-xs" aria-expanded="false">Search &amp; Filter</button>
                   </div>
                   <span id="coverage-sub" class="muted tiny"></span>
                 </div>
@@ -409,7 +409,7 @@
                   </select>
                 </div>
                 <div id="timeline-quick-filters" class="chip-row compact-chips">
-                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="crash" aria-pressed="false">Crash / Wear-off</button>
+                  <button type="button" class="chip-btn chip-btn-xs" data-tfilter="crash" aria-pressed="false">Crash / Wear-Off</button>
                   <button type="button" class="chip-btn chip-btn-xs" data-tfilter="low_focus" aria-pressed="false">Low Focus</button>
                   <button type="button" class="chip-btn chip-btn-xs" data-tfilter="low_mood" aria-pressed="false">Low Mood</button>
                   <button type="button" class="chip-btn chip-btn-xs" data-tfilter="morning" aria-pressed="false">Morning</button>
@@ -541,7 +541,7 @@
                   <select id="chart-exp-overlay-select" class="select-sm" aria-label="Overlay experiment on trend chart">
                     <option value="">Overlay experiment…</option>
                   </select>
-                  <button type="button" id="chart-energy-toggle" class="chip-btn" aria-pressed="false">+ Energy line</button>
+                  <button type="button" id="chart-energy-toggle" class="chip-btn" aria-pressed="false">+ Energy Line</button>
                 </div>
               </div>
               <div id="trend-chart-wrap" class="chart-wrap"></div>
@@ -1152,6 +1152,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=9"></script>
+  <script type="module" src="/static/app.js?v=10"></script>
 </body>
 </html>

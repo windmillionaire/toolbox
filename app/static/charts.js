@@ -292,27 +292,27 @@ export function renderTrendChart(
       const names = Array.isArray(pt.med_names_taken) ? pt.med_names_taken.filter(Boolean) : [];
       if (names.length) {
         const joined = names.join(" + ");
-        mb.textContent = joined.length > 28 ? `${names.length} meds` : joined;
+        mb.textContent = joined.length > 28 ? `${names.length} Meds` : joined;
         mb.title = joined;
       } else {
-        mb.textContent = pt.med_status === "half" ? "Half med" : "Med day";
+        mb.textContent = pt.med_status === "half" ? "Half Med" : "Med Day";
       }
       head.append(mb);
     } else if (pt.med_status === "none") {
       const mb = document.createElement("span");
       mb.className = "badge";
-      mb.textContent = "No med";
+      mb.textContent = "No Med";
       head.append(mb);
     }
     if (pt.has_crash) {
       const cb = document.createElement("span");
       cb.className = "badge badge-danger";
-      cb.textContent = pt.crash_count > 1 ? `${pt.crash_count} crashes` : "Crash";
+      cb.textContent = pt.crash_count > 1 ? `${pt.crash_count} Crashes` : "Crash";
       head.append(cb);
     } else if (pt.has_wear_off) {
       const wb = document.createElement("span");
       wb.className = "badge badge-warn";
-      wb.textContent = "Wear-off";
+      wb.textContent = "Wear-Off";
       head.append(wb);
     }
     tooltip.append(head);
@@ -689,8 +689,8 @@ export function renderPostDoseChart(
     title.textContent = `${b.label} post-dose`;
     head.append(title);
     const cnt = document.createElement("span");
-    cnt.className = "badge";
-    cnt.textContent = `${b.count} ${b.count === 1 ? "entry" : "entries"}`;
+    cnt.className = "badge num";
+    cnt.textContent = `${b.count} ${b.count === 1 ? "Entry" : "Entries"}`;
     head.append(cnt);
     tooltip.append(head);
 
