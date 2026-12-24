@@ -44,7 +44,7 @@ and Docker works great.
 | :--- | :--- | :--- | :--- |
 | **Home server / mini PC / spare Linux box** *(always on + free Cloudflare Tunnel)* | **~$0/mo** *(~$1–$3/mo electricity + ~$10/yr domain)* | Always instant (zero wake delay), no cloud console, full hardware control, zero inbound router ports with Cloudflare Tunnel. | Depends on home internet/power; you keep one small machine running. |
 | **Always-on small cloud VPS** *(e.g. Hetzner, DigitalOcean, Linode — 4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Always instant, reliable uptime, simplest remote setup — no sleep/wake layer needed. | Flat monthly VM bill even when idle. |
-| **On-demand GCE VM + external [`wake-hub`](https://github.com/windmillionaire/wake-hub) portal & Worker** | **~$2–$8/mo** *(+ ~$10/yr domain)* | VM auto-stops after ~45 min idle so you only pay for disk (~$1.70–$4/mo) + active study hours; Cloud Run and Cloudflare Worker stay in free tiers. | ~25-second wake screen when asleep; maintained separately from Study Studio (GCP VM + IAM + Cloud Run + Cloudflare Worker). |
+| **On-demand GCE VM + built-in [Toolbox Wake Portal](../../../docs/WAKE_PORTAL.md) & Worker** | **~$2–$8/mo** *(+ ~$10/yr domain)* | VM auto-stops after ~45 min idle so you only pay for disk (~$1.70–$4/mo) + active study hours; Cloud Run and Cloudflare Worker stay in free tiers. | ~25-second wake screen when asleep; optional GCP Cloud Run + Cloudflare Worker setup included in this monorepo. |
 
 > **What `./setup.sh --agent` automates today:** The agent-assisted installer
 > automates everything **on the host machine itself** (whether at home or on a

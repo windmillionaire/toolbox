@@ -10,7 +10,7 @@ before reporting an issue.
 
 Do not disclose suspected vulnerabilities in a public issue, discussion, or
 pull request. Use GitHub's
-[private vulnerability reporting](https://github.com/windmillionaire/study-studio/security/advisories/new).
+[private vulnerability reporting](https://github.com/windmillionaire/toolbox/security/advisories/new).
 
 Include the affected commit or version, likely impact, reproduction steps,
 relevant configuration, and a sanitized proof of concept when practical. Do not

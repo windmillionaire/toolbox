@@ -46,7 +46,7 @@ Study Studio does **not** need a GPU — any Linux machine with **4 GB+ RAM** an
 | :--- | :--- | :--- |
 | **Spare home computer / mini PC** + free Cloudflare Tunnel | **~$0/mo** *(~$1–$3/mo power + ~$10/yr domain)* | Always instant, zero cloud billing, no router port forwarding. |
 | **Always-on small cloud VPS** *(4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Simplest remote hosting, always instant. |
-| **On-demand GCE VM + [`wake-hub`](https://github.com/windmillionaire/wake-hub)** *(optional)* | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after idle; wakes in ~25s on sign-in. |
+| **On-demand GCE VM + built-in [Toolbox Wake Portal](../../docs/WAKE_PORTAL.md)** *(optional)* | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after idle; wakes in ~25s on sign-in. |
 
 - **AI usage cost:** If you already have **Google AI Ultra**, its monthly Google AI Studio developer credits typically cover a whole household at **$0 incremental cost**. Without Ultra (pay-as-you-go Gemini API), expect roughly **~$0.02–$0.15 per study session** (~$5–$20/mo for active family use), with optional per-member monthly token caps and an admin Usage view.
 - See [documentation/HOSTING_AND_COSTS.md](documentation/HOSTING_AND_COSTS.md) for the full breakdown and remote-VM setup notes.
@@ -59,8 +59,9 @@ If you use a local desktop or IDE AI assistant with tool execution (Claude, Code
 
 ```text
 Help me install and configure Study Studio on this machine. Clone
-https://github.com/windmillionaire/study-studio into a local folder, read
-documentation/INSTALL_WITH_AI.md, and follow the Assistant Playbook to walk me
+https://github.com/windmillionaire/toolbox into a local folder, read
+AGENTS.md and docs/INSTALL_WITH_AI.md (or apps/study-studio/documentation/INSTALL_WITH_AI.md
+for standalone Study Studio), and follow the Assistant Playbook to walk me
 through setup. Never ask me to paste API keys, secrets, or OAuth credentials in
 chat.
 ```
@@ -79,9 +80,11 @@ How it works:
 Prefer running setup directly in a terminal? On Linux, macOS, or Windows WSL2 with Python 3.12+ and Docker installed:
 
 ```bash
-git clone https://github.com/windmillionaire/study-studio.git
-cd study-studio
-./setup.sh
+git clone https://github.com/windmillionaire/toolbox.git
+cd toolbox
+./setup.sh                # Unified Toolbox installer (select `study` or multiple apps)
+# Or run Study Studio's standalone installer directly:
+# cd apps/study-studio && ./setup.sh
 ```
 
 Day-to-day operator commands:
@@ -107,7 +110,7 @@ Study Studio is designed for **private personal or family self-hosting** (there 
 
 ### Optional Companion: Cloud VM Sleep/Wake & Live Allowlists
 
-On an always-on home server, mini PC, or VPS, you only need Study Studio itself (plus Cloudflare Tunnel or another reverse proxy for HTTPS). If you host Study Studio (and optionally other apps) on an on-demand GCE VM that sleeps when idle and wakes on Google Sign-In, pair it with a separate wake-portal companion such as [wake-hub](https://github.com/windmillionaire/wake-hub) and point `ALLOWLIST_FILE` in `.env` at the synced allowlist JSON (`{"admins": [...], "members": [...]}`) so user/role updates reload live without restarting `study-studio.service`.
+On an always-on home server, mini PC, or VPS, you only need Study Studio itself (plus Cloudflare Tunnel or another reverse proxy for HTTPS). If you host Study Studio (and optionally other apps) on an on-demand GCE VM that sleeps when idle and wakes on Google Sign-In, enable the built-in [Toolbox Wake Portal](../../docs/WAKE_PORTAL.md) and point `ALLOWLIST_FILE` in `.env` at the synced allowlist JSON (`{"admins": [...], "members": [...]}`) so user/role updates reload live without restarting `study-studio.service`.
 
 ## Development & Verification
 
@@ -137,7 +140,7 @@ Run checks and restart `study-studio.service` after local code updates (and opti
 
 This is a personal/family project shared publicly because it turned out nicely and there's no reason to keep it private. Maintenance is best-effort and I am not accepting pull requests:
 
-- **Found a bug or hit a snag?** Please open a [GitHub issue](https://github.com/windmillionaire/study-studio/issues).
+- **Found a bug or hit a snag?** Please open a [GitHub issue](https://github.com/windmillionaire/toolbox/issues).
 - **Want to add features or tailor it for your own setup?** Feel free to fork the repo and customize it however you like (MIT licensed).
 
 ## Security

@@ -58,8 +58,9 @@ Open a fresh conversation in your local desktop or IDE AI assistant and paste:
 
 ```text
 Help me install and configure Study Studio on this machine. Clone
-https://github.com/windmillionaire/study-studio into a local folder, read
-documentation/INSTALL_WITH_AI.md, and follow the Assistant Playbook to walk me
+https://github.com/windmillionaire/toolbox into a local folder, read
+AGENTS.md and docs/INSTALL_WITH_AI.md (or apps/study-studio/documentation/INSTALL_WITH_AI.md
+for standalone Study Studio), and follow the Assistant Playbook to walk me
 through setup. Never ask me to paste API keys, secrets, or OAuth credentials in
 chat.
 ```
@@ -174,10 +175,10 @@ Other supported optional non-secret fields:
   ./setup.sh --agent build-image --json
   ```
 
-## Optional Companion: Cloud VM Sleep/Wake (`wake-hub`)
+## Optional Companion: Cloud VM Sleep/Wake (Toolbox Wake Portal)
 
 If you run Study Studio on an always-on home server, mini PC, or VPS, you do not
 need a sleep/wake layer. If you host Study Studio (and optionally other apps) on
-a GCE VM that auto-stops when idle, pair it with a separate wake-portal project
-such as [wake-hub](https://github.com/windmillionaire/wake-hub) and set `ALLOWLIST_FILE` in `.env` to reload allowlist JSON
-changes automatically without restarting Study Studio.
+a GCE VM that auto-stops when idle, enable the built-in [Toolbox Wake Portal](../../../docs/WAKE_PORTAL.md)
+and set `ALLOWLIST_FILE` in `.env` to reload allowlist JSON changes automatically
+without restarting Study Studio.
