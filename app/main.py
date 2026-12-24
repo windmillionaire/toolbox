@@ -1,24 +1,27 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
+import io
 import json
 import logging
 import re
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent_runner import DockerAgyRunner
 from app.analytics import build_daily_series, build_doctor_summary, compute_dashboard
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
-from app.config import Settings, load_settings
+from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
+from app.extractor import EXT_TO_MIME, GeminiMedExtractor, MedExtractionError
 from app.parsers import (
     extract_pdf_text,
     infer_local_datetime,
@@ -26,6 +29,7 @@ from app.parsers import (
     sanitize_parsed_payload,
 )
 from app.prompts import (
+    StreamingProposalSanitizer,
     build_advisor_prompt,
     build_omni_parse_prompt,
     build_weekly_review_prompt,
@@ -480,15 +484,21 @@ def _sse_event(payload: dict[str, Any]) -> str:
 # ── App Factory ───────────────────────────────────────────────────────────────
 
 
-def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner | None = None) -> FastAPI:
+def create_health_app(
+    settings: Settings | None = None,
+    runner: DockerAgyRunner | None = None,
+    med_extractor: Any = None,
+) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     agy = runner or DockerAgyRunner(cfg)
+    extractor = med_extractor or GeminiMedExtractor(cfg)
 
     app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy
+    app.state.med_extractor = extractor
     signer = TokenSigner(cfg.app_secret_key)
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -570,6 +580,13 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                 email=user["email"], name=user["name"], picture=user["picture"], role=effective_role
             )
         _touch_activity(cfg)
+        suite = get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="health",
+        )
+        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "authenticated": True,
             "user": {
@@ -580,6 +597,7 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                 "role": user["role"],
             },
             "config": public_cfg,
+            "suite": suite,
         }
 
     @app.post("/api/auth/google")
@@ -629,9 +647,9 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
         return {"ok": True, **counts}
 
     @app.post("/api/sample/clear")
-    def clear_sample(user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
-        db.clear_user_health_data(user["id"])
-        return {"ok": True}
+    def clear_sample(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        removed = db.clear_sample_data(user["id"])
+        return {"ok": True, "removed": removed}
 
     @app.get("/api/dashboard")
     def get_dashboard(
@@ -678,6 +696,141 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
             checkins=db.list_intervention_checkins(uid),
             days=days,
         )
+
+    @app.get("/api/export")
+    def export_user_data(
+        format: str = Query(default="json"),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> Response:
+        fmt = (format or "json").strip().lower()
+        if fmt not in {"json", "csv"}:
+            raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
+        uid = user["id"]
+        now_utc = datetime.now(UTC).replace(microsecond=0)
+        today_str = now_utc.strftime("%Y-%m-%d")
+        exported_at = now_utc.isoformat().replace("+00:00", "Z")
+        headers = {
+            "Content-Disposition": f'attachment; filename="health-export-{today_str}.{fmt}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+
+        entries = db.list_entries(uid, limit=2000)
+        vitals = db.list_vitals(uid, limit=3000)
+
+        if fmt == "json":
+            payload = {
+                "schema_version": 1,
+                "app": "health",
+                "exported_at": exported_at,
+                "user": {"id": uid, "email": user["email"]},
+                "data": {
+                    "profile": db.get_profile(uid),
+                    "entries": entries,
+                    "vitals": vitals,
+                    "meds": db.list_meds(uid),
+                    "med_events": db.list_med_events(uid, limit=2000),
+                    "labs": db.list_labs(uid, limit=1000),
+                    "interventions": db.list_interventions(uid),
+                    "intervention_checkins": db.list_intervention_checkins(uid),
+                    "weekly_reviews": db.list_weekly_reviews(uid, limit=100),
+                },
+            }
+            return JSONResponse(content=payload, headers=headers)
+
+        # Tabular CSV combining user entries & vitals (newest first)
+        csv_fields = [
+            "record_kind",
+            "id",
+            "local_date",
+            "timestamp",
+            "type",
+            "title",
+            "tags",
+            "kcal",
+            "protein_g",
+            "fiber_g",
+            "sodium_mg",
+            "duration_min",
+            "caffeine_mg",
+            "std_drinks",
+            "weight_lb",
+            "systolic",
+            "diastolic",
+            "pulse",
+            "sleep_hours",
+            "sleep_quality",
+            "energy",
+            "mood",
+            "stress",
+            "notes",
+        ]
+        rows: list[dict[str, Any]] = []
+        for e in entries:
+            m = e.get("metrics") or {}
+            rows.append(
+                {
+                    "record_kind": "entry",
+                    "id": e["id"],
+                    "local_date": e["local_date"],
+                    "timestamp": e.get("occurred_at") or e["local_date"],
+                    "type": e["entry_type"],
+                    "title": e["title"],
+                    "tags": ",".join(e.get("tags") or []),
+                    "kcal": m.get("kcal", ""),
+                    "protein_g": m.get("protein_g", ""),
+                    "fiber_g": m.get("fiber_g", ""),
+                    "sodium_mg": m.get("sodium_mg", ""),
+                    "duration_min": m.get("duration_min", ""),
+                    "caffeine_mg": m.get("caffeine_mg", ""),
+                    "std_drinks": m.get("std_drinks", ""),
+                    "weight_lb": "",
+                    "systolic": "",
+                    "diastolic": "",
+                    "pulse": "",
+                    "sleep_hours": "",
+                    "sleep_quality": "",
+                    "energy": "",
+                    "mood": "",
+                    "stress": "",
+                    "notes": e.get("notes", ""),
+                }
+            )
+        for v in vitals:
+            rows.append(
+                {
+                    "record_kind": "vital",
+                    "id": v["id"],
+                    "local_date": v["local_date"],
+                    "timestamp": v.get("recorded_at") or v["local_date"],
+                    "type": v["vital_type"],
+                    "title": "",
+                    "tags": "",
+                    "kcal": "",
+                    "protein_g": "",
+                    "fiber_g": "",
+                    "sodium_mg": "",
+                    "duration_min": "",
+                    "caffeine_mg": "",
+                    "std_drinks": "",
+                    "weight_lb": "" if v.get("weight_lb") is None else v["weight_lb"],
+                    "systolic": "" if v.get("systolic") is None else v["systolic"],
+                    "diastolic": "" if v.get("diastolic") is None else v["diastolic"],
+                    "pulse": "" if v.get("pulse") is None else v["pulse"],
+                    "sleep_hours": "" if v.get("sleep_hours") is None else v["sleep_hours"],
+                    "sleep_quality": "" if v.get("sleep_quality") is None else v["sleep_quality"],
+                    "energy": "" if v.get("energy") is None else v["energy"],
+                    "mood": "" if v.get("mood") is None else v["mood"],
+                    "stress": "" if v.get("stress") is None else v["stress"],
+                    "notes": v.get("notes", ""),
+                }
+            )
+        rows.sort(key=lambda r: str(r["timestamp"]), reverse=True)
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=csv_fields)
+        writer.writeheader()
+        writer.writerows(rows)
+        return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 
     # ── Omni-Log (Text + Screenshot / Lab PDF + Offline Queue Sync) ───────────
 
@@ -988,6 +1141,54 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
     def create_med(req: MedCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         return db.create_med(user["id"], req.model_dump())
 
+    @app.post("/api/meds/extract")
+    async def extract_med_from_photo(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes = b""
+        mime_type = ""
+        if file is not None and (file.filename or file.content_type):
+            file_bytes = await file.read()
+            if len(file_bytes) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=400, detail="Photo exceeds 12 MB limit.")
+            ext = Path(file.filename or "").suffix.lower()
+            raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
+            if raw_ct and raw_ct != "application/octet-stream":
+                mime_type = raw_ct
+            elif ext in EXT_TO_MIME:
+                mime_type = EXT_TO_MIME[ext]
+        if not file_bytes and not text.strip():
+            raise HTTPException(status_code=400, detail="Attach/paste a bottle photo or label text first.")
+
+        auth_mode = agy.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        try:
+            res = await asyncio.to_thread(
+                extractor.extract,
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                snippet_text=text,
+            )
+        except MedExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if res.get("usage"):
+            db.record_usage(
+                user["id"],
+                workflow="med_extract",
+                model=str(res.get("model") or "gemini-helium"),
+                auth_mode="api_key",
+                usage=res.get("usage"),
+            )
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
+
     @app.patch("/api/meds/{med_id}")
     def update_med(
         med_id: str, req: MedUpdateRequest, user: dict[str, Any] = Depends(_current_user)
@@ -1223,6 +1424,7 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
         turn_id = new_id("trn")
 
         async def _stream():
+            sanitizer = StreamingProposalSanitizer("health-proposal")
             async for ev in agy.run_turn(
                 scope_key=uid,
                 turn_id=turn_id,
@@ -1234,7 +1436,12 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                 model=model,
                 effort=effort,
             ):
-                if ev["type"] == "done":
+                if ev["type"] == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield _sse_event({"type": "delta", "content": safe_content})
+                    if prop_ev:
+                        yield _sse_event({"type": "proposal_building", **prop_ev})
+                elif ev["type"] == "done":
                     clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
                     msg = db.add_message(
                         uid,
@@ -1383,6 +1590,7 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
         turn_id = new_id("wrev")
 
         async def _stream():
+            sanitizer = StreamingProposalSanitizer("health-proposal")
             async for ev in agy.run_turn(
                 scope_key=f"{uid}:review",
                 turn_id=turn_id,
@@ -1393,7 +1601,12 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                 model=model,
                 effort=effort,
             ):
-                if ev["type"] == "done":
+                if ev["type"] == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield _sse_event({"type": "delta", "content": safe_content})
+                    if prop_ev:
+                        yield _sse_event({"type": "proposal_building", **prop_ev})
+                elif ev["type"] == "done":
                     clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
                     review = db.create_weekly_review(
                         uid,
@@ -1403,8 +1616,10 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                     )
                     # If the review emitted proposals, attach them to a thread so they can be 1-click applied!
                     saved_props = []
+                    proposal_thread_id = ""
                     if raw_proposals:
                         th = db.create_thread(uid, f"Weekly Review ({dashboard['today']})")
+                        proposal_thread_id = th["id"]
                         msg = db.add_message(
                             uid, th["id"], role="assistant", content=clean_md, model=str(ev.get("model") or model)
                         )
@@ -1416,7 +1631,14 @@ def create_health_app(settings: Settings | None = None, runner: DockerAgyRunner 
                         auth_mode=str(ev.get("auth_mode") or auth_mode),
                         usage=ev.get("usage"),
                     )
-                    yield _sse_event({"type": "done", "review": review, "proposals": saved_props})
+                    yield _sse_event(
+                        {
+                            "type": "done",
+                            "review": review,
+                            "proposals": saved_props,
+                            "proposal_thread_id": proposal_thread_id,
+                        }
+                    )
                 else:
                     yield _sse_event(ev)
 

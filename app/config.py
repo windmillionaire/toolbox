@@ -3,14 +3,126 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 logger = logging.getLogger("health_tracker.config")
+
+_SUITE_APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+KNOWN_SUITE_APPS: dict[str, dict[str, Any]] = {
+    "focus":     {"name": "Focus",     "color_light": "#4a3b96", "color_dark": "#a89cf2", "order": 1},
+    "health":    {"name": "Health",    "color_light": "#11645c", "color_dark": "#5cd3c5", "order": 2},
+    "portfolio": {"name": "Portfolio", "color_light": "#1e663b", "color_dark": "#6ed494", "order": 3},
+    "spending":  {"name": "Spending",  "color_light": "#7d2e5c", "color_dark": "#e38ec0", "order": 4},
+    "study":     {"name": "Study",     "color_light": "#1e4e79", "color_dark": "#6cb2eb", "order": 5},
+    "travel":    {"name": "Travel",    "color_light": "#a84624", "color_dark": "#f09471", "order": 6},
+}
+
+
+def derive_suite_app_url(wake_origin: str, app_key: str) -> str:
+    """Derive https://<app_key>.<base-domain> from WAKE_ORIGIN (replacing leading 'wake.').
+
+    Returns empty string if wake_origin is unset or does not start with 'wake.' host label.
+    """
+    clean = (wake_origin or "").strip().rstrip("/")
+    key = (app_key or "").strip().lower()
+    if not clean or not _SUITE_APP_KEY_RE.match(key):
+        return ""
+    parsed = urlsplit(clean)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower()
+    if not host.startswith("wake."):
+        return ""
+    base_domain = host[len("wake.") :]
+    if not base_domain or "." not in base_domain:
+        return ""
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{key}.{base_domain}{port}"
+
+
+def get_suite_apps_for_user(
+    email: str,
+    allowlist_file: Path | str | None,
+    wake_origin: str,
+    current_app_key: str,
+) -> dict[str, Any]:
+    """Scan sibling allowlist JSONs and return only apps the user is authorized to open."""
+    clean_wake = (wake_origin or "").strip().rstrip("/")
+    norm_email = (email or "").strip().lower()
+    cur_key = (current_app_key or "").strip().lower()
+    empty = {"suite_apps": [], "wake_origin": clean_wake, "is_admin": False}
+    if not norm_email or not allowlist_file:
+        return empty
+
+    allowlist_dir = Path(allowlist_file).expanduser().parent
+    if not allowlist_dir.is_dir():
+        return empty
+
+    try:
+        candidates = sorted(allowlist_dir.glob("*.json"))
+    except OSError:
+        return empty
+
+    apps: list[dict[str, Any]] = []
+    is_admin = False
+    for path in candidates:
+        if path.name.startswith("."):
+            continue
+        key = path.stem.lower()
+        if not _SUITE_APP_KEY_RE.match(key):
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+
+        admins = {str(e).strip().lower() for e in (doc.get("admins") or []) if str(e).strip()}
+        members = {str(e).strip().lower() for e in (doc.get("members") or []) if str(e).strip()}
+        if norm_email not in admins and norm_email not in members:
+            continue
+
+        role = "admin" if norm_email in admins else "member"
+        if role == "admin":
+            is_admin = True
+
+        url = derive_suite_app_url(clean_wake, key)
+        if not url:
+            continue
+
+        meta = KNOWN_SUITE_APPS.get(key)
+        apps.append(
+            {
+                "key": key,
+                "name": meta["name"] if meta else key.replace("-", " ").title(),
+                "url": url,
+                "color_light": meta["color_light"] if meta else "#5c626b",
+                "color_dark": meta["color_dark"] if meta else "#9aa3b2",
+                "current": key == cur_key,
+                "role": role,
+                "_sort": (meta["order"] if meta else 999, key),
+            }
+        )
+
+    apps.sort(key=lambda item: item["_sort"])
+    for item in apps:
+        item.pop("_sort", None)
+
+    return {
+        "suite_apps": apps,
+        "wake_origin": clean_wake,
+        "is_admin": is_admin,
+    }
 
 
 class _AllowlistCache:

@@ -489,3 +489,597 @@ def test_lab_prompt_sanitization_aliases_upsert_and_doctor_summary(tmp_path: Pat
     assert "(ref >60)" in doc["markdown"]
     assert "Non-fasting sample" in doc["markdown"]
     assert "Rapid Antigen Test**: Neg" in doc["markdown"]
+
+
+def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
+    from app.config import derive_suite_app_url, get_suite_apps_for_user
+
+    assert derive_suite_app_url("https://wake.example.com", "health") == "https://health.example.com"
+    assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
+    assert derive_suite_app_url("https://other.example.com", "health") == ""
+    assert derive_suite_app_url("https://wake.example.com", "BAD KEY!") == ""
+
+    allow_dir = tmp_path / "allowlists"
+    allow_dir.mkdir()
+    (allow_dir / "health.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["member@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "focus.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "study.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["member@example.com"]}),
+        encoding="utf-8",
+    )
+    (allow_dir / "travel.json").write_text(
+        json.dumps({"admins": ["someone-else@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / ".hidden.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (allow_dir / "broken.json").write_text("{not valid json", encoding="utf-8")
+
+    admin_suite = get_suite_apps_for_user(
+        email="admin@example.com",
+        allowlist_file=allow_dir / "health.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="health",
+    )
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "health", "study"]
+    assert admin_suite["is_admin"] is True
+    assert admin_suite["wake_origin"] == "https://wake.example.com"
+    assert next(a for a in admin_suite["suite_apps"] if a["key"] == "health")["current"] is True
+    assert next(a for a in admin_suite["suite_apps"] if a["key"] == "focus")["current"] is False
+
+    member_suite = get_suite_apps_for_user(
+        email="member@example.com",
+        allowlist_file=allow_dir / "health.json",
+        wake_origin="https://wake.example.com",
+        current_app_key="health",
+    )
+    assert [a["key"] for a in member_suite["suite_apps"]] == ["health", "study"]
+    assert member_suite["is_admin"] is False
+
+    # HTTP /api/auth/me: unauthenticated MUST NOT expose suite; authenticated MUST expose authorized suite
+    app = create_health_app(make_settings(tmp_path, allowlist_path=allow_dir / "health.json"), runner=FakeRunner())
+    anon_client = TestClient(app)
+    anon_me = anon_client.get("/api/auth/me").json()
+    assert anon_me["authenticated"] is False
+    assert "suite" not in anon_me
+
+    member_client = TestClient(app)
+    _login(member_client, "member@example.com")
+    mem_me = member_client.get("/api/auth/me").json()
+    assert mem_me["authenticated"] is True
+    assert [a["key"] for a in mem_me["suite"]["suite_apps"]] == ["health", "study"]
+    assert mem_me["suite"]["is_admin"] is False
+    assert mem_me["suite"]["wake_origin"] == "https://wake.example.com"
+
+
+def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
+    from app.prompts import StreamingProposalSanitizer
+
+    # 1. Unit tests: incremental chunk & cumulative snapshot zero-flicker + non-proposal preservation
+    inc = StreamingProposalSanitizer("health-proposal")
+    sample_stream = [
+        "Great progress! ",
+        "```py",
+        "thon\nprint(1)\n```\n",
+        "Try this next:\n",
+        "`",
+        "``",
+        "health-p",
+        "roposal\n",
+        '{"action":"start_experiment","title":"Earlier dinner","summary":"Before 7:30 PM","payload":{}}\n',
+        "```",
+        "\nLet me know!",
+    ]
+    out_chunks: list[str] = []
+    prop_events: list[dict[str, Any]] = []
+    for piece in sample_stream:
+        delta, pev = inc.feed_chunk(piece)
+        out_chunks.append(delta)
+        if pev:
+            prop_events.append(pev)
+        # Never expose partial opening fence or raw proposal JSON in incremental deltas
+        assert "health-proposal" not in delta
+        assert "start_experiment" not in delta
+    out_chunks.append(inc.flush_chunk())
+    full_safe = "".join(out_chunks)
+    assert "```python\nprint(1)\n```" in full_safe
+    assert "Great progress!" in full_safe
+    assert "Let me know!" in full_safe
+    assert "health-proposal" not in full_safe
+    assert any("Earlier dinner" in (ev.get("titles") or []) for ev in prop_events)
+
+    # Cumulative snapshot mode
+    snap = StreamingProposalSanitizer("health-proposal")
+    s1, p1 = snap.feed_snapshot("Hello `")
+    assert s1 == "Hello "
+    assert p1 is None
+    s2, p2 = snap.feed_snapshot("Hello ```health-p")
+    assert s2 == "Hello "
+    assert p2 is not None and p2["building"] is True
+    s3, p3 = snap.feed_snapshot('Hello ```health-proposal\n{"title":"Cut late coffee","action":"start_experiment"}')
+    assert s3 == "Hello "
+    assert p3 is not None and p3["titles"] == ["Cut late coffee"]
+
+    # False-positive partial prefix (```health-plan) flips building back to False cleanly
+    snap_fp = StreamingProposalSanitizer("health-proposal")
+    _, fp1 = snap_fp.feed_snapshot("Note ```health-p")
+    assert fp1 is not None and fp1["building"] is True
+    fp_text, fp2 = snap_fp.feed_snapshot("Note ```health-plan\nwalk daily\n```")
+    assert "```health-plan" in fp_text
+    assert fp2 is not None and fp2["building"] is False and fp2["count"] == 0
+
+    # Verify collapsed desktop grid uses single minmax(0, 1fr) track (never 0px 0px collapse bug)
+    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert ".workspace-layout.advisor-collapsed {\n  grid-template-columns: minmax(0, 1fr);\n}" in styles_css
+
+    # 2. Integration SSE zero-leak on BOTH Advisor Chat AND Weekly Review
+    class ChunkedFakeRunner(FakeRunner):
+        async def run_turn(self, **kwargs: Any):
+            self.turn_calls.append(kwargs)
+            parts = [
+                "Sleep looks better on walk days.\n\n",
+                "`",
+                "``health-pro",
+                "posal\n",
+                '{"action":"start_experiment","title":"Evening 20m walk","summary":"Walk after dinner",',
+                '"payload":{"title":"Evening 20m walk","rule_text":"Walk 20 min","target_metric":"sleep_hours","target_direction":"higher","duration_days":14}}\n',
+                "```",
+            ]
+            acc = ""
+            for p in parts:
+                acc += p
+                yield {"type": "delta", "content": acc}
+            yield {
+                "type": "done",
+                "content": acc,
+                "conversation_id": "conv_chunked_1",
+                "usage": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0},
+                "steps": [],
+                "model": "gemini-4-neon-medium",
+                "auth_mode": "subscription",
+                "duration_seconds": 0.9,
+            }
+
+    app = create_health_app(make_settings(tmp_path), runner=ChunkedFakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    def _parse_sse(raw_text: str) -> list[dict[str, Any]]:
+        events = []
+        for frame in raw_text.split("\n\n"):
+            frame = frame.strip()
+            if frame.startswith("data:"):
+                events.append(json.loads(frame[5:].strip()))
+        return events
+
+    # Advisor chat SSE
+    th = client.post("/api/advisor/threads", json={"title": "Zero leak test"}).json()
+    chat_resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Sleep tips?"})
+    assert chat_resp.status_code == 200
+    chat_events = _parse_sse(chat_resp.text)
+    chat_deltas = [e for e in chat_events if e.get("type") == "delta"]
+    assert chat_deltas
+    for d in chat_deltas:
+        assert "health-proposal" not in d["content"]
+        assert "start_experiment" not in d["content"]
+        assert not d["content"].endswith("`")
+    chat_building = [e for e in chat_events if e.get("type") == "proposal_building"]
+    assert any("Evening 20m walk" in (e.get("titles") or []) for e in chat_building)
+    chat_done = next(e for e in chat_events if e.get("type") == "done")
+    assert len(chat_done["proposals"]) == 1
+    assert "health-proposal" not in chat_done["message"]["content"]
+
+    # Weekly review SSE
+    rev_resp = client.post("/api/weekly-reviews/generate")
+    assert rev_resp.status_code == 200
+    rev_events = _parse_sse(rev_resp.text)
+    rev_deltas = [e for e in rev_events if e.get("type") == "delta"]
+    assert rev_deltas
+    for d in rev_deltas:
+        assert "health-proposal" not in d["content"]
+        assert "start_experiment" not in d["content"]
+        assert not d["content"].endswith("`")
+    assert any(e.get("type") == "proposal_building" for e in rev_events)
+    rev_done = next(e for e in rev_events if e.get("type") == "done")
+    assert "health-proposal" not in rev_done["review"]["content"]
+    assert len(rev_done["proposals"]) == 1
+    assert rev_done["proposal_thread_id"]
+    rev_thread = client.get(f"/api/advisor/threads/{rev_done['proposal_thread_id']}").json()
+    assert len(rev_thread["proposals"]) == 1
+
+
+def test_clear_sample_data_preserves_real_user_data(tmp_path: Path) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    # Real user data created BEFORE seeding sample data
+    client.put(
+        "/api/profile",
+        json={
+            "health_notes": "My real personal health note.",
+            "doctor_questions": ["My real clinician question?"],
+        },
+    )
+    pre_entry = client.post("/api/entries", json={"entry_type": "meal", "title": "Real Homemade Salmon"}).json()
+
+    # Seed 35-day sample data (must NOT destroy pre-existing real data!)
+    seed_res = client.post("/api/sample/seed")
+    assert seed_res.status_code == 200
+
+    # Real user data created AFTER seeding sample data
+    post_entry = client.post("/api/entries", json={"entry_type": "activity", "title": "Real 5K Morning Run"}).json()
+    real_vital = client.post("/api/vitals", json={"vital_type": "weight", "weight_lb": 179.5}).json()
+    real_med = client.post(
+        "/api/meds",
+        json={"name": "Real Omega-3", "kind": "supplement", "dose": "1000 mg", "schedule_slot": "morning"},
+    ).json()
+    real_lab = client.post(
+        "/api/labs",
+        json={
+            "test_date": "2026-01-10",
+            "panel_name": "Lipid Panel",
+            "biomarker": "Real ApoB",
+            "value_num": 78.0,
+            "value_text": "78",
+            "unit": "mg/dL",
+            "flag": "normal",
+        },
+    ).json()
+    real_int = client.post(
+        "/api/interventions",
+        json={"title": "Real Stretch Routine", "rule_text": "10 min stretching", "status": "testing"},
+    ).json()
+
+    # Clear Sample Data — must delete ONLY sample rows and preserve ALL real user data!
+    clr = client.post("/api/sample/clear")
+    assert clr.status_code == 200
+
+    entries = client.get("/api/entries?limit=500").json()["entries"]
+    entry_ids = {e["id"] for e in entries}
+    assert entry_ids == {pre_entry["id"], post_entry["id"]}
+
+    vitals = client.get("/api/vitals?limit=500").json()["vitals"]
+    assert {v["id"] for v in vitals} == {real_vital["id"]}
+
+    meds = client.get("/api/meds").json()["meds"]
+    assert {m["id"] for m in meds} == {real_med["id"]}
+
+    labs = client.get("/api/labs").json()["labs"]
+    assert {lb["id"] for lb in labs} == {real_lab["id"]}
+
+    ints = client.get("/api/interventions").json()["interventions"]
+    assert {i["id"] for i in ints} == {real_int["id"]}
+
+    prof = client.get("/api/profile").json()
+    assert prof["sample_seeded"] is False
+    assert prof["health_notes"] == "My real personal health note."
+    assert prof["doctor_questions"] == ["My real clinician question?"]
+
+
+def test_edit_entry_preserves_unlisted_metrics(tmp_path: Path) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    created = client.post(
+        "/api/entries",
+        json={
+            "entry_type": "meal",
+            "title": "Grain Bowl & Latte",
+            "metrics": {
+                "kcal": 620,
+                "protein_g": 38,
+                "fiber_g": 12,
+                "sodium_mg": 780,
+                "sugar_g": 9,
+                "caffeine_mg": 120,
+                "distance_mi": 2.4,
+                "avg_hr": 142,
+                "std_drinks": 1.0,
+                "severity_1_5": 2,
+            },
+        },
+    ).json()
+
+    # Simulate the Edit Entry modal merge behavior (only kcal updated, all other metrics merged & preserved)
+    merged = dict(created["metrics"])
+    merged["kcal"] = 650
+    updated = client.patch(
+        f"/api/entries/{created['id']}",
+        json={"title": "Grain Bowl & Iced Latte", "metrics": merged},
+    ).json()
+    assert updated["metrics"]["kcal"] == 650
+    for key in ("fiber_g", "sugar_g", "caffeine_mg", "distance_mi", "avg_hr", "std_drinks", "severity_1_5"):
+        assert updated["metrics"][key] == created["metrics"][key]
+
+    # Guard against regression in app.js: Edit Entry submit must merge into state.editingEntryMetrics
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "state.editingEntryMetrics = { ...(entry.metrics || {}) };" in app_js
+    assert "const metrics = { ...(state.editingEntryMetrics || {}) };" in app_js
+
+
+def test_export_json_and_csv_per_user_isolation(tmp_path: Path) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    anon = TestClient(app)
+    assert anon.get("/api/export").status_code == 401
+    assert anon.get("/api/export?format=csv").status_code == 401
+
+    c_admin = TestClient(app)
+    c_member = TestClient(app)
+    _login(c_admin, "admin@example.com")
+    _login(c_member, "member@example.com")
+
+    c_admin.post("/api/entries", json={"entry_type": "meal", "title": "Admin Salmon Bowl", "local_date": "2026-02-01"})
+    c_admin.post("/api/vitals", json={"vital_type": "weight", "weight_lb": 181.2, "local_date": "2026-02-01"})
+    c_admin.post("/api/meds", json={"name": "Admin Magnesium", "dose": "400 mg", "schedule_slot": "bedtime"})
+    c_admin.post(
+        "/api/labs",
+        json={"test_date": "2026-02-01", "biomarker": "Admin ApoB", "value_num": 76, "value_text": "76", "unit": "mg/dL"},
+    )
+    c_member.post("/api/entries", json={"entry_type": "meal", "title": "Member Secret Meal", "local_date": "2026-02-01"})
+    c_member.post("/api/vitals", json={"vital_type": "weight", "weight_lb": 140.0, "local_date": "2026-02-01"})
+
+    # JSON export
+    r_json = c_admin.get("/api/export?format=json")
+    assert r_json.status_code == 200
+    assert r_json.headers.get("cache-control") == "no-store"
+    assert r_json.headers.get("x-content-type-options") == "nosniff"
+    assert 'attachment; filename="health-export-' in (r_json.headers.get("content-disposition") or "")
+    body = r_json.json()
+    assert body["schema_version"] == 1
+    assert body["app"] == "health"
+    assert body["exported_at"].endswith("Z")
+    assert body["user"]["email"] == "admin@example.com"
+    assert [e["title"] for e in body["data"]["entries"]] == ["Admin Salmon Bowl"]
+    assert [v["weight_lb"] for v in body["data"]["vitals"]] == [181.2]
+    assert [m["name"] for m in body["data"]["meds"]] == ["Admin Magnesium"]
+    assert [lb["biomarker"] for lb in body["data"]["labs"]] == ["Admin ApoB"]
+    assert "Member Secret Meal" not in r_json.text
+
+    # CSV export
+    r_csv = c_admin.get("/api/export?format=csv")
+    assert r_csv.status_code == 200
+    assert "text/csv" in (r_csv.headers.get("content-type") or "")
+    assert r_csv.headers.get("cache-control") == "no-store"
+    assert 'attachment; filename="health-export-' in (r_csv.headers.get("content-disposition") or "")
+    assert "record_kind,id,local_date,timestamp,type,title" in r_csv.text
+    assert "Admin Salmon Bowl" in r_csv.text
+    assert "181.2" in r_csv.text
+    assert "Member Secret Meal" not in r_csv.text
+
+    # Invalid format rejected
+    assert c_admin.get("/api/export?format=xml").status_code == 400
+
+
+def test_stage2_patch_edits_filters_and_dom_id_integrity(tmp_path: Path) -> None:
+    import re
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    # PATCH vital, med, lab, intervention, and 1-click needs_review approve
+    vit = client.post("/api/vitals", json={"vital_type": "bp", "systolic": 134, "diastolic": 86, "local_date": "2026-03-01"}).json()
+    vit_upd = client.patch(f"/api/vitals/{vit['id']}", json={"systolic": 124, "diastolic": 79, "pulse": 62}).json()
+    assert vit_upd["systolic"] == 124 and vit_upd["diastolic"] == 79 and vit_upd["pulse"] == 62
+
+    med = client.post("/api/meds", json={"name": "Magnesium", "dose": "200 mg", "schedule_slot": "bedtime"}).json()
+    med_upd = client.patch(f"/api/meds/{med['id']}", json={"dose": "400 mg", "notes": "Updated dose"}).json()
+    assert med_upd["dose"] == "400 mg" and med_upd["notes"] == "Updated dose"
+
+    iv = client.post(
+        "/api/interventions",
+        json={"title": "Walk 20m", "rule_text": "Walk 20m daily", "status": "testing"},
+    ).json()
+    iv_upd = client.patch(
+        f"/api/interventions/{iv['id']}",
+        json={"title": "Walk 30m", "rule_text": "Walk 30m after dinner", "outcome_notes": "Feeling steady"},
+    ).json()
+    assert iv_upd["title"] == "Walk 30m" and iv_upd["outcome_notes"] == "Feeling steady"
+
+    # Historical habit dot check-in backfill
+    hist_chk = client.post(
+        f"/api/interventions/{iv['id']}/checkin",
+        json={"local_date": "2026-02-27", "status": "done"},
+    )
+    assert hist_chk.status_code == 200 and hist_chk.json()["checkin"]["local_date"] == "2026-02-27"
+
+    # Timeline search + date filter + 1-click Approve needs_review
+    e1 = client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "Avocado Toast", "local_date": "2026-03-01", "needs_review": True},
+    ).json()
+    client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "Grilled Trout", "local_date": "2026-02-15"},
+    )
+    found = client.get("/api/entries?search=Avocado&start_date=2026-03-01&end_date=2026-03-02").json()["entries"]
+    assert [x["id"] for x in found] == [e1["id"]]
+    approved = client.patch(f"/api/entries/{e1['id']}", json={"needs_review": False}).json()
+    assert approved["needs_review"] is False
+
+    # Verify EVERY $("...") static DOM ID referenced in app.js exists in index.html
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    html_ids = set(re.findall(r'\bid="([^"]+)"', html))
+    js_ids = set(re.findall(r'\$\("([^"]+)"\)', app_js))
+    missing_ids = sorted(js_ids - html_ids)
+    assert not missing_ids, f"Missing DOM IDs referenced in app.js: {missing_ids}"
+
+    # Regression guards for Metric profile step/max, flushPendingDeletesNow ordering, and Auth Gate shortcut guard
+    assert 'id="prof-height" name="height_in" type="number" step="0.1"' in html
+    assert 'id="prof-target-weight" name="target_weight_lb" type="number" step="0.1"' in html
+    assert 'hInput.max = toMetric ? "243" : "96";' in app_js
+    flush_fn_start = app_js.index("async function flushPendingDeletesNow()")
+    flush_fn_body = app_js[flush_fn_start : flush_fn_start + 350]
+    assert flush_fn_body.index("pendingDeletes.clear();") < flush_fn_body.index("_activeToastDismiss()")
+    assert app_js.count('if ($("app-shell")?.hidden) return;') >= 2
+
+
+def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
+    from app.extractor import GeminiMedExtractor
+
+    # 1. Mocked successful extraction via injected med_extractor
+    class FakeMedExtractor:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def extract(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            return {
+                "extracted": {
+                    "name": "Metformin",
+                    "kind": "medication",
+                    "dose": "500 mg",
+                    "schedule_slot": "with_meals",
+                    "schedule_day": "",
+                    "started_on": "2026-03-01",
+                    "notes": "Take 1 tablet twice daily with meals",
+                },
+                "model": "gemini-helium",
+                "usage": {"input_tokens": 110, "output_tokens": 45, "cached_tokens": 0},
+            }
+
+    fake_ext = FakeMedExtractor()
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner(), med_extractor=fake_ext)
+
+    # Unauthenticated rejected
+    anon = TestClient(app)
+    assert anon.post("/api/meds/extract", files={"file": ("bottle.png", b"\x89PNG\r\n", "image/png")}).status_code == 401
+
+    client = TestClient(app)
+    _login(client)
+
+    # Empty upload rejected cleanly
+    assert client.post("/api/meds/extract").status_code == 400
+
+    # Valid bottle photo upload returns normalized fields & records photo purged
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    resp = client.post(
+        "/api/meds/extract",
+        files={"file": ("rx_bottle.png", png_bytes, "image/png")},
+        data={"text": "with dinner"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["photo_purged"] is True
+    assert body["extracted"]["name"] == "Metformin"
+    assert body["extracted"]["dose"] == "500 mg"
+    assert body["extracted"]["schedule_slot"] == "with_meals"
+    assert len(fake_ext.calls) == 1
+    assert fake_ext.calls[0]["mime_type"] == "image/png"
+    assert fake_ext.calls[0]["snippet_text"] == "with dinner"
+
+    # 2. Graceful 503 fallback when GEMINI_API_KEY is missing on real GeminiMedExtractor
+    from dataclasses import replace
+
+    no_key_cfg = replace(make_settings(tmp_path / "nokey"), gemini_api_key="")
+    app_nokey = create_health_app(
+        no_key_cfg,
+        runner=FakeRunner(),
+        med_extractor=GeminiMedExtractor(no_key_cfg),
+    )
+    c_nokey = TestClient(app_nokey)
+    _login(c_nokey)
+    r_nokey = c_nokey.post(
+        "/api/meds/extract",
+        files={"file": ("rx.png", png_bytes, "image/png")},
+    )
+    assert r_nokey.status_code == 503
+    assert "GEMINI_API_KEY" in r_nokey.json()["detail"]
+
+    # 3. Also test GeminiMedExtractor.extract with mocked Gemini Helium HTTP response & normalization
+    from unittest.mock import MagicMock, patch
+
+    key_cfg = make_settings(tmp_path / "withkey")
+    real_ext = GeminiMedExtractor(key_cfg)
+    mock_resp = MagicMock()
+    mock_resp.ok = True
+    mock_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": json.dumps(
+                                {
+                                    "name": "Vitamin D3",
+                                    "kind": "supplement",
+                                    "dose": "2000 IU",
+                                    "schedule_slot": "morning",
+                                    "schedule_day": "monday",
+                                    "started_on": "03/15/2026",
+                                    "notes": "Take 1 softgel daily",
+                                }
+                            )
+                        }
+                    ]
+                }
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 90, "candidatesTokenCount": 30},
+    }
+    with patch("app.extractor.requests.post", return_value=mock_resp) as mock_post:
+        out = real_ext.extract(raw_bytes=png_bytes, mime_type="image/png")
+    assert mock_post.called
+    assert out["extracted"]["name"] == "Vitamin D3"
+    assert out["extracted"]["kind"] == "supplement"
+    assert out["extracted"]["schedule_slot"] == "morning"
+    assert out["extracted"]["schedule_day"] == ""  # cleared because not weekly
+    assert out["extracted"]["started_on"] == "2026-03-15"
+    assert out["usage"]["input_tokens"] == 90
+
+
+def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # Cache busting & SW v13 sync
+    assert '/static/styles.css?v=11"' in html
+    assert '/static/app.js?v=9"' in html
+    assert 'from "./charts.js?v=2"' in app_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v13"' in sw_js
+    for asset in (
+        '"/static/styles.css?v=11"',
+        '"/static/markdown.js?v=2"',
+        '"/static/charts.js?v=2"',
+        '"/static/app.js?v=9"',
+    ):
+        assert asset in sw_js
+
+    # Multi-file Omni-Log, quick-fill boxes, glucose option, inline marker legend
+    assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
+    assert 'id="mf-quickfill"' in html
+    assert 'id="if-quickfill"' in html
+    assert 'value="glucose_mg_dl"' in html
+    assert 'id="trends-marker-legend"' in html
+
+    # Interactive touch/keyboard chart tooltips (no <title>-only hover, pixel-clamped bounds)
+    assert "chart-tooltip" in charts_js
+    assert "chart-hit-col" in charts_js
+    assert 'svgEl("title"' not in charts_js
+    assert "stage.clientWidth" in charts_js and "tooltip.offsetWidth" in charts_js
+    assert "translateX(-50%)" not in css[css.index(".chart-tooltip") : css.index(".chart-tooltip") + 450]
+    assert ".autofilled-flash" in css
+    assert "htmlTableToMarkdown" in app_js
+
+
+
+

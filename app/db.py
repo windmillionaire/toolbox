@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS health_entries (
     parse_status TEXT NOT NULL DEFAULT 'ready',
     batch_id TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -111,6 +112,7 @@ CREATE TABLE IF NOT EXISTS vitals (
     source TEXT NOT NULL DEFAULT 'manual',
     needs_review INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -130,6 +132,7 @@ CREATE TABLE IF NOT EXISTS med_regimen (
     ended_on TEXT NOT NULL DEFAULT '',
     change_note TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -146,6 +149,7 @@ CREATE TABLE IF NOT EXISTS med_events (
     taken_at TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'taken',
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_med_events_user_date ON med_events(user_id, local_date DESC, taken_at DESC);
@@ -164,6 +168,7 @@ CREATE TABLE IF NOT EXISTS lab_results (
     flag TEXT NOT NULL DEFAULT 'normal',
     attachment_name TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_labs_user_date ON lab_results(user_id, test_date DESC, biomarker);
@@ -185,6 +190,7 @@ CREATE TABLE IF NOT EXISTS interventions (
     baseline_days INTEGER NOT NULL DEFAULT 14,
     proven_effect_summary TEXT NOT NULL DEFAULT '',
     outcome_notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -198,6 +204,7 @@ CREATE TABLE IF NOT EXISTS intervention_checkins (
     status TEXT NOT NULL DEFAULT 'done',
     source TEXT NOT NULL DEFAULT 'manual',
     notes TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE(intervention_id, local_date)
 );
@@ -246,6 +253,7 @@ CREATE TABLE IF NOT EXISTS weekly_reviews (
     week_end_date TEXT NOT NULL,
     content TEXT NOT NULL,
     model TEXT NOT NULL DEFAULT '',
+    is_sample INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_user ON weekly_reviews(user_id, created_at DESC);
@@ -271,13 +279,39 @@ def _row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
     d["tags"] = _json_loads(d.pop("tags_json", "[]"), [])
     d["metrics"] = _json_loads(d.pop("metrics_json", "{}"), {})
     d["needs_review"] = bool(d.get("needs_review"))
+    d["is_sample"] = bool(d.get("is_sample"))
     return d
 
 
 def _row_to_vital(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["needs_review"] = bool(d.get("needs_review"))
+    d["is_sample"] = bool(d.get("is_sample"))
     return d
+
+
+_SAMPLE_TABLES = (
+    "med_events",
+    "intervention_checkins",
+    "health_entries",
+    "vitals",
+    "med_regimen",
+    "lab_results",
+    "interventions",
+    "weekly_reviews",
+)
+
+_SAMPLE_GOALS_TEXT = (
+    "Drop ~8 lbs steadily without strict calorie counting, keep BP under 125/80, and average 7.5h sleep."
+)
+_SAMPLE_HEALTH_NOTES = (
+    "Tend to wake up at 3 AM when having late caffeine or heavy/salty dinners. "
+    "Evening walks reliably help me wind down."
+)
+_SAMPLE_DOCTOR_QUESTIONS = [
+    "LDL-C was 128 mg/dL in October — worth rechecking ApoB in 6 months?",
+    "Morning BP averages ~124/79 since adding daily walks; keep current Amlodipine 5 mg?",
+]
 
 
 def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
@@ -321,6 +355,12 @@ class Database:
             med_cols = {r["name"] for r in conn.execute("PRAGMA table_info(med_regimen)").fetchall()}
             if "schedule_day" not in med_cols:
                 conn.execute("ALTER TABLE med_regimen ADD COLUMN schedule_day TEXT NOT NULL DEFAULT ''")
+            for tbl in _SAMPLE_TABLES:
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "is_sample" not in cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0")
+                    if tbl in {"health_entries", "vitals"}:
+                        conn.execute(f"UPDATE {tbl} SET is_sample = 1 WHERE source = 'sample'")
 
     # ── Users & Profile ───────────────────────────────────────────────────────
 
@@ -420,8 +460,8 @@ class Database:
                 INSERT INTO health_entries (
                     id, user_id, entry_type, local_date, occurred_at, title, raw_input,
                     meal_slot, tags_json, metrics_json, confidence, needs_review, source,
-                    parse_status, batch_id, notes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    parse_status, batch_id, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     eid,
@@ -440,6 +480,7 @@ class Database:
                     str(data.get("parse_status") or "ready"),
                     str(data.get("batch_id") or ""),
                     str(data.get("notes") or "")[:2000],
+                    1 if data.get("is_sample") else 0,
                     now,
                     now,
                 ),
@@ -561,8 +602,8 @@ class Database:
                     id, user_id, vital_type, local_date, recorded_at, time_of_day,
                     weight_lb, body_fat_pct, systolic, diastolic, pulse,
                     sleep_hours, sleep_quality, bedtime, wake_time, awakenings, hrv_ms, resting_hr,
-                    energy, mood, stress, source, needs_review, notes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    energy, mood, stress, source, needs_review, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     vid,
@@ -589,6 +630,7 @@ class Database:
                     str(data.get("source") or "manual"),
                     1 if data.get("needs_review") else 0,
                     str(data.get("notes") or "")[:1000],
+                    1 if data.get("is_sample") else 0,
                     now,
                     now,
                 ),
@@ -733,8 +775,8 @@ class Database:
                 """
                 INSERT INTO med_regimen (
                     id, user_id, name, kind, dose, schedule_slot, schedule_day, active,
-                    started_on, ended_on, change_note, notes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    started_on, ended_on, change_note, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mid,
@@ -749,6 +791,7 @@ class Database:
                     str(data.get("ended_on") or "")[:10],
                     str(data.get("change_note") or "")[:300],
                     str(data.get("notes") or "")[:1000],
+                    1 if data.get("is_sample") else 0,
                     now,
                     now,
                 ),
@@ -813,8 +856,8 @@ class Database:
                 """
                 INSERT INTO med_events (
                     id, user_id, regimen_id, med_name, dose, schedule_slot,
-                    local_date, taken_at, status, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    local_date, taken_at, status, notes, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ev_id,
@@ -827,6 +870,7 @@ class Database:
                     taken_at,
                     str(data.get("status") or "taken"),
                     str(data.get("notes") or "")[:500],
+                    1 if data.get("is_sample") else 0,
                     now,
                 ),
             )
@@ -918,8 +962,8 @@ class Database:
                 """
                 INSERT INTO lab_results (
                     id, user_id, test_date, panel_name, biomarker, value_num, value_text,
-                    unit, ref_low, ref_high, flag, attachment_name, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unit, ref_low, ref_high, flag, attachment_name, notes, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     lid,
@@ -935,6 +979,7 @@ class Database:
                     str(data.get("flag") or "normal"),
                     str(data.get("attachment_name") or "")[:200],
                     str(data.get("notes") or "")[:500],
+                    1 if data.get("is_sample") else 0,
                     now,
                 ),
             )
@@ -1002,7 +1047,7 @@ class Database:
                     SET panel_name = ?, biomarker = ?, value_num = ?, value_text = ?,
                         unit = ?, ref_low = ?, ref_high = ?, flag = ?,
                         attachment_name = CASE WHEN ? != '' THEN ? ELSE attachment_name END,
-                        notes = ?
+                        notes = ?, is_sample = ?
                     WHERE id = ? AND user_id = ?
                     """,
                     (
@@ -1017,6 +1062,7 @@ class Database:
                         str(data.get("attachment_name") or "")[:200],
                         str(data.get("attachment_name") or "")[:200],
                         str(data.get("notes") or "")[:500],
+                        1 if data.get("is_sample") else 0,
                         existing["id"],
                         user_id,
                     ),
@@ -1054,8 +1100,8 @@ class Database:
                     id, user_id, title, rule_text, hypothesis, status,
                     target_metric, target_direction, auto_detect_rule,
                     start_date, planned_end_date, graduated_at, archived_at,
-                    baseline_days, proven_effect_summary, outcome_notes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    baseline_days, proven_effect_summary, outcome_notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     iid,
@@ -1074,6 +1120,7 @@ class Database:
                     int(data.get("baseline_days") or 14),
                     str(data.get("proven_effect_summary") or "")[:300],
                     str(data.get("outcome_notes") or "")[:1200],
+                    1 if data.get("is_sample") else 0,
                     now,
                     now,
                 ),
@@ -1172,6 +1219,7 @@ class Database:
         status: str = "done",
         source: str = "manual",
         notes: str = "",
+        is_sample: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         cid = new_id("ichk")
@@ -1184,14 +1232,25 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO intervention_checkins (
-                    id, user_id, intervention_id, local_date, status, source, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, user_id, intervention_id, local_date, status, source, notes, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(intervention_id, local_date) DO UPDATE SET
                     status = excluded.status,
                     source = excluded.source,
-                    notes = excluded.notes
+                    notes = excluded.notes,
+                    is_sample = excluded.is_sample
                 """,
-                (cid, user_id, intervention_id, local_date[:10], status, source, notes[:400], now),
+                (
+                    cid,
+                    user_id,
+                    intervention_id,
+                    local_date[:10],
+                    status,
+                    source,
+                    notes[:400],
+                    1 if is_sample else 0,
+                    now,
+                ),
             )
             row = conn.execute(
                 "SELECT * FROM intervention_checkins WHERE intervention_id = ? AND local_date = ?",
@@ -1376,14 +1435,16 @@ class Database:
             row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
             return _row_to_proposal(row)
 
-    def create_weekly_review(self, user_id: str, *, week_end_date: str, content: str, model: str) -> dict[str, Any]:
+    def create_weekly_review(
+        self, user_id: str, *, week_end_date: str, content: str, model: str, is_sample: bool = False
+    ) -> dict[str, Any]:
         now = utc_now()
         rid = new_id("rev")
         with self.connect() as conn:
             conn.execute(
-                "INSERT INTO weekly_reviews (id, user_id, week_end_date, content, model, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (rid, user_id, week_end_date[:10], content, model, now),
+                "INSERT INTO weekly_reviews (id, user_id, week_end_date, content, model, is_sample, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (rid, user_id, week_end_date[:10], content, model, 1 if is_sample else 0, now),
             )
             row = conn.execute("SELECT * FROM weekly_reviews WHERE id = ?", (rid,)).fetchone()
             return dict(row)
@@ -1456,18 +1517,33 @@ class Database:
 
     # ── Sample Data Seeder & Clear ────────────────────────────────────────────
 
+    def clear_sample_data(self, user_id: str) -> dict[str, int]:
+        """Remove ONLY rows tagged is_sample=1; real user entries, vitals, meds, labs, and notes are preserved."""
+        removed: dict[str, int] = {}
+        with self.connect() as conn:
+            for tbl in _SAMPLE_TABLES:
+                cur = conn.execute(f"DELETE FROM {tbl} WHERE user_id = ? AND is_sample = 1", (user_id,))
+                removed[tbl] = cur.rowcount
+
+            prof = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
+            if prof:
+                existing_qs = _json_loads(prof["doctor_questions_json"], [])
+                sample_q_set = set(_SAMPLE_DOCTOR_QUESTIONS)
+                kept_qs = [q for q in existing_qs if q not in sample_q_set]
+                new_goals = "" if (prof["goals_text"] or "").strip() == _SAMPLE_GOALS_TEXT else prof["goals_text"]
+                new_notes = (
+                    "" if (prof["health_notes"] or "").strip() == _SAMPLE_HEALTH_NOTES else prof["health_notes"]
+                )
+                conn.execute(
+                    "UPDATE user_profile SET sample_seeded = 0, goals_text = ?, health_notes = ?, "
+                    "doctor_questions_json = ?, updated_at = ? WHERE user_id = ?",
+                    (new_goals, new_notes, _json_dumps(kept_qs), utc_now(), user_id),
+                )
+        return removed
+
     def clear_user_health_data(self, user_id: str) -> None:
         with self.connect() as conn:
-            for tbl in (
-                "health_entries",
-                "vitals",
-                "med_events",
-                "med_regimen",
-                "lab_results",
-                "intervention_checkins",
-                "interventions",
-                "weekly_reviews",
-            ):
+            for tbl in _SAMPLE_TABLES:
                 conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
             conn.execute(
                 "UPDATE user_profile SET sample_seeded = 0, goals_text = '', health_notes = '', "
@@ -1477,28 +1553,30 @@ class Database:
 
     def seed_sample_data(self, user_id: str, today: date | None = None) -> dict[str, int]:
         """Populate 35 days of realistic personal health data showcasing correlations & playbook drift."""
-        self.clear_user_health_data(user_id)
+        self.clear_sample_data(user_id)
         ref = today or date.today()
-        self.update_profile(
-            user_id,
-            {
-                "age": 41,
-                "sex": "M",
-                "height_in": 70.0,
-                "units": "us",
-                "target_weight_lb": 178.0,
-                "target_bp_sys": 120,
-                "target_bp_dia": 80,
-                "target_sleep_hours": 7.5,
-                "goals_text": "Drop ~8 lbs steadily without strict calorie counting, keep BP under 125/80, and average 7.5h sleep.",
-                "health_notes": "Tend to wake up at 3 AM when having late caffeine or heavy/salty dinners. Evening walks reliably help me wind down.",
-                "doctor_questions": [
-                    "LDL-C was 128 mg/dL in October — worth rechecking ApoB in 6 months?",
-                    "Morning BP averages ~124/79 since adding daily walks; keep current Amlodipine 5 mg?",
-                ],
-                "sample_seeded": True,
-            },
-        )
+        existing_prof = self.get_profile(user_id)
+        merged_qs = list(existing_prof.get("doctor_questions") or [])
+        for sq in _SAMPLE_DOCTOR_QUESTIONS:
+            if sq not in merged_qs:
+                merged_qs.append(sq)
+        prof_updates: dict[str, Any] = {
+            "sample_seeded": True,
+            "doctor_questions": merged_qs,
+        }
+        if existing_prof.get("age") is None:
+            prof_updates["age"] = 41
+        if not (existing_prof.get("sex") or "").strip():
+            prof_updates["sex"] = "M"
+        if existing_prof.get("height_in") is None:
+            prof_updates["height_in"] = 70.0
+        if existing_prof.get("target_weight_lb") is None:
+            prof_updates["target_weight_lb"] = 178.0
+        if not (existing_prof.get("goals_text") or "").strip():
+            prof_updates["goals_text"] = _SAMPLE_GOALS_TEXT
+        if not (existing_prof.get("health_notes") or "").strip():
+            prof_updates["health_notes"] = _SAMPLE_HEALTH_NOTES
+        self.update_profile(user_id, prof_updates)
 
         # Medications & Supplements (with a realistic change date 20 days ago)
         m1 = self.create_med(
@@ -1510,6 +1588,7 @@ class Database:
                 "schedule_slot": "morning",
                 "started_on": (ref - timedelta(days=120)).isoformat(),
                 "notes": "BP management — take with breakfast",
+                "is_sample": True,
             },
         )
         m2 = self.create_med(
@@ -1520,6 +1599,7 @@ class Database:
                 "dose": "2000 IU",
                 "schedule_slot": "morning",
                 "started_on": (ref - timedelta(days=90)).isoformat(),
+                "is_sample": True,
             },
         )
         m3 = self.create_med(
@@ -1531,6 +1611,7 @@ class Database:
                 "schedule_slot": "bedtime",
                 "started_on": (ref - timedelta(days=18)).isoformat(),
                 "change_note": "Started 400mg before bed to test sleep continuity",
+                "is_sample": True,
             },
         )
 
@@ -1556,6 +1637,7 @@ class Database:
                     "ref_low": row[4],
                     "ref_high": row[5],
                     "flag": row[6],
+                    "is_sample": True,
                 },
             )
 
@@ -1576,6 +1658,7 @@ class Database:
                 "graduated_at": (ref - timedelta(days=20)).isoformat() + "T12:00:00Z",
                 "proven_effect_summary": "+0.7h avg sleep & fewer awakenings vs. baseline",
                 "outcome_notes": "Clear win during 14-day trial. Graduated to permanent Playbook.",
+                "is_sample": True,
             },
         )
         # 2. Currently Testing N-of-1 Experiment
@@ -1592,6 +1675,7 @@ class Database:
                 "start_date": (ref - timedelta(days=10)).isoformat(),
                 "planned_end_date": (ref + timedelta(days=4)).isoformat(),
                 "baseline_days": 14,
+                "is_sample": True,
             },
         )
         # 3. Tried & Archived (didn't help — AI won't re-suggest)
@@ -1609,6 +1693,7 @@ class Database:
                 "archived_at": (ref - timedelta(days=45)).isoformat() + "T12:00:00Z",
                 "proven_effect_summary": "No measurable change (+0.05h sleep) and added sugar",
                 "outcome_notes": "Did not improve sleep continuity; added unnecessary evening carbs.",
+                "is_sample": True,
             },
         )
 
@@ -1635,6 +1720,7 @@ class Database:
                     "tags": ["coffee", "caffeine"],
                     "metrics": {"caffeine_mg": 140},
                     "source": "sample",
+                    "is_sample": True,
                 },
             )
             entries_count += 1
@@ -1657,6 +1743,7 @@ class Database:
                         "tags": ["coffee", "caffeine", "dairy"],
                         "metrics": {"caffeine_mg": 120, "kcal": 140},
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
                 entries_count += 1
@@ -1674,6 +1761,7 @@ class Database:
                         "tags": ["alcohol", "beer", "evening"],
                         "metrics": {"std_drinks": 2.2, "kcal": 380},
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
                 entries_count += 1
@@ -1692,6 +1780,7 @@ class Database:
                         "tags": ["beef", "refined_carbs", "high_sodium", "restaurant"],
                         "metrics": {"kcal": 780, "protein_g": 44, "fiber_g": 3, "sodium_mg": 1650},
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
             else:
@@ -1706,6 +1795,7 @@ class Database:
                         "tags": ["poultry", "high_protein", "high_fiber", "whole_foods"],
                         "metrics": {"kcal": 560, "protein_g": 46, "fiber_g": 11, "sodium_mg": 620},
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
             entries_count += 1
@@ -1722,6 +1812,7 @@ class Database:
                     "tags": ["high_protein", "vegetables", "whole_foods"],
                     "metrics": {"kcal": 640, "protein_g": 42, "fiber_g": 9, "sodium_mg": 680},
                     "source": "sample",
+                    "is_sample": True,
                 },
             )
             entries_count += 1
@@ -1739,6 +1830,7 @@ class Database:
                         "tags": ["walking", "cardio", "low_impact"],
                         "metrics": {"duration_min": 32, "intensity": "moderate", "distance_mi": 1.8, "active_kcal": 165},
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
                 entries_count += 1
@@ -1755,6 +1847,7 @@ class Database:
                         "time_of_day": "am",
                         "weight_lb": w,
                         "source": "sample",
+                        "is_sample": True,
                     },
                 )
                 vitals_count += 1
@@ -1775,6 +1868,7 @@ class Database:
                     "diastolic": dia_bp,
                     "pulse": 64 if prev_walk else 68,
                     "source": "sample",
+                    "is_sample": True,
                 },
             )
             vitals_count += 1
@@ -1802,6 +1896,7 @@ class Database:
                     "awakenings": 2 if late_caffeine else 0,
                     "resting_hr": 58 + (4 if had_alcohol else 0),
                     "source": "sample",
+                    "is_sample": True,
                 },
             )
             vitals_count += 1
@@ -1820,6 +1915,7 @@ class Database:
                     "mood": mood,
                     "stress": stress,
                     "source": "sample",
+                    "is_sample": True,
                 },
             )
             vitals_count += 1
@@ -1835,6 +1931,7 @@ class Database:
                         "schedule_slot": "morning",
                         "local_date": ds,
                         "taken_at": f"{ds}T08:00",
+                        "is_sample": True,
                     },
                 )
                 self.log_med_event(
@@ -1846,6 +1943,7 @@ class Database:
                         "schedule_slot": "morning",
                         "local_date": ds,
                         "taken_at": f"{ds}T08:00",
+                        "is_sample": True,
                     },
                 )
             if day_idx >= 16:
@@ -1858,6 +1956,7 @@ class Database:
                         "schedule_slot": "bedtime",
                         "local_date": ds,
                         "taken_at": f"{ds}T22:00",
+                        "is_sample": True,
                     },
                 )
 
@@ -1869,6 +1968,7 @@ class Database:
                     local_date=ds,
                     status="missed" if late_caffeine else "done",
                     source="auto",
+                    is_sample=True,
                 )
             if day_idx >= 24:
                 self.upsert_intervention_checkin(
@@ -1877,6 +1977,7 @@ class Database:
                     local_date=ds,
                     status="done" if did_walk else "missed",
                     source="auto",
+                    is_sample=True,
                 )
 
         return {"entries": entries_count, "vitals": vitals_count}

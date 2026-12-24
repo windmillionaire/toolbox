@@ -1,18 +1,18 @@
 /* Service Worker for Health Tracker hybrid desktop + mobile PWA.
  * Resilient to BOTH offline mode AND sleeping host servers (Cloudflare 530 or 302 -> Wake Hub).
  */
-const SHELL_CACHE = "health-tracker-shell-v10";
+const SHELL_CACHE = "health-tracker-shell-v13";
 const DATA_CACHE = "health-tracker-data-v1";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css",
-  "/static/markdown.js",
+  "/static/styles.css?v=11",
+  "/static/markdown.js?v=2",
   "/static/offline_queue.js",
-  "/static/charts.js",
-  "/static/app.js",
+  "/static/charts.js?v=2",
+  "/static/app.js?v=9",
 ];
 
 self.addEventListener("install", (event) => {
@@ -76,7 +76,10 @@ self.addEventListener("fetch", (event) => {
       } catch {
         // Offline or asleep
       }
-      const cached = await cache.match(req) || (path === "/" ? await cache.match("/") : null);
+      const cached =
+        (await cache.match(req)) ||
+        (await cache.match(req, { ignoreSearch: true })) ||
+        (path === "/" ? await cache.match("/") : null);
       if (cached) return cached;
       return fetch(req);
     })());

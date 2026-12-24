@@ -2,15 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Health">
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -39,54 +40,71 @@
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar no-print">
       <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="icon-btn suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="Switch app"
+          title="Switch Personal Suite app"
+          hidden
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div class="suite-popover-header">Personal Suite</div>
+          <ul id="suite-app-list" class="suite-app-list"></ul>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+        </nav>
+
         <div class="brand-title">
           <span class="brand-mark">H</span>
           <span>Health Tracker</span>
         </div>
-        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false" title="Toggle AI Advisor (Cmd/Ctrl+. or A)">
           AI Advisor
         </button>
         <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
       </div>
 
-      <div class="topbar-controls">
+      <div class="topbar-right topbar-controls">
         <select id="days-select" class="select-sm" aria-label="Trend timeframe">
           <option value="14">14 Days</option>
           <option value="30" selected>30 Days</option>
           <option value="90">90 Days</option>
         </select>
+        <button
+          id="shortcuts-btn"
+          type="button"
+          class="icon-btn shortcuts-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Cmd/Ctrl</kbd> + <kbd>.</kbd> or <kbd>A</kbd></dt><dd>Toggle AI Health Advisor</dd></div>
+            <div><dt><kbd>/</kbd></dt><dd>Focus Quick Omni-Log</dd></div>
+            <div><dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Switch section tabs</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer, popover, or dialog</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Toggle shortcuts help</dd></div>
+          </dl>
+        </div>
         <span id="user-pill" class="pill muted"></span>
         <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
       </div>
     </header>
 
-    <!-- Status Banners -->
-    <div id="urgent-bp-banner" class="alert-banner alert-danger no-print" role="alert" hidden>
-      <div id="urgent-bp-text"></div>
-    </div>
-
-    <div id="offline-queue-banner" class="alert-banner alert-warn no-print" hidden>
-      <div class="row-inline">
-        <strong id="offline-queue-title">Pending Offline Entries</strong>
-        <span id="offline-queue-detail" class="muted"></span>
-      </div>
-      <div class="row-inline">
-        <button id="sync-queue-btn" type="button" class="btn btn-primary btn-sm">Sync Now</button>
-        <a id="wake-server-link" class="btn btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Wake Server</a>
-      </div>
-    </div>
-
-    <div id="sample-banner" class="sample-banner no-print" hidden>
-      <div class="row-inline">
-        <strong>Sample Data Active</strong>
-        <span class="muted">35 days of realistic logs, correlations, labs, and a slipping-habit example are loaded.</span>
-      </div>
-      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
-    </div>
-
     <div id="workspace-layout" class="workspace-layout">
-      <!-- Collapsible & Resizable Left AI Health Advisor Sidebar -->
-      <aside id="advisor-sidebar" class="advisor-sidebar no-print" hidden aria-label="AI Health Advisor">
+      <!-- Collapsible & Resizable Left AI Health Advisor Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Health Advisor">
         <div class="advisor-header">
           <div class="advisor-header-title">
             <strong style="font-size:0.95rem;">AI Health Advisor</strong>
@@ -114,7 +132,7 @@
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
-          <textarea id="advisor-input" name="message" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask how to improve sleep, lose weight, lower BP, or propose an experiment..."></textarea>
+          <textarea id="advisor-input" class="chat-input" name="message" rows="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask how to improve sleep, lose weight, lower BP, or propose an experiment... (Enter to send, Shift+Enter for newline)"></textarea>
           <div class="row-between">
             <span id="advisor-status" class="muted" role="status" aria-live="polite" style="font-size:0.78rem;">Ready</span>
             <div class="row-inline">
@@ -125,9 +143,44 @@
         </form>
       </aside>
 
-      <div id="advisor-resizer" class="advisor-resizer no-print" role="separator" aria-orientation="vertical" aria-label="Resize AI Advisor panel" title="Drag to resize · Double-click to reset" hidden></div>
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Advisor panel"
+        aria-valuemin="340"
+        aria-valuemax="900"
+        aria-valuenow="520"
+        tabindex="0"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
+      ></div>
 
-      <main class="main-pane">
+      <main id="workspace-main" class="workspace-main main-pane">
+        <!-- Status Banners -->
+        <div id="urgent-bp-banner" class="alert-banner alert-danger no-print" role="alert" hidden>
+          <div id="urgent-bp-text"></div>
+        </div>
+
+        <div id="offline-queue-banner" class="alert-banner alert-warn no-print" hidden>
+          <div class="row-inline">
+            <strong id="offline-queue-title">Pending Offline Entries</strong>
+            <span id="offline-queue-detail" class="muted"></span>
+          </div>
+          <div class="row-inline">
+            <button id="sync-queue-btn" type="button" class="btn btn-primary btn-sm">Sync Now</button>
+            <a id="wake-server-link" class="btn btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Wake Server</a>
+          </div>
+        </div>
+
+        <div id="sample-banner" class="sample-banner no-print" hidden>
+          <div class="row-inline">
+            <strong>Sample Data Active</strong>
+            <span class="muted">35 days of realistic logs, correlations, labs, and a slipping-habit example are loaded.</span>
+          </div>
+          <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+        </div>
+
         <nav class="tabs-bar no-print" role="tablist" aria-label="Health Tracker sections">
           <button type="button" role="tab" id="tab-today" data-tab="today" aria-selected="true">
             Today &amp; Log
@@ -198,21 +251,20 @@
               ></textarea>
 
               <div id="omni-preview-wrap" class="omni-preview" hidden>
-                <img id="omni-preview-img" alt="Attached screenshot preview" hidden>
-                <div class="omni-preview-meta">
-                  <span id="omni-preview-name" class="strong"></span>
+                <div id="omni-file-chips" class="omni-file-chips" aria-label="Queued attachments"></div>
+                <div class="omni-preview-footer">
                   <label class="checkbox-inline" for="omni-keep-lab">
                     <input type="checkbox" id="omni-keep-lab" name="keep_lab_file">
-                    <span>Keep file if this is a lab report (otherwise auto-purged after extraction)</span>
+                    <span>Keep file(s) if lab report (otherwise auto-purged after extraction)</span>
                   </label>
+                  <button type="button" id="omni-clear-file-btn" class="btn btn-ghost btn-sm text-danger">Remove</button>
                 </div>
-                <button type="button" id="omni-clear-file-btn" class="btn btn-ghost btn-sm text-danger">Remove</button>
               </div>
 
               <div class="row-between omni-actions">
                 <div class="row-inline">
-                  <input type="file" id="omni-file-input" accept="image/*,.pdf" class="visually-hidden">
-                  <button type="button" id="omni-pick-file-btn" class="btn btn-sm">Attach Screenshot / Photo / Lab PDF</button>
+                  <input type="file" id="omni-file-input" accept="image/*,.pdf" multiple class="visually-hidden">
+                  <button type="button" id="omni-pick-file-btn" class="btn btn-sm">Attach Screenshots / Photos / Lab PDFs</button>
                   <span id="omni-status" class="muted" role="status" aria-live="polite" style="font-size:0.84rem;"></span>
                 </div>
                 <button type="submit" id="omni-submit-btn" class="btn btn-primary">Log Entry</button>
@@ -296,7 +348,17 @@
                 <button type="button" data-filter="needs_review" aria-pressed="false">Needs Review</button>
               </div>
             </div>
+            <div class="timeline-controls">
+              <input id="timeline-search" type="search" placeholder="Search entries, tags, notes..." aria-label="Search timeline" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="timeline-start" type="date" aria-label="Filter from date" title="From date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="timeline-end" type="date" aria-label="Filter to date" title="To date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <button type="button" id="timeline-clear-filters-btn" class="btn btn-ghost btn-sm" hidden>Clear</button>
+            </div>
             <div id="timeline-list" class="timeline-list"></div>
+            <div id="timeline-footer" class="row-between" hidden>
+              <span id="timeline-count-label" class="muted num" style="font-size:0.82rem;"></span>
+              <button type="button" id="timeline-load-more-btn" class="btn btn-sm">Load More</button>
+            </div>
           </div>
         </section>
 
@@ -386,6 +448,16 @@
             </div>
           </div>
 
+          <div id="trends-marker-legend" class="trends-marker-legend" aria-label="Chart symbol legend">
+            <div class="trends-legend-items">
+              <span class="legend-item"><span class="legend-swatch-goal" aria-hidden="true"></span>Goal / Target</span>
+              <span class="legend-item"><span class="legend-swatch-marker swatch-med" aria-hidden="true"></span>Medication / Supplement Change</span>
+              <span class="legend-item"><span class="legend-swatch-marker swatch-exp" aria-hidden="true"></span>Experiment Started</span>
+              <span class="legend-item"><span class="legend-swatch-marker swatch-habit" aria-hidden="true"></span>Proven Habit Graduated</span>
+            </div>
+            <span class="muted trends-legend-tip">Hover, tap, or Tab any day to inspect values &amp; markers</span>
+          </div>
+
           <!-- 1-Click Weekly Review -->
           <div class="card">
             <div class="row-between">
@@ -395,7 +467,15 @@
               </div>
               <button type="button" id="generate-weekly-review-btn" class="btn btn-primary btn-sm">Generate Weekly Review</button>
             </div>
-            <div id="weekly-review-live" class="md-body" hidden></div>
+            <div id="weekly-review-live-wrap" class="stack-sm" hidden>
+              <div id="weekly-review-activity" class="chat-live-activity" hidden></div>
+              <div id="weekly-review-live" class="md-body"></div>
+              <div id="weekly-review-pending-proposals"></div>
+              <div id="weekly-review-proposal-cta" class="row-between weekly-review-cta" hidden>
+                <span id="weekly-review-proposal-note" class="muted" style="font-size:0.84rem;"></span>
+                <button type="button" id="open-weekly-review-thread-btn" class="btn btn-primary btn-sm">View Proposals in AI Advisor →</button>
+              </div>
+            </div>
             <div id="weekly-reviews-list" class="stack-md" hidden></div>
           </div>
         </section>
@@ -414,14 +494,31 @@
           <div class="card">
             <div class="row-between">
               <h3>Lab Results (Bloodwork)</h3>
-              <button type="button" id="new-lab-btn" class="btn btn-sm">+ Add Manually</button>
+              <div class="row-inline">
+                <input type="file" id="lab-pdf-file-input" accept=".pdf,image/*" class="visually-hidden">
+                <button type="button" id="upload-lab-pdf-btn" class="btn btn-primary btn-sm">Upload Lab PDF</button>
+                <button type="button" id="new-lab-btn" class="btn btn-sm">+ Add Manually</button>
+              </div>
             </div>
-            <p class="muted" style="font-size:0.83rem;">Tip: drag-and-drop or attach a bloodwork PDF or screenshot right into Omni-Log to auto-extract every biomarker.</p>
+            <div class="row-between">
+              <p class="muted" style="font-size:0.83rem;">Upload a bloodwork PDF or screenshot to auto-extract every biomarker, or filter saved panels below.</p>
+              <span id="lab-upload-status" class="muted" role="status" aria-live="polite" style="font-size:0.82rem;"></span>
+            </div>
+            <div class="labs-controls">
+              <input id="labs-search" type="search" placeholder="Search biomarkers, panels, or notes..." aria-label="Search lab results" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <button type="button" id="labs-abnormal-toggle" class="btn btn-sm" aria-pressed="false">Abnormal only</button>
+            </div>
             <div id="labs-list" class="stack-sm"></div>
           </div>
 
           <div class="card">
-            <h3>Health Profile, Goals &amp; Notes</h3>
+            <div class="row-between">
+              <h3>Health Profile, Goals &amp; Notes</h3>
+              <div class="row-inline">
+                <button type="button" id="export-json-btn" class="btn btn-sm">Export JSON</button>
+                <button type="button" id="export-csv-btn" class="btn btn-sm">Export CSV</button>
+              </div>
+            </div>
             <form id="profile-form" class="form-grid" autocomplete="off" aria-label="Health Profile">
               <div class="field">
                 <label for="prof-age">Age</label>
@@ -432,8 +529,8 @@
                 <input id="prof-sex" name="sex" type="text" maxlength="24" placeholder="M / F / Other" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
-                <label for="prof-height">Height (in)</label>
-                <input id="prof-height" name="height_in" type="number" step="0.5" min="36" max="90" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <label id="prof-height-label" for="prof-height">Height (in)</label>
+                <input id="prof-height" name="height_in" type="number" step="0.1" min="36" max="96" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="prof-units">Units</label>
@@ -444,11 +541,14 @@
               </div>
               <div class="field">
                 <label for="prof-tz">Timezone</label>
-                <input id="prof-tz" name="timezone" type="text" placeholder="America/Chicago" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <div class="tz-input-row">
+                  <input id="prof-tz" name="timezone" type="text" placeholder="America/Chicago" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <button type="button" id="detect-tz-btn" class="btn btn-sm" title="Detect browser timezone">Detect</button>
+                </div>
               </div>
               <div class="field">
-                <label for="prof-target-weight">Target Weight (lb)</label>
-                <input id="prof-target-weight" name="target_weight_lb" type="number" step="0.5" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <label id="prof-target-weight-label" for="prof-target-weight">Target Weight (lb)</label>
+                <input id="prof-target-weight" name="target_weight_lb" type="number" step="0.1" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="prof-target-sleep">Target Sleep (hrs)</label>
@@ -475,7 +575,10 @@
                 <textarea id="prof-doc-q" name="doctor_questions_text" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Questions to bring to your clinician..."></textarea>
               </div>
               <div class="field field-full row-between">
-                <span id="profile-save-status" class="muted" role="status" aria-live="polite"></span>
+                <div class="row-inline">
+                  <span id="profile-dirty-pill" class="pill pill-warn" hidden>Unsaved changes</span>
+                  <span id="profile-save-status" class="muted" role="status" aria-live="polite"></span>
+                </div>
                 <button type="submit" class="btn btn-primary">Save Profile</button>
               </div>
             </form>
@@ -490,6 +593,8 @@
               <p class="muted" style="font-size:0.85rem;">Clean clinical snapshot of BP averages (AM/PM), weight, sleep, active meds &amp; adherence, labs, and questions.</p>
             </div>
             <div class="row-inline">
+              <button type="button" id="doctor-export-json-btn" class="btn btn-sm">Export JSON</button>
+              <button type="button" id="doctor-export-csv-btn" class="btn btn-sm">Export CSV</button>
               <button type="button" id="copy-doctor-md-btn" class="btn btn-sm">Copy Markdown</button>
               <button type="button" id="print-doctor-btn" class="btn btn-primary btn-sm">Print / Save PDF</button>
             </div>
@@ -498,6 +603,7 @@
         </section>
       </main>
     </div>
+    <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
   </div>
 
   <!-- MODAL: Edit Entry -->
@@ -525,8 +631,8 @@
           </select>
         </div>
         <div class="field">
-          <label for="ef-occurred">Local Time (YYYY-MM-DDTHH:MM)</label>
-          <input id="ef-occurred" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <label for="ef-occurred">Local Time</label>
+          <input id="ef-occurred" type="datetime-local" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
         <div class="field field-full">
           <label for="ef-tags">Tags (comma separated)</label>
@@ -560,12 +666,112 @@
     </form>
   </dialog>
 
-  <!-- MODAL: New Intervention / Experiment -->
+  <!-- MODAL: Edit Vital -->
+  <dialog id="edit-vital-dialog" closedby="any" aria-labelledby="edit-vital-dialog-title">
+    <form id="edit-vital-form" class="dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="edit-vital-dialog-title" class="dialog-title">Edit Vital</h1>
+        <button type="button" class="btn btn-icon" data-close-dialog="edit-vital-dialog" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="vf-id">
+      <input type="hidden" id="vf-type">
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="vf-recorded">Recorded Time</label>
+          <input id="vf-recorded" type="datetime-local" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div id="vf-weight-fields" class="field-full form-grid" hidden>
+          <div class="field">
+            <label id="vf-weight-label" for="vf-weight">Weight (lb)</label>
+            <input id="vf-weight" type="number" step="0.1" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-bf">Body Fat (%)</label>
+            <input id="vf-bf" type="number" step="0.1" min="2" max="70" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div id="vf-bp-fields" class="field-full form-grid" hidden>
+          <div class="field">
+            <label for="vf-sys">Systolic (mmHg)</label>
+            <input id="vf-sys" type="number" min="60" max="260" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-dia">Diastolic (mmHg)</label>
+            <input id="vf-dia" type="number" min="30" max="160" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-pulse">Pulse (bpm)</label>
+            <input id="vf-pulse" type="number" min="30" max="220" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-tod">Time of Day</label>
+            <select id="vf-tod" autocomplete="off" data-1p-ignore="true">
+              <option value="am">Morning (AM)</option>
+              <option value="pm">Afternoon / Evening (PM)</option>
+            </select>
+          </div>
+        </div>
+        <div id="vf-sleep-fields" class="field-full form-grid" hidden>
+          <div class="field">
+            <label for="vf-sleep-hrs">Sleep Duration (hrs)</label>
+            <input id="vf-sleep-hrs" type="number" step="0.01" min="0.5" max="18" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-sleep-qual">Quality (1–5)</label>
+            <input id="vf-sleep-qual" type="number" min="1" max="5" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-awakenings">Awakenings</label>
+            <input id="vf-awakenings" type="number" min="0" max="30" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-rhr">Resting HR (bpm)</label>
+            <input id="vf-rhr" type="number" min="30" max="160" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="vf-hrv">HRV (ms)</label>
+            <input id="vf-hrv" type="number" step="0.1" min="5" max="300" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field field-full">
+          <label for="vf-notes">Notes</label>
+          <input id="vf-notes" type="text" maxlength="500" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-close-dialog="edit-vital-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Vital</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: New / Edit Intervention / Experiment -->
   <dialog id="intervention-dialog" closedby="any" aria-labelledby="int-dialog-title">
     <form id="intervention-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="int-dialog-title" class="dialog-title">New Intervention</h1>
         <button type="button" class="btn btn-icon" data-close-dialog="intervention-dialog" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="if-id">
+      <div id="if-quickfill-box" class="quickfill-box">
+        <div class="quickfill-row">
+          <input
+            id="if-quickfill"
+            type="text"
+            placeholder='Quick fill: "Walk 30 min after dinner 14 days, target glucose"'
+            aria-label="Quick fill habit or experiment"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <button type="button" id="if-quickfill-btn" class="btn btn-sm">Quick Fill</button>
+        </div>
+        <div class="quickfill-meta">
+          <span class="muted">Offline natural-language parser prefills title, rule, metric, goal direction &amp; trial length.</span>
+          <span id="if-quickfill-status" class="quickfill-status" role="status" aria-live="polite"></span>
+        </div>
       </div>
       <div class="form-grid">
         <div class="field field-full">
@@ -577,10 +783,12 @@
           <input id="if-rule" name="rule_text" type="text" required placeholder="e.g. Finish all coffee/tea before 1:00 PM" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
         <div class="field">
-          <label for="if-status">Initial Stage</label>
+          <label for="if-status">Stage</label>
           <select id="if-status" name="status" autocomplete="off" data-1p-ignore="true">
             <option value="testing">Testing (N-of-1 Experiment)</option>
             <option value="playbook">Proven Habit (Already works)</option>
+            <option value="paused">Paused</option>
+            <option value="archived">Archived</option>
           </select>
         </div>
         <div class="field">
@@ -590,11 +798,12 @@
             <option value="sleep_quality">Sleep Quality (/5)</option>
             <option value="bp_systolic">Systolic BP (mmHg)</option>
             <option value="bp_diastolic">Diastolic BP (mmHg)</option>
-            <option value="weight_lb">Weight (lb)</option>
+            <option value="weight_lb">Weight</option>
             <option value="energy">Energy (/5)</option>
             <option value="mood">Mood (/5)</option>
             <option value="stress">Stress (/5)</option>
             <option value="active_min">Active Minutes</option>
+            <option value="glucose_mg_dl">Blood Glucose (mg/dL)</option>
           </select>
         </div>
         <div class="field">
@@ -619,7 +828,7 @@
             <option value="sleep_7h">7+ hours sleep</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field" id="if-days-wrap">
           <label for="if-days">Trial Length (days)</label>
           <input id="if-days" name="duration_days" type="number" min="5" max="90" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
@@ -627,20 +836,55 @@
           <label for="if-hyp">Hypothesis / Notes</label>
           <textarea id="if-hyp" name="hypothesis" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Why do you expect this to help?"></textarea>
         </div>
+        <div id="if-edit-extras" class="field-full form-grid" hidden>
+          <div class="field field-full">
+            <label for="if-proven">Proven Effect Summary</label>
+            <input id="if-proven" name="proven_effect_summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="e.g. +0.6h avg sleep vs. baseline">
+          </div>
+          <div class="field field-full">
+            <label for="if-outcome">Outcome Notes</label>
+            <textarea id="if-outcome" name="outcome_notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Lessons learned or trial outcome..."></textarea>
+          </div>
+        </div>
       </div>
       <div class="row-between">
         <button type="button" class="btn btn-ghost" data-close-dialog="intervention-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Intervention</button>
+        <button type="submit" id="if-submit-btn" class="btn btn-primary">Save Intervention</button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL: Add Medication / Supplement -->
+  <!-- MODAL: Add / Edit Medication / Supplement -->
   <dialog id="med-dialog" closedby="any" aria-labelledby="med-dialog-title">
     <form id="med-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="med-dialog-title" class="dialog-title">Add Medication / Supplement</h1>
         <button type="button" class="btn btn-icon" data-close-dialog="med-dialog" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="mf-id">
+      <div id="med-quickfill-box" class="quickfill-box">
+        <div class="quickfill-row">
+          <input
+            id="mf-quickfill"
+            type="text"
+            placeholder='Quick fill: "Metformin 500mg twice daily with dinner" — or Ctrl/⌘+V bottle photo'
+            aria-label="Quick fill medication or supplement"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <button type="button" id="mf-quickfill-btn" class="btn btn-sm">Quick Fill</button>
+        </div>
+        <div class="quickfill-meta">
+          <div class="row-inline">
+            <input type="file" id="mf-photo-input" accept="image/*,.pdf" class="visually-hidden">
+            <button type="button" id="mf-photo-btn" class="btn btn-ghost btn-sm">Scan / Drop Bottle Photo</button>
+            <span class="muted">or press Ctrl/⌘+V with a label photo</span>
+          </div>
+          <span id="mf-quickfill-status" class="quickfill-status" role="status" aria-live="polite"></span>
+        </div>
       </div>
       <div class="form-grid">
         <div class="field field-full">
@@ -685,6 +929,10 @@
           <label for="mf-started">Started On</label>
           <input id="mf-started" name="started_on" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
+        <div class="field" id="mf-ended-wrap" hidden>
+          <label for="mf-ended">Ended On (optional)</label>
+          <input id="mf-ended" name="ended_on" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
         <div class="field field-full">
           <label for="mf-notes">Notes / Reason</label>
           <input id="mf-notes" name="notes" type="text" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -692,18 +940,19 @@
       </div>
       <div class="row-between">
         <button type="button" class="btn btn-ghost" data-close-dialog="med-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary">Add to Regimen</button>
+        <button type="submit" id="mf-submit-btn" class="btn btn-primary">Add to Regimen</button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL: Add Lab Result -->
+  <!-- MODAL: Add / Edit Lab Result -->
   <dialog id="lab-dialog" closedby="any" aria-labelledby="lab-dialog-title">
     <form id="lab-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="lab-dialog-title" class="dialog-title">Add Lab Result</h1>
         <button type="button" class="btn btn-icon" data-close-dialog="lab-dialog" aria-label="Close">✕</button>
       </div>
+      <input type="hidden" id="lf-id">
       <div class="form-grid">
         <div class="field">
           <label for="lf-date">Test Date</label>
@@ -750,11 +999,26 @@
       </div>
       <div class="row-between">
         <button type="button" class="btn btn-ghost" data-close-dialog="lab-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Lab</button>
+        <button type="submit" id="lf-submit-btn" class="btn btn-primary">Save Lab</button>
       </div>
     </form>
   </dialog>
 
-  <script type="module" src="/static/app.js?v=6"></script>
+  <!-- MODAL: Shared Confirmation Dialog -->
+  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" autocomplete="off" class="suite-dialog-form">
+      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
+      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
+      <div class="suite-dialog-actions">
+        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
+        <button id="confirm-dialog-ok" type="submit" value="confirm" class="btn btn-primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
+  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/static/app.js?v=9"></script>
 </body>
 </html>

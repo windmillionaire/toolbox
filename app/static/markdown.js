@@ -1,3 +1,34 @@
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.setAttribute("autocomplete", "off");
+  ta.setAttribute("data-1p-ignore", "true");
+  ta.setAttribute("data-lpignore", "true");
+  ta.setAttribute("data-bwignore", "true");
+  ta.setAttribute("data-form-type", "other");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
 function safeUrl(raw) {
   try {
     const parsed = new URL(raw, window.location.origin);
@@ -88,11 +119,32 @@ export function renderMarkdown(container, source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
+      const codeText = codeLines.join("\n");
+      const wrap = document.createElement("div");
+      wrap.className = "code-block-wrap";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "code-copy-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.setAttribute("aria-label", "Copy code block");
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyTextToClipboard(codeText);
+        if (ok) {
+          copyBtn.textContent = "Copied ✓";
+          if (typeof document.ariaNotify === "function") {
+            document.ariaNotify("Copied code block to clipboard", { priority: "normal" });
+          }
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copy";
+          }, 1600);
+        }
+      });
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = codeLines.join("\n");
+      code.textContent = codeText;
       pre.append(code);
-      container.append(pre);
+      wrap.append(copyBtn, pre);
+      container.append(wrap);
       continue;
     }
 

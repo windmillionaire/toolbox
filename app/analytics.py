@@ -15,6 +15,7 @@ METRIC_META: dict[str, dict[str, Any]] = {
     "mood": {"label": "Mood", "unit": "/5", "good_dir": "higher", "digits": 2},
     "stress": {"label": "Stress", "unit": "/5", "good_dir": "lower", "digits": 2},
     "active_min": {"label": "Active Minutes", "unit": "min", "good_dir": "higher", "digits": 0},
+    "glucose_mg_dl": {"label": "Blood Glucose", "unit": "mg/dL", "good_dir": "lower", "digits": 0},
 }
 
 
