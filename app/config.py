@@ -83,6 +83,7 @@ class Settings:
     sentry_environment: str = "development"
     sentry_release: str = "portfolio-planner@0.1.0"
     tiingo_api_key: str = ""
+    internal_context_token: str = ""
     allowlist_file: Path | None = None
     _allowlist_cache: _AllowlistCache = field(
         default_factory=_AllowlistCache, init=False, repr=False, compare=False
@@ -288,5 +289,6 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         sentry_environment=os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
         sentry_release=_detect_release(root),
         tiingo_api_key=os.environ.get("TIINGO_API_KEY", "").strip(),
+        internal_context_token=os.environ.get("INTERNAL_CONTEXT_TOKEN", "").strip(),
         allowlist_file=allowlist_file,
     )

@@ -10,7 +10,11 @@ from app.main import create_portfolio_app
 from app.prompts import build_advisor_prompt, extract_proposals_from_response
 
 
-def _make_settings(tmp_path: Path, allowlist_file: Path | None = None) -> Settings:
+def _make_settings(
+    tmp_path: Path,
+    allowlist_file: Path | None = None,
+    internal_context_token: str = "",
+) -> Settings:
     return Settings(
         root_dir=tmp_path,
         data_dir=tmp_path / "data",
@@ -31,6 +35,7 @@ def _make_settings(tmp_path: Path, allowlist_file: Path | None = None) -> Settin
         sandbox_network="study_sandbox_net",
         activity_touch_path=tmp_path / "last-active",
         dev_bypass_email="alice@example.com",
+        internal_context_token=internal_context_token,
         allowlist_file=allowlist_file,
     )
 
@@ -447,6 +452,81 @@ def test_life_context_outside_assets_policy_and_advisor_runway(tmp_path: Path) -
     assert "Fixed-Income + Cash Runway" in prompt
     assert "$1,500,000 net equity" in prompt
     assert "Primary Home" in prompt and "City Condo" in prompt
+
+
+def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
+    # Disabled by default when no token is configured
+    app_disabled = create_portfolio_app(_make_settings(tmp_path / "disabled"))
+    c_disabled = TestClient(app_disabled)
+    assert c_disabled.get("/internal/context", params={"email": "alice@example.com"}).status_code == 404
+
+    # Enabled with shared secret
+    secret = "local-bridge-secret-1234567890"
+    app = create_portfolio_app(_make_settings(tmp_path / "enabled", internal_context_token=secret))
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+    assert client.post("/api/demo/seed").status_code == 200
+    assert (
+        client.patch(
+            "/api/policy",
+            json={
+                "current_age": 48,
+                "annual_spending_usd": 140000,
+                "other_annual_income_usd": 20000,
+                "outside_assets": [
+                    {"name": "Primary Home", "category": "primary_residence", "estimated_value_usd": 900000, "debt_usd": 100000}
+                ],
+                "ips_notes": "Keep 5 years of fixed income runway.",
+            },
+        ).status_code
+        == 200
+    )
+
+    # Missing/wrong token rejected; Cloudflare proxied header rejected
+    assert client.get("/internal/context", params={"email": "alice@example.com"}).status_code == 403
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "alice@example.com"},
+            headers={"Authorization": "Bearer wrong"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "alice@example.com"},
+            headers={"Authorization": f"Bearer {secret}", "CF-Connecting-IP": "1.2.3.4"},
+        ).status_code
+        == 403
+    )
+
+    # Unknown user returns found=False without leaking another user's data
+    r_missing = client.get(
+        "/internal/context",
+        params={"email": "nobody@example.com"},
+        headers={"Authorization": f"Bearer {secret}"},
+    )
+    assert r_missing.status_code == 200
+    assert r_missing.json() == {"found": False, "email": "nobody@example.com"}
+
+    # Matching user gets structured life-planning context
+    r_ok = client.get(
+        "/internal/context",
+        params={"email": "ALICE@example.com"},
+        headers={"Authorization": f"Bearer {secret}"},
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["found"] is True
+    assert body["total_investable_usd"] > 0
+    assert body["fixed_income_and_cash_usd"] > 0
+    assert len(body["tax_buckets"]) == 3
+    assert body["life_context"]["current_age"] == 48
+    assert body["life_context"]["net_outside_equity_usd"] == 800000.0
+    assert body["life_context"]["combined_net_worth_usd"] == round(body["total_investable_usd"] + 800000.0, 2)
+    assert "5 years" in body["life_context"]["ips_notes"]
+
 
 
 
