@@ -6,8 +6,8 @@ import {
   renderStressTornado,
   renderTaxBucketsBar,
   renderTimelineChart,
-} from "./charts.js?v=4";
-import { renderMarkdown } from "./markdown.js?v=4";
+} from "./charts.js?v=5";
+import { renderMarkdown } from "./markdown.js?v=5";
 
 const state = {
   config: null,
@@ -18,7 +18,6 @@ const state = {
   advisorOpen: false,
   overview: null,
   stagedImports: [],
-  rebalancePreview: null,
   rebalancePlans: [],
   selectedPlanId: "",
   whatifResult: null,
@@ -641,6 +640,10 @@ function renderSuiteSwitcher(suite) {
 }
 
 function showAuthView(errorMsg = "") {
+  state.user = null;
+  state.suite = null;
+  state.rebalancePlans = [];
+  updateRebalanceTodoBadge();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   const switcherBtn = $("suite-switcher-btn");
@@ -948,7 +951,6 @@ function wireTopbarAndTabs() {
   $("clear-sample-btn").addEventListener("click", async () => {
     try {
       await api("/api/portfolio/clear", { method: "POST", body: { scope: "sample" } });
-      state.rebalancePreview = null;
       state.whatifResult = null;
       await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios()]);
       showToast("Cleared sample portfolio. Ready for your real statements!", { tone: "ok" });
@@ -967,7 +969,6 @@ function wireTopbarAndTabs() {
     if (!ok) return;
     try {
       await api("/api/portfolio/clear", { method: "POST", body: { scope: "all" } });
-      state.rebalancePreview = null;
       state.whatifResult = null;
       await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios()]);
       showToast("Cleared all portfolio data.");
@@ -1184,14 +1185,6 @@ function renderAllFromOverview() {
   $("topbar-total").textContent = fmtUsd(ov.total_value_usd);
   $("sample-banner").hidden = !ov.is_sample_portfolio;
   $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
-
-  const driftBadge = $("badge-drift");
-  if (ov.drift_count > 0) {
-    driftBadge.textContent = String(ov.drift_count);
-    driftBadge.hidden = false;
-  } else {
-    driftBadge.hidden = true;
-  }
 
   renderOverviewTab();
   renderHoldingsBucketFilterOptions();
@@ -4021,105 +4014,31 @@ function renderOutsideAssetsEditor() {
   );
 }
 
-// ── Persistent Execution To-Do Checklists & Deterministic Calculator ──────────
+// ── Persistent Execution To-Do Checklists ────────────────────────────────────
 
-function getRebalanceCalcPayload() {
-  const minRaw = $("reb-min-trade")?.value?.trim() || "";
-  return {
-    mode: $("reb-mode")?.value || "full_tax_aware",
-    new_cash_usd: Math.max(0, parseFloat($("reb-new-cash")?.value) || 0),
-    daf_gift_usd: Math.max(0, parseFloat($("reb-daf-gift")?.value) || 0),
-    daf_swap_cash: Boolean($("reb-daf-swap")?.checked),
-    cash_withdraw_usd: Math.max(0, parseFloat($("reb-withdraw")?.value) || 0),
-    min_trade_usd: minRaw === "" ? null : Math.max(0, parseFloat(minRaw) || 0),
-    pricing_mode: state.pricingMode,
-  };
-}
-
-function renderRebalancePreview() {
-  const area = $("rebalance-preview-area");
-  if (!area) return;
-  area.replaceChildren();
-  const prev = state.rebalancePreview;
-  if (!prev) {
-    area.hidden = true;
-    return;
-  }
-  area.hidden = false;
-  const actions = prev.actions || [];
-  const sum = prev.summary || {};
-
-  const head = el(
-    "div",
-    { className: "row-between", style: { marginTop: "0.75rem", marginBottom: "0.5rem" } },
-    el(
-      "div",
-      { className: "row-inline" },
-      el("strong", { textContent: `Preview: ${actions.length} suggested trade(s)` }),
-      sum.est_tax_usd != null ? el("span", { className: "pill num", textContent: `Est. Tax: ${fmtUsd(sum.est_tax_usd)}` }) : null,
-      sum.total_buys_usd ? el("span", { className: "pill pill-ok num", textContent: `Buys ${fmtUsd(sum.total_buys_usd)}` }) : null,
-      sum.total_sells_usd ? el("span", { className: "pill pill-warm num", textContent: `Sells ${fmtUsd(sum.total_sells_usd)}` }) : null,
-    ),
-    el("button", {
-      type: "button",
-      className: "btn btn-ghost btn-sm",
-      textContent: "Hide Preview",
-      onClick: () => {
-        state.rebalancePreview = null;
-        renderRebalancePreview();
-      },
-    }),
+function updateRebalanceTodoBadge() {
+  const badge = $("badge-rebalance-todo");
+  const tab = $("tab-rebalance");
+  if (!badge) return;
+  const openCount = (state.rebalancePlans || []).reduce(
+    (sum, plan) => sum + (plan.actions || []).filter((a) => !a.is_completed).length,
+    0,
   );
-  area.append(head);
-
-  if (Array.isArray(sum.notes) && sum.notes.length) {
-    for (const note of sum.notes) {
-      area.append(el("p", { className: "muted", style: { fontSize: "0.82rem", marginBottom: "0.35rem" }, textContent: `• ${note}` }));
-    }
+  if (openCount > 0) {
+    const label = `${openCount} open ${openCount === 1 ? "trade" : "trades"} to execute`;
+    badge.replaceChildren(
+      document.createTextNode(String(openCount)),
+      el("span", { className: "visually-hidden", textContent: ` open ${openCount === 1 ? "trade" : "trades"} to execute` }),
+    );
+    badge.title = label;
+    badge.hidden = false;
+    if (tab) tab.title = label;
+  } else {
+    badge.textContent = "0";
+    badge.removeAttribute("title");
+    badge.hidden = true;
+    if (tab) tab.removeAttribute("title");
   }
-
-  if (!actions.length) {
-    area.append(el("p", { className: "muted", style: { fontSize: "0.85rem" }, textContent: "Portfolio is within drift bands or below min-trade threshold for these parameters." }));
-    return;
-  }
-
-  const tbody = el(
-    "tbody",
-    {},
-    actions.map((a) =>
-      el(
-        "tr",
-        {},
-        el("th", { scope: "row" }, el("span", { className: `pill ${actionPillMeta(a.action).cls}`, textContent: actionPillMeta(a.action).label }), " ", el("strong", { textContent: a.ticker })),
-        el("td", { "data-label": "Account", textContent: `${a.account_name || "Account"} (${taxBucketLabel(a.tax_bucket)})` }),
-        el("td", { className: "num strong", "data-label": "Amount", textContent: fmtUsd(a.amount_usd) }),
-        el("td", { className: "muted", "data-label": "Tax / Rationale", style: { fontSize: "0.8rem" }, textContent: a.tax_note || a.rationale || "" }),
-      ),
-    ),
-  );
-  area.append(
-    el(
-      "div",
-      { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Deterministic rebalance preview" },
-      el(
-        "table",
-        {},
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { textContent: "Trade" }),
-            el("th", { textContent: "Account" }),
-            el("th", { className: "num", textContent: "Amount" }),
-            el("th", { textContent: "Tax / Rationale" }),
-          ),
-        ),
-        tbody,
-      ),
-    ),
-  );
 }
 
 function populateTradeAccountSelector() {
@@ -4156,48 +4075,6 @@ function wireRebalanceControls() {
     $("advisor-input").value =
       "Review my current drift, unrealized gains/losses, and accounts (respecting my IPS, Legacy/DAF holdings, individual bonds, and auto-rebalancing accounts) and propose a practical set of trades to add to my Execution To-Do Checklist.";
     $("advisor-input").focus();
-  });
-
-  $("rebalance-calc-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = $("reb-preview-btn");
-    btn.disabled = true;
-    btn.textContent = "Calculating...";
-    try {
-      const data = await api("/api/rebalance/preview", {
-        method: "POST",
-        body: getRebalanceCalcPayload(),
-      });
-      state.rebalancePreview = data.preview;
-      renderRebalancePreview();
-    } catch (err) {
-      showToast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Preview Trades";
-    }
-  });
-
-  $("reb-save-plan-btn")?.addEventListener("click", async () => {
-    const btn = $("reb-save-plan-btn");
-    btn.disabled = true;
-    btn.textContent = "Generating...";
-    try {
-      const data = await api("/api/rebalance/plans", {
-        method: "POST",
-        body: getRebalanceCalcPayload(),
-      });
-      state.selectedPlanId = data.plan.id;
-      state.rebalancePreview = null;
-      renderRebalancePreview();
-      await refreshRebalancePlans();
-      showToast(`Created checklist: ${data.plan.title}`, { tone: "ok" });
-    } catch (err) {
-      showToast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Generate & Save Checklist";
-    }
   });
 
   $("new-empty-plan-btn").addEventListener("click", async () => {
@@ -4330,6 +4207,7 @@ function actionPillMeta(action) {
 async function refreshRebalancePlans() {
   const data = await api("/api/rebalance/plans");
   state.rebalancePlans = data.plans || [];
+  updateRebalanceTodoBadge();
   const sel = $("saved-plan-select");
   sel.replaceChildren();
   if (!state.rebalancePlans.length) {
@@ -4419,11 +4297,16 @@ function renderActiveRebalancePlan() {
     for (const act of group.items) {
       const chk = el("input", { type: "checkbox", checked: Boolean(act.is_completed) });
       chk.addEventListener("change", async () => {
-        await api(`/api/rebalance/actions/${act.id}`, {
-          method: "PATCH",
-          body: { is_completed: chk.checked },
-        });
-        await refreshRebalancePlans();
+        try {
+          await api(`/api/rebalance/actions/${act.id}`, {
+            method: "PATCH",
+            body: { is_completed: chk.checked },
+          });
+          await refreshRebalancePlans();
+        } catch (err) {
+          chk.checked = !chk.checked;
+          showToast(err.message, true);
+        }
       });
 
       const execIn = el("input", {

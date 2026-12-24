@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Portfolio Planner</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -190,7 +190,7 @@
           </button>
           <button type="button" role="tab" id="tab-rebalance" data-tab="rebalance" aria-selected="false">
             Rebalance To-Do
-            <span id="badge-drift" class="tab-badge" hidden>0</span>
+            <span id="badge-rebalance-todo" class="tab-badge num" hidden>0</span>
           </button>
           <button type="button" role="tab" id="tab-whatif" data-tab="whatif" aria-selected="false">
             What-If / Flyer Lab
@@ -524,7 +524,7 @@
             <div class="card-header">
               <div>
                 <h2>Execution To-Do Checklists</h2>
-                <p class="muted">Build and refine trades with the deterministic calculator, the AI Advisor, or What-If Lab. Check items off as you execute at your broker and optionally apply them as an interim snapshot.</p>
+                <p class="muted">Build and refine trades with the AI Advisor, What-If Lab, or + Add Trade. Check off trades as you execute at your broker and optionally apply them as an interim snapshot.</p>
               </div>
               <div class="row-inline">
                 <button type="button" id="plan-with-ai-btn" class="btn btn-primary btn-sm">Plan Trades with AI Advisor</button>
@@ -532,52 +532,6 @@
                 <button type="button" id="print-rebalance-btn" class="btn btn-sm">Print Checklist</button>
               </div>
             </div>
-
-            <details id="rebalance-calc-details" class="rebalance-calc-card">
-              <summary class="rebalance-calc-summary">
-                <strong>Deterministic Tax-Aware Rebalance Calculator</strong>
-                <span class="muted" style="font-size:0.82rem;">Cash → IRA/401k/Roth → Taxable LTCG/loss lots · DAF gifting &amp; cash withdrawals</span>
-              </summary>
-              <form id="rebalance-calc-form" class="rebalance-calc-body" autocomplete="off">
-                <div class="form-grid">
-                  <div class="field">
-                    <label for="reb-mode">Rebalance Mode</label>
-                    <select id="reb-mode">
-                      <option value="full_tax_aware">Full Tax-Aware (Cash → Tax-Adv → Taxable)</option>
-                      <option value="tax_advantaged_only">Tax-Advantaged Only ($0 Tax)</option>
-                      <option value="buy_only">Buy-Only (Deploy Cash)</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="reb-new-cash">New Cash to Deploy ($)</label>
-                    <input id="reb-new-cash" type="number" step="100" min="0" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </div>
-                  <div class="field">
-                    <label for="reb-daf-gift">DAF Charitable Gift ($)</label>
-                    <input id="reb-daf-gift" type="number" step="100" min="0" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </div>
-                  <div class="field">
-                    <label for="reb-withdraw">Cash Withdrawal ($)</label>
-                    <input id="reb-withdraw" type="number" step="100" min="0" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </div>
-                  <div class="field">
-                    <label for="reb-min-trade">Min Trade ($ optional)</label>
-                    <input id="reb-min-trade" type="number" step="50" min="0" placeholder="Policy default" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </div>
-                </div>
-                <div class="row-between">
-                  <label class="row-inline" style="cursor:pointer; font-size:0.85rem;">
-                    <input type="checkbox" id="reb-daf-swap">
-                    <span>Cash-Swap DAF (reinvest freed cash into underweight sleeves)</span>
-                  </label>
-                  <div class="row-inline">
-                    <button type="submit" id="reb-preview-btn" class="btn btn-sm">Preview Trades</button>
-                    <button type="button" id="reb-save-plan-btn" class="btn btn-primary btn-sm">Generate &amp; Save Checklist</button>
-                  </div>
-                </div>
-              </form>
-              <div id="rebalance-preview-area" hidden></div>
-            </details>
 
             <div class="row-between" style="padding-top:0.25rem;">
               <select id="saved-plan-select" style="width:auto; min-width:220px; max-width:100%;" aria-label="Select saved rebalance checklist"></select>
@@ -982,6 +936,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>

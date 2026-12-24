@@ -910,6 +910,7 @@ kbd {
 
 .tab-badge {
   font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
   padding: 0.05rem 0.42rem;
   border-radius: 999px;
   background: var(--surface-2);
@@ -1765,46 +1766,6 @@ kbd {
   gap: 0.6rem;
 }
 
-.rebalance-calc-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  padding: 0.65rem 0.85rem;
-}
-
-.rebalance-calc-summary {
-  cursor: pointer;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  list-style: none;
-}
-
-.rebalance-calc-summary::-webkit-details-marker {
-  display: none;
-}
-
-.rebalance-calc-summary::before {
-  content: "▸ ";
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.rebalance-calc-card[open] .rebalance-calc-summary::before {
-  content: "▾ ";
-}
-
-.rebalance-calc-body {
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
 .btn-dirty {
   box-shadow: 0 0 0 2px var(--warm);
 }
@@ -2529,7 +2490,6 @@ dialog::backdrop {
   .dropzone,
   .quick-paste-box,
   .ask-advisor-link,
-  .rebalance-calc-card,
   .toast-region,
   .toast-item,
   dialog,
