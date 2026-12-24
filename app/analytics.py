@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import statistics
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
+
+from app.parsers import is_generic_rule_pattern
 
 
 def _parse_iso(d: str) -> date | None:
@@ -447,15 +451,103 @@ def _is_dup_dismissed(t: dict[str, Any]) -> bool:
     return bool(t.get("triage_reviewed"))
 
 
+_DUP_DATE_STAMP_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bDESC\s+DATE\s*:\s*\d{4,8}\b", re.IGNORECASE),
+    re.compile(r"\bEED\s*:\s*\d{4,8}\b", re.IGNORECASE),
+    re.compile(r"\b(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}\b"),
+    re.compile(r"\b\d{1,2}[-/]\d{1,2}[-/](?:19|20)?\d{2}\b"),
+    re.compile(r"\b(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])\b"),
+)
+_DUP_TAGGED_ID_RE = re.compile(
+    r"\b(TRACE|TRN|IND\s+ID|CONF|REF|TXN|AUTH|SEQ|PMT|PAYMENT|ORDER|INVOICE|INV|TICKET|ORIG\s+ID)"
+    r"(?:\s*#\s*:?|\s*:\s*#?|\s+#)\s*"
+    r"(?!(?:IND\s+NAME|ORIG\s+CO|ORIG\s+ID|DESC\s+DATE|CO\s+ENTRY|SEC|TRACE|EED|TRN)\b)"
+    r"([A-Z0-9][A-Z0-9_-]{1,})(?!\s*:)",
+    re.IGNORECASE,
+)
+_DUP_HASH_NUM_RE = re.compile(r"#(\d{3,})\b")
+_DUP_STANDALONE_DIGITS_RE = re.compile(r"(?<![A-Z0-9])\d{4,}(?![A-Z0-9])")
+_DUP_ALNUM_TOKEN_RE = re.compile(r"(?<![A-Z0-9])[A-Z0-9]{6,}(?![A-Z0-9])")
+_DUP_ACH_LABEL_STOP = frozenset(
+    {"IND", "NAME", "ORIG", "DESC", "DATE", "ENTRY", "DESCR", "SEC", "TRACE", "EED", "TRN"}
+)
+
+
+def _strip_dup_date_stamps(raw_description: str) -> str:
+    out = str(raw_description or "").upper()
+    for rx in _DUP_DATE_STAMP_RES:
+        out = rx.sub(" ", out)
+    return out
+
+
+def _extract_reference_ids(raw_description: str) -> set[str]:
+    """
+    Extract transaction/ticket/trace/reference/account-mask IDs from raw_description so distinct
+    airline tickets, Wise transfers, ACH payments, and masked account suffixes are excluded.
+    """
+    cleaned = _strip_dup_date_stamps(raw_description)
+    ids: set[str] = set()
+    for m in _DUP_TAGGED_ID_RE.finditer(cleaned):
+        tag = re.sub(r"\s+", "_", m.group(1).upper())
+        val = m.group(2).upper()
+        if val not in _DUP_ACH_LABEL_STOP:
+            ids.add(f"{tag}:{val}")
+    for m in _DUP_HASH_NUM_RE.finditer(cleaned):
+        ids.add(f"#{m.group(1)}")
+    for m in _DUP_STANDALONE_DIGITS_RE.finditer(cleaned):
+        ids.add(m.group(0))
+    for m in _DUP_ALNUM_TOKEN_RE.finditer(cleaned):
+        tok = m.group(0)
+        if sum(ch.isdigit() for ch in tok) >= 3:
+            ids.add(tok)
+    return ids
+
+
+def _normalize_raw_description(raw_description: str) -> str:
+    """Uppercase, strip date stamps, and collapse punctuation/whitespace."""
+    cleaned = _strip_dup_date_stamps(raw_description)
+    return re.sub(r"[^A-Z0-9]+", " ", cleaned).strip()
+
+
+def _duplicate_content_hash(tx_a: dict[str, Any], tx_b: dict[str, Any]) -> str:
+    """Deterministic short SHA-256 of both rows' duplicate-relevant fields."""
+    def _row_fields(tx: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tx_date": str(tx.get("tx_date") or ""),
+            "amount_usd": round(float(tx.get("amount_usd") or 0.0), 2),
+            "account_id": str(tx.get("account_id") or ""),
+            "raw_description": str(tx.get("raw_description") or "").strip(),
+            "merchant_name": str(tx.get("merchant_name") or "").strip(),
+            "memo": str(tx.get("memo") or "").strip(),
+            "check_number": str(tx.get("check_number") or "").strip(),
+        }
+
+    payload = json.dumps([_row_fields(tx_a), _row_fields(tx_b)], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _is_opaque_or_generic_merchant(tx: dict[str, Any], mkey: str) -> bool:
+    if tx.get("is_opaque"):
+        return True
+    if not mkey or mkey == "UNKNOWN":
+        return True
+    return is_generic_rule_pattern(mkey)
+
+
 def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
-    Detect:
-      (a) Manual-vs-CSV collisions: MANUAL rows matching an imported row with equal ABS(amount_usd)
-          and same sign within ±5 days (excluding transfers).
-      (b) Double-charges: unreviewed same-(merchant_key, ABS(amount_usd)) expense pairs within <=3 days
-          not offset by a matching refund within 14 days.
+    Stage-1 high-precision deterministic duplicate pre-filter:
+      (a) Manual-vs-CSV collisions: MANUAL rows matching an imported row with equal ABS(amount_usd),
+          same sign, within ±5 days (excluding transfers), requiring same_acct OR same_merch.
+      (b) Double-charges: imported vs imported expense pairs on the SAME account within <=1 day,
+          amount >= $10, excluding distinct check_numbers, distinct reference/ticket/trace/mask IDs,
+          distinct normalized raw_descriptions, habitual repeat-amount items (>= 4 occurrences),
+          and refund-offset pairs within 14 days.
     """
     parsed: list[tuple[dict[str, Any], date, float, int]] = []
+    merchant_tx_counts: dict[str, int] = defaultdict(int)
+    same_amount_counts: dict[tuple[str, str, float], int] = defaultdict(int)
+
     for t in all_transactions:
         d = _parse_iso(t.get("tx_date", ""))
         if d is None:
@@ -464,7 +556,14 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
         if abs(amt) < 0.01:
             continue
         sign = 1 if amt > 0 else -1
-        parsed.append((t, d, round(abs(amt), 2), sign))
+        abs_amt = round(abs(amt), 2)
+        parsed.append((t, d, abs_amt, sign))
+
+        mkey = str(t.get("merchant_key") or "").strip().upper()
+        if mkey and mkey != "UNKNOWN":
+            merchant_tx_counts[mkey] += 1
+            if (t.get("flow_kind") or "expense") == "expense" and sign < 0:
+                same_amount_counts[(str(t.get("account_id") or ""), mkey, abs_amt)] += 1
 
     duplicates: list[dict[str, Any]] = []
     paired_ids: set[str] = set()
@@ -482,15 +581,25 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
         if m_tx.get("triage_dismissed"):
             continue
         m_key = str(m_tx.get("merchant_key") or "").strip().upper()
+        m_generic = _is_opaque_or_generic_merchant(m_tx, m_key)
         for i_tx, i_d, _, _ in imported_by_key.get((amt, sign), ()):
             if _is_dup_dismissed(i_tx):
                 continue
             day_diff = abs((i_d - m_d).days)
             if day_diff > 5:
                 continue
-            same_acct = 0 if m_tx.get("account_id") == i_tx.get("account_id") else 1
+            same_acct_bool = m_tx.get("account_id") == i_tx.get("account_id")
             i_key = str(i_tx.get("merchant_key") or "").strip().upper()
-            same_merch = 0 if (m_key and i_key and (m_key == i_key or m_key in i_key or i_key in m_key)) else 1
+            i_generic = _is_opaque_or_generic_merchant(i_tx, i_key)
+            same_merch_bool = (
+                m_generic
+                or i_generic
+                or bool(m_key and i_key and (m_key == i_key or m_key in i_key or i_key in m_key))
+            )
+            if not (same_acct_bool or same_merch_bool):
+                continue
+            same_acct = 0 if same_acct_bool else 1
+            same_merch = 0 if same_merch_bool else 1
             manual_candidates.append((same_acct, same_merch, day_diff, m_tx, i_tx))
 
     manual_candidates.sort(key=lambda c: (c[0], c[1], c[2]))
@@ -503,23 +612,30 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
         used_imported.add(i_tx["id"])
         paired_ids.add(m_tx["id"])
         paired_ids.add(i_tx["id"])
+        pair_key = f"manual_vs_csv:{m_tx['id']}:{i_tx['id']}"
+        i_key = str(i_tx.get("merchant_key") or m_tx.get("merchant_key") or "").strip().upper()
+        abs_amt = round(abs(float(m_tx["amount_usd"])), 2)
         duplicates.append(
             {
-                "id": f"dup:manual:{m_tx['id']}:{i_tx['id']}",
+                "id": pair_key,
+                "pair_key": pair_key,
+                "content_hash": _duplicate_content_hash(m_tx, i_tx),
                 "kind": "manual_vs_csv",
-                "amount_usd": round(abs(float(m_tx["amount_usd"])), 2),
+                "amount_usd": abs_amt,
                 "day_diff": day_diff,
                 "manual_tx": m_tx,
                 "imported_tx": i_tx,
                 "tx_ids": [m_tx["id"], i_tx["id"]],
                 "merchant_name": i_tx.get("merchant_name") or m_tx.get("merchant_name") or "",
+                "merchant_tx_count": merchant_tx_counts.get(i_key, 0),
+                "same_amount_count": same_amount_counts.get((str(i_tx.get("account_id") or ""), i_key, abs_amt), 0),
                 "reason": f"Manual entry ({m_tx['tx_date']}) matches imported row ({i_tx['tx_date']})",
             }
         )
 
-    # (b) Same-merchant / same-amount double-charge detection within <=3 days (not offset by refund)
+    # (b) High-precision imported vs imported double-charge detection
     refunds_by_key: dict[tuple[str, float], list[tuple[str, date]]] = defaultdict(list)
-    expenses_by_key: dict[tuple[str, float], list[tuple[dict[str, Any], date]]] = defaultdict(list)
+    expenses_by_key: dict[tuple[str, str, float], list[tuple[dict[str, Any], date, str, str, frozenset[str]]]] = defaultdict(list)
 
     for t, d, amt, sign in parsed:
         mkey = str(t.get("merchant_key") or "").strip().upper()
@@ -528,20 +644,47 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
         fk = t.get("flow_kind") or "expense"
         if fk == "refund" or (sign > 0 and fk in {"expense", "refund"}):
             refunds_by_key[(mkey, amt)].append((t["id"], d))
-        elif fk == "expense" and sign < 0 and amt >= 1.0 and t["id"] not in paired_ids:
-            expenses_by_key[(mkey, amt)].append((t, d))
+        elif fk == "expense" and sign < 0 and amt >= 10.0 and not _is_manual_tx(t) and t["id"] not in paired_ids:
+            raw_desc = str(t.get("raw_description") or "")
+            norm_desc = _normalize_raw_description(raw_desc)
+            chk_num = str(t.get("check_number") or "").strip()
+            ref_ids = frozenset(_extract_reference_ids(raw_desc))
+            expenses_by_key[(str(t.get("account_id") or ""), mkey, amt)].append((t, d, norm_desc, chk_num, ref_ids))
 
     used_refund_ids: set[str] = set()
-    for (mkey, amt), rows in expenses_by_key.items():
+    for (acct_id, mkey, amt), rows in expenses_by_key.items():
         if len(rows) < 2:
             continue
-        rows.sort(key=lambda r: (r[1], r[0]["id"]))
+        hist_same_amt = same_amount_counts.get((acct_id, mkey, amt), len(rows))
+        # High-frequency repeat-amount habit suppression (tolls, daily markets, rentals)
+        if hist_same_amt >= 4:
+            continue
+
+        # Sort identical (norm_desc, check_number, ref_ids) rows adjacent and chronological
+        rows.sort(key=lambda r: (r[2], r[3], tuple(sorted(r[4])), r[1], r[0]["id"]))
         i = 0
         while i < len(rows) - 1:
-            tx_a, d_a = rows[i]
-            tx_b, d_b = rows[i + 1]
+            tx_a, d_a, norm_a, chk_a, ids_a = rows[i]
+            tx_b, d_b, norm_b, chk_b, ids_b = rows[i + 1]
+
+            # Distinct check_number -> exclude
+            if (chk_a or chk_b) and chk_a != chk_b:
+                i += 1
+                continue
+            # Distinct extracted reference / ticket / trace / mask IDs -> exclude
+            if (ids_a or ids_b) and ids_a != ids_b:
+                i += 1
+                continue
+            # Distinct normalized raw_description -> exclude
+            if norm_a and norm_b and norm_a != norm_b:
+                i += 1
+                continue
+
+            # Ensure chronological order (first_tx <= second_tx)
+            if (d_b, tx_b["id"]) < (d_a, tx_a["id"]):
+                tx_a, d_a, tx_b, d_b = tx_b, d_b, tx_a, d_a
             day_diff = (d_b - d_a).days
-            if day_diff > 3:
+            if day_diff > 1:
                 i += 1
                 continue
             # Skip if both rows are already dismissed / reviewed
@@ -561,9 +704,14 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
                 i += 2
                 continue
 
+            lo_id, hi_id = (tx_a["id"], tx_b["id"]) if tx_a["id"] <= tx_b["id"] else (tx_b["id"], tx_a["id"])
+            pair_key = f"double_charge:{lo_id}:{hi_id}"
+            hash_a, hash_b = (tx_a, tx_b) if tx_a["id"] <= tx_b["id"] else (tx_b, tx_a)
             duplicates.append(
                 {
-                    "id": f"dup:double:{tx_a['id']}:{tx_b['id']}",
+                    "id": pair_key,
+                    "pair_key": pair_key,
+                    "content_hash": _duplicate_content_hash(hash_a, hash_b),
                     "kind": "double_charge",
                     "amount_usd": amt,
                     "day_diff": day_diff,
@@ -571,6 +719,8 @@ def _detect_duplicate_candidates(all_transactions: list[dict[str, Any]]) -> list
                     "second_tx": tx_b,
                     "tx_ids": [tx_a["id"], tx_b["id"]],
                     "merchant_name": tx_a.get("merchant_name") or tx_b.get("merchant_name") or mkey,
+                    "merchant_tx_count": merchant_tx_counts.get(mkey, 0),
+                    "same_amount_count": hist_same_amt,
                     "reason": f"Possible double-charge ({tx_a['tx_date']} & {tx_b['tx_date']})",
                 }
             )
@@ -592,6 +742,8 @@ def compute_overview(
     month: str = "",
     date_from: str = "",
     date_to: str = "",
+    duplicate_reviews: dict[str, dict[str, Any]] | None = None,
+    require_ai_review: bool = False,
 ) -> dict[str, Any]:
     all_dates = [t["tx_date"] for t in all_transactions if t.get("tx_date")]
     start_iso, end_iso, tf_label = resolve_timeframe(
@@ -887,7 +1039,35 @@ def compute_overview(
             triage_items.append({**t, "triage_reason": reason})
 
     triage_items.sort(key=lambda x: (abs(float(x.get("amount_usd") or 0.0)), x.get("tx_date", "")), reverse=True)
-    duplicate_items = _detect_duplicate_candidates(all_transactions)
+    raw_duplicate_candidates = _detect_duplicate_candidates(all_transactions)
+
+    # Stage-2 cached Gemini Helium screening gate
+    reviews_map = duplicate_reviews or {}
+    visible_duplicates: list[dict[str, Any]] = []
+    unreviewed_duplicates: list[dict[str, Any]] = []
+    for cand in raw_duplicate_candidates:
+        rev = reviews_map.get(cand["pair_key"])
+        if rev and str(rev.get("verdict") or "").lower() == "dismissed":
+            continue
+        if rev and str(rev.get("content_hash") or "") == cand["content_hash"]:
+            verdict = str(rev.get("verdict") or "").lower()
+            confidence = str(rev.get("confidence") or "").lower()
+            if verdict == "likely_duplicate" and confidence in {"high", "medium"}:
+                visible_duplicates.append(
+                    {
+                        **cand,
+                        "ai_reviewed": True,
+                        "ai_confidence": confidence,
+                        "ai_reason": str(rev.get("reason") or "").strip(),
+                        "ai_model": str(rev.get("model") or "").strip(),
+                    }
+                )
+            continue
+        # No matching cached review yet
+        if require_ai_review:
+            unreviewed_duplicates.append(cand)
+        else:
+            visible_duplicates.append({**cand, "ai_reviewed": False})
 
     anchor_date = _parse_iso(max(all_dates)) if all_dates else date.today()
     if anchor_date is None:
@@ -940,11 +1120,14 @@ def compute_overview(
             "opaque_threshold_usd": opaque_thresh,
             "uncategorized_total_count": global_uncategorized,
             "opaque_pending_count": global_opaque_pending,
-            "duplicate_count": len(duplicate_items),
-            "total_count": len(triage_items) + len(duplicate_items),
+            "duplicate_count": len(visible_duplicates),
+            "duplicates_pending_review": len(unreviewed_duplicates) if require_ai_review else 0,
+            "duplicates_scanning": False,
+            "total_count": len(triage_items) + len(visible_duplicates),
             "items": triage_items[:500],
-            "duplicates": duplicate_items[:100],
+            "duplicates": visible_duplicates[:100],
         },
+        "unreviewed_duplicate_candidates": unreviewed_duplicates if require_ai_review else [],
         "available_years": available_years,
         "available_months": available_months,
     }

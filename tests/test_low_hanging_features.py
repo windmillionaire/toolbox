@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import dataclasses
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
-from app.analytics import compute_overview
+from app.analytics import _detect_duplicate_candidates, compute_overview
 from app.config import Settings
 from app.db import DEFAULT_CATEGORIES, new_id
+from app.duplicate_reviewer import HELIUM_MODEL, DuplicateReviewError, GeminiDuplicateReviewer
 from app.main import create_spending_app
 
 
@@ -416,3 +421,490 @@ def test_s6_category_drift_vs_prior_3m_rolling_baseline() -> None:
     assert single_cats["dining"]["baseline_3m_avg_usd"] == 400.0
     assert single_cats["dining"]["delta_pct"] == 40.0
     assert single_cats["groceries"]["delta_pct"] == -20.0
+
+
+def test_stage1_duplicate_prefilter_excludes_false_positives_and_keeps_real_candidates() -> None:
+    def _row(
+        tid: str,
+        dt: str,
+        raw: str,
+        mkey: str,
+        amt: float,
+        *,
+        acct: str = "acc_1",
+        check_number: str = "",
+        source_type: str = "Sale",
+        is_opaque: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "id": tid,
+            "account_id": acct,
+            "account_name": f"Card {acct}",
+            "tx_date": dt,
+            "raw_description": raw,
+            "merchant_name": mkey.title(),
+            "merchant_key": mkey,
+            "amount_usd": amt,
+            "flow_kind": "expense",
+            "transfer_subtype": "",
+            "entity_scope": "personal",
+            "category_id": None,
+            "source_type": source_type,
+            "check_number": check_number,
+            "is_one_off": False,
+            "is_opaque": is_opaque,
+            "triage_reviewed": True,
+            "triage_dismissed": False,
+            "memo": "",
+        }
+
+    txs = [
+        # 1. Distinct airline ticket numbers -> EXCLUDE
+        _row("air_1", "2026-04-10", "UNITED      0162105865222", "UNITED", -412.50),
+        _row("air_2", "2026-04-10", "UNITED      0162105865221", "UNITED", -412.50),
+        # 2. Distinct Wise TRACE# / TRN / IND ID -> EXCLUDE
+        _row(
+            "wise_1",
+            "2026-04-10",
+            "ORIG CO NAME:WISE US INC TRACE#:021000021234567 EED:260410 IND ID:P9001 TRN: 0207453924TC",
+            "WISE US INC",
+            -750.00,
+        ),
+        _row(
+            "wise_2",
+            "2026-04-10",
+            "ORIG CO NAME:WISE US INC TRACE#:021000021234568 EED:260410 IND ID:P9002 TRN: 0207453925TC",
+            "WISE US INC",
+            -750.00,
+        ),
+        # 3. Distinct contractor ACH recipients & payment numbers -> EXCLUDE
+        _row(
+            "ach_1",
+            "2026-04-11",
+            "ACH PAYMENT 11207405580 TO ALEX SMITH ####4002",
+            "CONTRACTOR PAY",
+            -1200.00,
+        ),
+        _row(
+            "ach_2",
+            "2026-04-11",
+            "ACH PAYMENT 11207405578 TO JORDAN LEE ######0690",
+            "CONTRACTOR PAY",
+            -1200.00,
+        ),
+        # 4. Distinct standalone payment IDs -> EXCLUDE
+        _row("pay_1", "2026-04-12", "VENDOR BILLPAY 87518006", "VENDOR BILLPAY", -225.00),
+        _row("pay_2", "2026-04-12", "VENDOR BILLPAY 87517965", "VENDOR BILLPAY", -225.00),
+        # 5. Distinct check numbers -> EXCLUDE
+        _row("chk_1", "2026-04-12", "VENDOR CHECK PAYMENT", "VENDOR CHECK", -350.00, check_number="1042"),
+        _row("chk_2", "2026-04-12", "VENDOR CHECK PAYMENT", "VENDOR CHECK", -350.00, check_number="1043"),
+        # 6. Different accounts -> EXCLUDE for double_charge
+        _row("acc_a", "2026-04-12", "ACME HARDWARE", "ACME HARDWARE", -64.00, acct="acc_1"),
+        _row("acc_b", "2026-04-12", "ACME HARDWARE", "ACME HARDWARE", -64.00, acct="acc_2"),
+        # 7. Habitual repeat-amount charge (4+ historical occurrences, e.g. $25 toll auto-reload) -> EXCLUDE
+        _row("toll_1", "2026-03-01", "METRO TOLL RELOAD", "METRO TOLL RELOAD", -25.00),
+        _row("toll_2", "2026-03-15", "METRO TOLL RELOAD", "METRO TOLL RELOAD", -25.00),
+        _row("toll_3", "2026-04-10", "METRO TOLL RELOAD", "METRO TOLL RELOAD", -25.00),
+        _row("toll_4", "2026-04-11", "METRO TOLL RELOAD", "METRO TOLL RELOAD", -25.00),
+        # 8. Small repeat charge (< $10.00) -> EXCLUDE
+        _row("small_1", "2026-04-10", "CITY TRANSIT FARE", "CITY TRANSIT FARE", -6.50),
+        _row("small_2", "2026-04-10", "CITY TRANSIT FARE", "CITY TRANSIT FARE", -6.50),
+        # 9. 2-day gap (> 1 day window) -> EXCLUDE
+        _row("gap_1", "2026-04-10", "MIDTOWN BAKERY", "MIDTOWN BAKERY", -18.50),
+        _row("gap_2", "2026-04-12", "MIDTOWN BAKERY", "MIDTOWN BAKERY", -18.50),
+        # 10. Distinct normalized raw_description (different location/memo without digits) -> EXCLUDE
+        _row("loc_1", "2026-04-10", "ZAP TRANSFER TO ALICE", "ZAP TRANSFER", -95.00),
+        _row("loc_2", "2026-04-10", "ZAP TRANSFER TO BOB", "ZAP TRANSFER", -95.00),
+        # 11. Manual vs CSV unrelated merchants on DIFFERENT accounts -> EXCLUDE
+        _row("man_unrel", "2026-04-10", "CORNER FLORIST", "CORNER FLORIST", -55.00, acct="acc_1", source_type="MANUAL"),
+        _row("imp_unrel", "2026-04-11", "DOWNTOWN GARAGE", "DOWNTOWN GARAGE", -55.00, acct="acc_2"),
+        # 12. Genuine next-day double charge (differing only in MM/DD date stamp, >= $10, <= 1 day, < 4 occurrences) -> INCLUDE
+        _row("real_1", "2026-04-14", "CARD PURCHASE 04/14 SUMMIT DENTAL LAB", "SUMMIT DENTAL LAB", -185.00),
+        _row("real_2", "2026-04-15", "CARD PURCHASE 04/15 SUMMIT DENTAL LAB", "SUMMIT DENTAL LAB", -185.00),
+        # 13. Genuine manual vs CSV collision on same merchant across different accounts -> INCLUDE
+        _row("man_ok", "2026-04-16", "HARBOR BOOKSHOP", "HARBOR BOOKSHOP", -48.20, acct="acc_1", source_type="MANUAL"),
+        _row("imp_ok", "2026-04-18", "HARBOR BOOKSHOP INC", "HARBOR BOOKSHOP", -48.20, acct="acc_2"),
+    ]
+
+    cands = _detect_duplicate_candidates(txs)
+    by_key = {c["pair_key"]: c for c in cands}
+    assert set(by_key.keys()) == {
+        "manual_vs_csv:man_ok:imp_ok",
+        "double_charge:real_1:real_2",
+    }
+
+    dbl = by_key["double_charge:real_1:real_2"]
+    assert dbl["id"] == "double_charge:real_1:real_2"
+    assert len(dbl["content_hash"]) == 16
+    assert dbl["merchant_tx_count"] == 2
+    assert dbl["same_amount_count"] == 2
+    assert dbl["day_diff"] == 1
+
+    man = by_key["manual_vs_csv:man_ok:imp_ok"]
+    assert man["id"] == "manual_vs_csv:man_ok:imp_ok"
+    assert len(man["content_hash"]) == 16
+    assert man["day_diff"] == 2
+
+
+class _FakeDuplicateReviewer:
+    def __init__(
+        self,
+        verdicts_by_merchant: dict[str, tuple[str, str, str]],
+        *,
+        fail_next: bool = False,
+        gate: threading.Event | None = None,
+    ) -> None:
+        self.verdicts_by_merchant = verdicts_by_merchant
+        self.fail_next = fail_next
+        self.gate = gate
+        self.calls: list[list[str]] = []
+
+    def review_candidates(self, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+        if self.gate is not None:
+            self.gate.wait(timeout=5.0)
+        self.calls.append([c["pair_key"] for c in candidates])
+        if self.fail_next:
+            self.fail_next = False
+            raise DuplicateReviewError("Simulated transient Helium 503")
+        reviews: list[dict[str, Any]] = []
+        for cand in candidates:
+            m_up = str(cand.get("merchant_name") or "").upper()
+            verdict, confidence, reason = ("not_duplicate", "high", "No match rule")
+            for needle, decision in self.verdicts_by_merchant.items():
+                if needle.upper() in m_up:
+                    verdict, confidence, reason = decision
+                    break
+            tx_ids = cand.get("tx_ids") or ["", ""]
+            reviews.append(
+                {
+                    "pair_key": cand["pair_key"],
+                    "kind": cand["kind"],
+                    "tx_a_id": tx_ids[0],
+                    "tx_b_id": tx_ids[1],
+                    "content_hash": cand["content_hash"],
+                    "verdict": verdict,
+                    "confidence": confidence,
+                    "reason": reason,
+                    "model": HELIUM_MODEL,
+                }
+            )
+        return {
+            "reviews": reviews,
+            "model": HELIUM_MODEL,
+            "usage": {"input_tokens": 240, "output_tokens": 85, "thinking_tokens": 15},
+            "duration_seconds": 0.42,
+        }
+
+
+def test_stage2_helium_duplicate_screening_gate_cache_dismiss_prune_and_transient_error(
+    tmp_path: Path,
+) -> None:
+    gate = threading.Event()
+    fake_reviewer = _FakeDuplicateReviewer(
+        verdicts_by_merchant={
+            "SUMMIT": ("likely_duplicate", "high", "Identical non-habitual lab charge on consecutive days."),
+            "CORNER": ("not_duplicate", "high", "Frequent neighborhood market; separate daily visits."),
+            "BORDERLINE": ("likely_duplicate", "low", "Uncertain repeat retail charge."),
+            "WHOLE FOODS": ("likely_duplicate", "medium", "Manual receipt matches posted card settlement."),
+        },
+        gate=gate,
+    )
+    app = create_spending_app(_make_settings(tmp_path), duplicate_reviewer=fake_reviewer)
+    client = TestClient(app)
+    user = _login(client, "alice@example.com")
+
+    acc = client.post(
+        "/api/accounts",
+        json={
+            "name": "Chase Sapphire",
+            "institution": "Chase",
+            "account_mask": "****8891",
+            "account_type": "credit_card",
+            "entity_scope": "personal",
+        },
+    ).json()["account"]
+    cats = client.get("/api/categories").json()["categories"]
+    groceries = next(c for c in cats if c["slug"] == "groceries")
+
+    # Seed:
+    # - 1 manual_vs_csv pair (Whole Foods $74.20)
+    # - 3 double_charge pairs passing Stage 1:
+    #   (1) SUMMIT LAB $185 -> Helium: likely_duplicate (high) -> MUST SURFACE
+    #   (2) CORNER MARKET $14.50 -> Helium: not_duplicate (high) -> MUST HIDE
+    #   (3) BORDERLINE SHOP $32.00 -> Helium: likely_duplicate (low) -> MUST HIDE
+    manual_tx = client.post(
+        "/api/transactions",
+        json={
+            "account_id": acc["id"],
+            "tx_date": "2026-04-10",
+            "merchant_name": "Whole Foods Market",
+            "amount_usd": -74.20,
+            "flow_kind": "expense",
+            "category_id": groceries["id"],
+            "memo": "Weekend groceries",
+        },
+    ).json()["transaction"]
+
+    cc_csv = "\n".join(
+        [
+            "Transaction Date,Post Date,Description,Category,Type,Amount,Memo",
+            "04/11/2026,04/12/2026,WHOLE FOODS MARKET 10244,Groceries,Sale,-74.20,",
+            "04/14/2026,04/14/2026,SUMMIT LAB DIAGNOSTICS,Health,Sale,-185.00,",
+            "04/15/2026,04/15/2026,SUMMIT LAB DIAGNOSTICS,Health,Sale,-185.00,",
+            "04/14/2026,04/14/2026,CORNER MARKET EXPRESS,Groceries,Sale,-14.50,",
+            "04/15/2026,04/15/2026,CORNER MARKET EXPRESS,Groceries,Sale,-14.50,",
+            "04/14/2026,04/14/2026,BORDERLINE SHOP LLC,Shopping,Sale,-32.00,",
+            "04/15/2026,04/15/2026,BORDERLINE SHOP LLC,Shopping,Sale,-32.00,",
+        ]
+    ).encode("utf-8")
+    r_imp = client.post(
+        "/api/imports/csv",
+        data={"account_id": acc["id"]},
+        files=[("files", ("Chase8891_Screen.csv", cc_csv, "text/csv"))],
+    )
+    assert r_imp.status_code == 200
+    imp_id = r_imp.json()["imports"][0]["id"]
+
+    # 1. BEFORE Helium approves (gate is closed): ALL 4 candidates MUST be held back!
+    ov_pending = client.get("/api/overview").json()
+    assert "unreviewed_duplicate_candidates" not in ov_pending
+    assert ov_pending["triage"]["duplicates"] == []
+    assert ov_pending["triage"]["duplicate_count"] == 0
+    assert ov_pending["triage"]["duplicates_pending_review"] == 4
+    assert ov_pending["triage"]["duplicates_scanning"] is True
+
+    # 2. Release gate and trigger synchronous screen endpoint (awaits in-flight / completes screening)
+    gate.set()
+    r_screen = client.post("/api/triage/screen-duplicates")
+    assert r_screen.status_code == 200
+    screen_body = r_screen.json()
+    assert screen_body["likely_duplicates"] == 2
+    assert screen_body["dismissed_or_cleared"] == 2
+
+    # 3. Overview now surfaces ONLY the high/medium likely_duplicate pairs with Helium metadata!
+    ov_after = client.get("/api/overview").json()
+    assert ov_after["triage"]["duplicates_pending_review"] == 0
+    assert ov_after["triage"]["duplicates_scanning"] is False
+    dups = ov_after["triage"]["duplicates"]
+    assert len(dups) == 2
+    by_kind = {d["kind"]: d for d in dups}
+    assert "SUMMIT" in by_kind["double_charge"]["merchant_name"].upper()
+    assert by_kind["double_charge"]["ai_reviewed"] is True
+    assert by_kind["double_charge"]["ai_confidence"] == "high"
+    assert "Identical non-habitual" in by_kind["double_charge"]["ai_reason"]
+    assert by_kind["double_charge"]["ai_model"] == HELIUM_MODEL
+
+    assert by_kind["manual_vs_csv"]["manual_tx"]["id"] == manual_tx["id"]
+    assert by_kind["manual_vs_csv"]["ai_reviewed"] is True
+    assert by_kind["manual_vs_csv"]["ai_confidence"] == "medium"
+
+    # Usage was logged to usage_logs
+    assert app.state.db.monthly_token_usage(user["id"]) >= 325
+
+    # Cached verdicts prevent redundant Helium calls on subsequent overview loads
+    calls_after_first = len(fake_reviewer.calls)
+    assert client.get("/api/overview").status_code == 200
+    assert len(fake_reviewer.calls) == calls_after_first
+
+    # 4. Dismissing a duplicate pair stores verdict="dismissed" and stays dismissed even after memo edit
+    summit_dup = by_kind["double_charge"]
+    r_dis = client.post(
+        "/api/triage/dismiss",
+        json={
+            "tx_ids": summit_dup["tx_ids"],
+            "pair_key": summit_dup["id"],
+            "kind": summit_dup["kind"],
+        },
+    )
+    assert r_dis.status_code == 200
+    stored_reviews = app.state.db.list_duplicate_reviews(user["id"])
+    assert stored_reviews[summit_dup["id"]]["verdict"] == "dismissed"
+    # Even editing a memo on one side (which changes content_hash) MUST NOT resurface a dismissed pair
+    assert client.patch(
+        f"/api/transactions/{summit_dup['first_tx']['id']}",
+        json={"memo": "Confirmed two separate lab tests"},
+    ).status_code == 200
+    ov_post_dismiss = client.get("/api/overview").json()
+    assert [d["kind"] for d in ov_post_dismiss["triage"]["duplicates"]] == ["manual_vs_csv"]
+
+    # 5. Deleting a transaction prunes its duplicate_reviews row; deleting import prunes the rest
+    man_pair_key = by_kind["manual_vs_csv"]["id"]
+    assert man_pair_key in app.state.db.list_duplicate_reviews(user["id"])
+    assert client.delete(f"/api/transactions/{manual_tx['id']}").status_code == 200
+    assert man_pair_key not in app.state.db.list_duplicate_reviews(user["id"])
+
+    assert len(app.state.db.list_duplicate_reviews(user["id"])) == 3
+    assert client.delete(f"/api/imports/{imp_id}").status_code == 200
+    assert app.state.db.list_duplicate_reviews(user["id"]) == {}
+
+
+def test_stage2_transient_helium_failure_holds_back_without_caching_error(tmp_path: Path) -> None:
+    flaky_reviewer = _FakeDuplicateReviewer(
+        verdicts_by_merchant={
+            "APEX": ("likely_duplicate", "high", "Exact same-day duplicate contractor invoice."),
+        },
+        fail_next=True,
+    )
+    app = create_spending_app(_make_settings(tmp_path), duplicate_reviewer=flaky_reviewer)
+    client = TestClient(app)
+    user = _login(client, "alice@example.com")
+
+    acc = client.post(
+        "/api/accounts",
+        json={
+            "name": "Chase Business",
+            "institution": "Chase",
+            "account_mask": "****4411",
+            "account_type": "credit_card",
+            "entity_scope": "llc",
+        },
+    ).json()["account"]
+
+    cc_csv = "\n".join(
+        [
+            "Transaction Date,Post Date,Description,Category,Type,Amount,Memo",
+            "04/14/2026,04/14/2026,APEX DESIGN STUDIO,Services,Sale,-250.00,",
+            "04/14/2026,04/14/2026,APEX DESIGN STUDIO,Services,Sale,-250.00,",
+        ]
+    ).encode("utf-8")
+    assert client.post(
+        "/api/imports/csv",
+        data={"account_id": acc["id"]},
+        files=[("files", ("Chase4411_Flaky.csv", cc_csv, "text/csv"))],
+    ).status_code == 200
+
+    # Wait briefly for the background scan triggered by import to hit the simulated failure
+    deadline = time.monotonic() + 3.0
+    while app.state.duplicate_review_manager.is_scanning(user["id"]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    # On failure: nothing cached in duplicate_reviews AND candidate is held back (never leaked unvetted!)
+    assert app.state.db.list_duplicate_reviews(user["id"]) == {}
+    ov_fail = client.get("/api/overview").json()
+    assert ov_fail["triage"]["duplicates"] == []
+    assert ov_fail["triage"]["duplicates_pending_review"] == 1
+    # Cooldown prevents tight retry spam on background overview polling
+    assert ov_fail["triage"]["duplicates_scanning"] is False
+
+    # Explicit synchronous retry succeeds once transient error clears
+    r_retry = client.post("/api/triage/screen-duplicates")
+    assert r_retry.status_code == 200
+    assert r_retry.json()["reviewed"] == 1
+    assert r_retry.json()["likely_duplicates"] == 1
+
+    ov_ok = client.get("/api/overview").json()
+    assert len(ov_ok["triage"]["duplicates"]) == 1
+    assert ov_ok["triage"]["duplicates"][0]["ai_reviewed"] is True
+    assert ov_ok["triage"]["duplicates"][0]["ai_confidence"] == "high"
+
+
+def test_gemini_duplicate_reviewer_batches_and_parses_helium_response(tmp_path: Path, monkeypatch: Any) -> None:
+    import app.duplicate_reviewer as dr_mod
+
+    sent_payloads: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._body = body
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    def _fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> _FakeResp:
+        assert url.endswith(f"/{HELIUM_MODEL}:generateContent")
+        assert headers["x-goog-api-key"] == "fake-test-key"
+        assert timeout == 25.0
+        sent_payloads.append(json)
+        gen_cfg = json["generationConfig"]
+        assert gen_cfg["responseMimeType"] == "application/json"
+        assert gen_cfg["temperature"] == 0.1
+        assert gen_cfg["thinkingConfig"] == {"thinkingLevel": "LOW"}
+        assert "responseSchema" in gen_cfg
+
+        # Parse candidate pair_keys out of prompt text
+        text = json["contents"][0]["parts"][0]["text"]
+        import re as _re
+
+        pkeys = _re.findall(r'"pair_key":\s*"([^"]+)"', text)
+        decisions = [
+            {
+                "pair_key": pk,
+                "verdict": "not_duplicate",
+                "confidence": "high",
+                "reason": "Habitual separate purchase.",
+            }
+            for pk in pkeys
+        ]
+        import json as _json
+
+        return _FakeResp(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "internal thought"},
+                                {"text": _json.dumps({"decisions": decisions})},
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 120,
+                    "candidatesTokenCount": 40,
+                    "thoughtsTokenCount": 10,
+                },
+            }
+        )
+
+    monkeypatch.setattr(dr_mod.requests, "post", _fake_post)
+
+    settings = dataclasses.replace(_make_settings(tmp_path), gemini_api_key="fake-test-key")
+    reviewer = GeminiDuplicateReviewer(settings)
+    # 27 candidates -> must split into 2 batches (25 + 2)
+    cands = [
+        {
+            "pair_key": f"double_charge:a{i}:b{i}",
+            "kind": "double_charge",
+            "amount_usd": 25.0,
+            "day_diff": 1,
+            "merchant_tx_count": 12,
+            "same_amount_count": 2,
+            "content_hash": f"hash{i:02d}",
+            "tx_ids": [f"a{i}", f"b{i}"],
+            "first_tx": {
+                "id": f"a{i}",
+                "tx_date": "2026-04-10",
+                "account_name": "Chase Sapphire",
+                "merchant_name": f"Shop {i}",
+                "raw_description": f"SHOP {i}",
+                "amount_usd": -25.0,
+                "category_name": "Shopping",
+                "memo": "",
+                "check_number": "",
+            },
+            "second_tx": {
+                "id": f"b{i}",
+                "tx_date": "2026-04-11",
+                "account_name": "Chase Sapphire",
+                "merchant_name": f"Shop {i}",
+                "raw_description": f"SHOP {i}",
+                "amount_usd": -25.0,
+                "category_name": "Shopping",
+                "memo": "",
+                "check_number": "",
+            },
+        }
+        for i in range(27)
+    ]
+
+    res = reviewer.review_candidates(cands)
+    assert len(sent_payloads) == 2
+    assert len(res["reviews"]) == 27
+    assert res["model"] == HELIUM_MODEL
+    assert res["usage"] == {"input_tokens": 240, "output_tokens": 80, "thinking_tokens": 20}
+    assert all(r["verdict"] == "not_duplicate" and r["confidence"] == "high" for r in res["reviews"])

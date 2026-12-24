@@ -225,6 +225,22 @@ CREATE TABLE IF NOT EXISTS ai_suggestions (
     UNIQUE(user_id, merchant_key, entity_scope)
 );
 CREATE INDEX IF NOT EXISTS idx_ai_suggestions_user ON ai_suggestions(user_id, total_usd DESC);
+
+CREATE TABLE IF NOT EXISTS duplicate_reviews (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    pair_key TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'double_charge',
+    tx_a_id TEXT NOT NULL,
+    tx_b_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL DEFAULT 'not_duplicate',
+    confidence TEXT NOT NULL DEFAULT 'low',
+    reason TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, pair_key)
+);
+CREATE INDEX IF NOT EXISTS idx_duplicate_reviews_tx ON duplicate_reviews(user_id, tx_a_id, tx_b_id);
 """
 
 
@@ -461,7 +477,16 @@ class Database:
 
     def delete_account(self, user_id: str, account_id: str) -> bool:
         with self._conn() as conn:
+            tx_ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM transactions WHERE user_id = ? AND account_id = ?",
+                    (user_id, account_id),
+                ).fetchall()
+            ]
             cur = conn.execute("DELETE FROM accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+            if tx_ids:
+                self._prune_duplicate_reviews_in_tx(conn, user_id, tx_ids)
             return cur.rowcount > 0
 
     # ── Categories ────────────────────────────────────────────────────────────
@@ -863,12 +888,21 @@ class Database:
 
     def delete_import(self, user_id: str, import_id: str) -> dict[str, int]:
         with self._conn() as conn:
+            tx_ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM transactions WHERE user_id = ? AND import_id = ?",
+                    (user_id, import_id),
+                ).fetchall()
+            ]
             tx_cur = conn.execute(
                 "DELETE FROM transactions WHERE user_id = ? AND import_id = ?", (user_id, import_id)
             )
             imp_cur = conn.execute(
                 "DELETE FROM imports WHERE user_id = ? AND id = ?", (user_id, import_id)
             )
+            if tx_ids:
+                self._prune_duplicate_reviews_in_tx(conn, user_id, tx_ids)
             return {"deleted_imports": imp_cur.rowcount, "deleted_transactions": tx_cur.rowcount}
 
     @staticmethod
@@ -1324,23 +1358,185 @@ class Database:
     def delete_transaction(self, user_id: str, tx_id: str) -> bool:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id))
+            if cur.rowcount > 0:
+                self._prune_duplicate_reviews_in_tx(conn, user_id, [tx_id])
             return cur.rowcount > 0
 
-    def dismiss_triage_items(self, user_id: str, tx_ids: list[str] | None = None) -> int:
+    def dismiss_triage_items(
+        self,
+        user_id: str,
+        tx_ids: list[str] | None = None,
+        *,
+        pair_key: str = "",
+        kind: str = "",
+    ) -> int:
         now = utc_now()
+        clean_pair = (pair_key or "").strip()
+        clean_kind = (kind or "").strip()
+        clean_ids = [str(x).strip() for x in (tx_ids or []) if str(x).strip()]
         with self._conn() as conn:
-            if tx_ids:
-                placeholders = ",".join("?" for _ in tx_ids)
+            updated = 0
+            if clean_ids:
+                placeholders = ",".join("?" for _ in clean_ids)
                 cur = conn.execute(
                     f"UPDATE transactions SET triage_reviewed = 2, updated_at = ? WHERE user_id = ? AND id IN ({placeholders})",
-                    [now, user_id, *tx_ids],
+                    [now, user_id, *clean_ids],
                 )
-            else:
+                updated = cur.rowcount
+            elif not clean_pair:
                 cur = conn.execute(
                     "UPDATE transactions SET triage_reviewed = 2, updated_at = ? WHERE user_id = ? AND is_opaque = 1 AND triage_reviewed = 0",
                     (now, user_id),
                 )
-            return cur.rowcount
+                updated = cur.rowcount
+
+            if clean_pair:
+                tx_a_id = clean_ids[0] if len(clean_ids) >= 1 else ""
+                tx_b_id = clean_ids[1] if len(clean_ids) >= 2 else ""
+                parts = clean_pair.split(":")
+                if len(parts) == 3:
+                    if not clean_kind:
+                        clean_kind = parts[0]
+                    if not tx_a_id:
+                        tx_a_id = parts[1]
+                    if not tx_b_id:
+                        tx_b_id = parts[2]
+                if not clean_kind:
+                    clean_kind = "double_charge"
+                conn.execute(
+                    """
+                    INSERT INTO duplicate_reviews (
+                        user_id, pair_key, kind, tx_a_id, tx_b_id, content_hash,
+                        verdict, confidence, reason, model, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, '', 'dismissed', 'high', 'Dismissed by user', 'user', ?)
+                    ON CONFLICT(user_id, pair_key) DO UPDATE SET
+                        kind = excluded.kind,
+                        tx_a_id = COALESCE(NULLIF(excluded.tx_a_id, ''), duplicate_reviews.tx_a_id),
+                        tx_b_id = COALESCE(NULLIF(excluded.tx_b_id, ''), duplicate_reviews.tx_b_id),
+                        verdict = 'dismissed',
+                        confidence = 'high',
+                        reason = 'Dismissed by user',
+                        model = 'user',
+                        reviewed_at = excluded.reviewed_at
+                    """,
+                    (user_id, clean_pair, clean_kind, tx_a_id, tx_b_id, now),
+                )
+                if updated == 0:
+                    updated = 1
+            return updated
+
+    # ── Cached Duplicate Screening Reviews ────────────────────────────────────
+
+    @staticmethod
+    def _prune_duplicate_reviews_in_tx(
+        conn: sqlite3.Connection,
+        user_id: str,
+        tx_ids: list[str],
+    ) -> int:
+        clean = [str(x).strip() for x in tx_ids if str(x).strip()]
+        if not clean:
+            return 0
+        removed = 0
+        # Chunk to stay comfortably below SQLite's bind parameter limit
+        for idx in range(0, len(clean), 400):
+            chunk = clean[idx : idx + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"DELETE FROM duplicate_reviews WHERE user_id = ? AND (tx_a_id IN ({placeholders}) OR tx_b_id IN ({placeholders}))",
+                [user_id, *chunk, *chunk],
+            )
+            removed += cur.rowcount
+        return removed
+
+    def list_duplicate_reviews(self, user_id: str) -> dict[str, dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM duplicate_reviews WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            return {str(r["pair_key"]): dict(r) for r in rows}
+
+    def upsert_duplicate_reviews(self, user_id: str, reviews: list[dict[str, Any]]) -> int:
+        if not reviews:
+            return 0
+        now = utc_now()
+        saved = 0
+        with self._conn() as conn:
+            for item in reviews:
+                pair_key = str(item.get("pair_key") or "").strip()
+                if not pair_key:
+                    continue
+                verdict = str(item.get("verdict") or "not_duplicate").strip().lower()
+                if verdict not in {"likely_duplicate", "not_duplicate", "dismissed"}:
+                    verdict = "not_duplicate"
+                confidence = str(item.get("confidence") or "low").strip().lower()
+                if confidence not in {"high", "medium", "low"}:
+                    confidence = "low"
+                kind = str(item.get("kind") or "double_charge").strip() or "double_charge"
+                tx_a_id = str(item.get("tx_a_id") or "").strip()
+                tx_b_id = str(item.get("tx_b_id") or "").strip()
+                content_hash = str(item.get("content_hash") or "").strip()[:64]
+                reason = str(item.get("reason") or "").strip()[:240]
+                model = str(item.get("model") or "").strip()[:80]
+                cur = conn.execute(
+                    """
+                    INSERT INTO duplicate_reviews (
+                        user_id, pair_key, kind, tx_a_id, tx_b_id, content_hash,
+                        verdict, confidence, reason, model, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, pair_key) DO UPDATE SET
+                        kind = excluded.kind,
+                        tx_a_id = excluded.tx_a_id,
+                        tx_b_id = excluded.tx_b_id,
+                        content_hash = excluded.content_hash,
+                        verdict = excluded.verdict,
+                        confidence = excluded.confidence,
+                        reason = excluded.reason,
+                        model = excluded.model,
+                        reviewed_at = excluded.reviewed_at
+                    WHERE duplicate_reviews.verdict != 'dismissed' OR excluded.verdict = 'dismissed'
+                    """,
+                    (user_id, pair_key, kind, tx_a_id, tx_b_id, content_hash, verdict, confidence, reason, model, now),
+                )
+                if cur.rowcount > 0:
+                    saved += 1
+        return saved
+
+    def dismiss_duplicate_pair(
+        self,
+        user_id: str,
+        pair_key: str,
+        kind: str,
+        tx_a_id: str,
+        tx_b_id: str,
+    ) -> None:
+        now = utc_now()
+        clean_pair = (pair_key or "").strip()
+        if not clean_pair:
+            return
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO duplicate_reviews (
+                    user_id, pair_key, kind, tx_a_id, tx_b_id, content_hash,
+                    verdict, confidence, reason, model, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, '', 'dismissed', 'high', 'Dismissed by user', 'user', ?)
+                ON CONFLICT(user_id, pair_key) DO UPDATE SET
+                    kind = excluded.kind,
+                    tx_a_id = excluded.tx_a_id,
+                    tx_b_id = excluded.tx_b_id,
+                    verdict = 'dismissed',
+                    confidence = 'high',
+                    reason = 'Dismissed by user',
+                    model = 'user',
+                    reviewed_at = excluded.reviewed_at
+                """,
+                (user_id, clean_pair, (kind or "double_charge").strip(), str(tx_a_id or ""), str(tx_b_id or ""), now),
+            )
+
+    def prune_duplicate_reviews_for_tx(self, user_id: str, tx_ids: list[str] | set[str]) -> int:
+        with self._conn() as conn:
+            return self._prune_duplicate_reviews_in_tx(conn, user_id, list(tx_ids))
 
     def clear_user_spending_data(self, user_id: str, *, only_sample: bool = False) -> dict[str, int]:
         with self._conn() as conn:
@@ -1355,6 +1551,13 @@ class Database:
                 if not sample_accs:
                     return {"accounts": 0, "transactions": 0}
                 placeholders = ",".join("?" for _ in sample_accs)
+                sample_tx_ids = [
+                    r["id"]
+                    for r in conn.execute(
+                        f"SELECT id FROM transactions WHERE user_id = ? AND account_id IN ({placeholders})",
+                        [user_id, *sample_accs],
+                    ).fetchall()
+                ]
                 tx_cur = conn.execute(
                     f"DELETE FROM transactions WHERE user_id = ? AND account_id IN ({placeholders})",
                     [user_id, *sample_accs],
@@ -1365,6 +1568,8 @@ class Database:
                 )
                 conn.execute("DELETE FROM merchant_rules WHERE user_id = ? AND source = 'seed'", (user_id,))
                 conn.execute("DELETE FROM ai_suggestions WHERE user_id = ?", (user_id,))
+                if sample_tx_ids:
+                    self._prune_duplicate_reviews_in_tx(conn, user_id, sample_tx_ids)
                 conn.execute(
                     "UPDATE user_settings SET life_notes = '' WHERE user_id = ? AND life_notes LIKE '%Sample demo workspace:%'",
                     (user_id,),
@@ -1375,6 +1580,7 @@ class Database:
             acc_cur = conn.execute("DELETE FROM accounts WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM merchant_rules WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM ai_suggestions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM duplicate_reviews WHERE user_id = ?", (user_id,))
             return {"accounts": acc_cur.rowcount, "transactions": tx_cur.rowcount}
 
     # ── Persistent AI Categorization Suggestions ──────────────────────────────

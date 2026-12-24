@@ -5,6 +5,8 @@ import csv
 import io
 import json
 import logging
+import threading
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,10 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent_runner import DockerAgyRunner
-from app.analytics import compute_overview, find_cross_account_transfer_matches
+from app.analytics import _detect_duplicate_candidates, compute_overview, find_cross_account_transfer_matches
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
+from app.duplicate_reviewer import DuplicateReviewError, GeminiDuplicateReviewer
 from app.extractor import HELIUM_MODEL, MAX_EXTRACT_BYTES, ExtractionError, GeminiReceiptExtractor
 from app.parsers import (
     classify_transaction,
@@ -136,6 +139,8 @@ class TransactionBulkUpdateRequest(BaseModel):
 
 class TriageDismissRequest(BaseModel):
     tx_ids: list[str] = Field(default_factory=list)
+    pair_key: str = ""
+    kind: str = ""
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -416,22 +421,211 @@ def _write_sanitized_advisor_workspace(
     (ws_dir / "spending_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+class DuplicateReviewManager:
+    """Per-user non-blocking Gemini Helium duplicate screening manager with transient cooldown."""
+
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        reviewer: Any,
+        *,
+        enabled: bool,
+        failure_cooldown_seconds: float = 60.0,
+    ) -> None:
+        self.db = db
+        self.settings = settings
+        self.reviewer = reviewer
+        self.enabled = enabled
+        self.failure_cooldown_seconds = max(1.0, float(failure_cooldown_seconds))
+        self._state_lock = threading.Lock()
+        self._user_locks: dict[str, threading.Lock] = {}
+        self._scanning_counts: dict[str, int] = {}
+        self._cooldown_until: dict[str, float] = {}
+
+    def _get_user_lock(self, user_id: str) -> threading.Lock:
+        with self._state_lock:
+            lock = self._user_locks.get(user_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._user_locks[user_id] = lock
+            return lock
+
+    def is_scanning(self, user_id: str) -> bool:
+        with self._state_lock:
+            return self._scanning_counts.get(user_id, 0) > 0
+
+    def _inc_scanning(self, user_id: str) -> None:
+        self._scanning_counts[user_id] = self._scanning_counts.get(user_id, 0) + 1
+
+    def _dec_scanning(self, user_id: str) -> None:
+        cur = self._scanning_counts.get(user_id, 0)
+        if cur <= 1:
+            self._scanning_counts.pop(user_id, None)
+        else:
+            self._scanning_counts[user_id] = cur - 1
+
+    def _set_cooldown(self, user_id: str) -> None:
+        with self._state_lock:
+            self._cooldown_until[user_id] = time.monotonic() + self.failure_cooldown_seconds
+
+    def _clear_cooldown(self, user_id: str) -> None:
+        with self._state_lock:
+            self._cooldown_until.pop(user_id, None)
+
+    def _find_unreviewed(
+        self,
+        user_id: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        all_txs = self.db.list_transactions(user_id, limit=25000)
+        candidates = _detect_duplicate_candidates(all_txs)
+        existing = self.db.list_duplicate_reviews(user_id)
+        unreviewed: list[dict[str, Any]] = []
+        for cand in candidates:
+            rev = existing.get(cand["pair_key"])
+            if rev and str(rev.get("verdict") or "").lower() == "dismissed":
+                continue
+            if rev and str(rev.get("content_hash") or "") == cand["content_hash"]:
+                continue
+            unreviewed.append(cand)
+        return candidates, unreviewed, existing
+
+    def _screen_locked(self, user: dict[str, Any], *, raise_on_error: bool) -> dict[str, int]:
+        user_id = user["id"]
+        limits = self.settings.effective_limits()
+        if user.get("role") != "admin" and limits["member_monthly_token_limit"] > 0:
+            if self.db.monthly_token_usage(user_id) >= limits["member_monthly_token_limit"]:
+                return {"reviewed": 0, "likely_duplicates": 0, "dismissed_or_cleared": 0}
+
+        candidates, unreviewed, existing = self._find_unreviewed(user_id)
+        newly_reviewed = 0
+        if unreviewed:
+            try:
+                result = self.reviewer.review_candidates(unreviewed)
+            except Exception as exc:
+                logger.warning("Gemini Helium duplicate screening failed for user %s: %s", user_id, exc)
+                self._set_cooldown(user_id)
+                if raise_on_error:
+                    raise DuplicateReviewError(str(exc)) from exc
+                return {"reviewed": 0, "likely_duplicates": 0, "dismissed_or_cleared": 0}
+
+            self._clear_cooldown(user_id)
+            reviews = list(result.get("reviews") or [])
+            if reviews:
+                self.db.upsert_duplicate_reviews(user_id, reviews)
+                newly_reviewed = len(reviews)
+                existing = self.db.list_duplicate_reviews(user_id)
+
+            usage = result.get("usage") or {}
+            if usage.get("input_tokens") or usage.get("output_tokens"):
+                self.db.record_usage(
+                    user_id=user_id,
+                    email=str(user.get("email") or ""),
+                    user_role=str(user.get("role") or "member"),
+                    auth_mode="api_key",
+                    workflow="duplicate_screen",
+                    model=str(result.get("model") or HELIUM_MODEL),
+                    input_tokens=int(usage.get("input_tokens") or 0),
+                    output_tokens=int(usage.get("output_tokens") or 0),
+                    cached_tokens=0,
+                    duration_seconds=float(result.get("duration_seconds") or 0.0),
+                )
+
+        likely_cnt = 0
+        cleared_cnt = 0
+        for cand in candidates:
+            rev = existing.get(cand["pair_key"])
+            if not rev:
+                continue
+            verdict = str(rev.get("verdict") or "").lower()
+            conf = str(rev.get("confidence") or "").lower()
+            if verdict == "dismissed":
+                cleared_cnt += 1
+            elif str(rev.get("content_hash") or "") == cand["content_hash"]:
+                if verdict == "likely_duplicate" and conf in {"high", "medium"}:
+                    likely_cnt += 1
+                else:
+                    cleared_cnt += 1
+        return {
+            "reviewed": newly_reviewed,
+            "likely_duplicates": likely_cnt,
+            "dismissed_or_cleared": cleared_cnt,
+        }
+
+    def schedule_screen(self, user: dict[str, Any]) -> bool:
+        if not self.enabled:
+            return False
+        user_id = user["id"]
+        with self._state_lock:
+            if self._scanning_counts.get(user_id, 0) > 0:
+                return True
+            if time.monotonic() < self._cooldown_until.get(user_id, 0.0):
+                return False
+            self._inc_scanning(user_id)
+
+        user_snap = dict(user)
+
+        def _worker() -> None:
+            lock = self._get_user_lock(user_id)
+            try:
+                with lock:
+                    self._screen_locked(user_snap, raise_on_error=False)
+            finally:
+                with self._state_lock:
+                    self._dec_scanning(user_id)
+
+        threading.Thread(
+            target=_worker,
+            name=f"dup-screen-{user_id}",
+            daemon=True,
+        ).start()
+        return True
+
+    def screen_user_now(self, user: dict[str, Any]) -> dict[str, int]:
+        if not self.enabled:
+            return {"reviewed": 0, "likely_duplicates": 0, "dismissed_or_cleared": 0}
+        user_id = user["id"]
+        lock = self._get_user_lock(user_id)
+        with self._state_lock:
+            self._inc_scanning(user_id)
+        try:
+            with lock:
+                return self._screen_locked(dict(user), raise_on_error=True)
+        finally:
+            with self._state_lock:
+                self._dec_scanning(user_id)
+
+
 # ── App Factory ───────────────────────────────────────────────────────────────
 
 
-def create_spending_app(settings: Settings | None = None, extractor: Any | None = None) -> FastAPI:
+def create_spending_app(
+    settings: Settings | None = None,
+    extractor: Any | None = None,
+    duplicate_reviewer: Any | None = None,
+) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     db.renormalize_all_users_merchant_keys(normalize_merchant)
     signer = TokenSigner(cfg.app_secret_key)
     runner = DockerAgyRunner(cfg)
     receipt_extractor = extractor if extractor is not None else GeminiReceiptExtractor(cfg)
+    dup_reviewer = duplicate_reviewer if duplicate_reviewer is not None else GeminiDuplicateReviewer(cfg)
+    dup_review_enabled = (duplicate_reviewer is not None) or bool(cfg.gemini_api_key.strip())
+    dup_review_manager = DuplicateReviewManager(
+        db,
+        cfg,
+        dup_reviewer,
+        enabled=dup_review_enabled,
+    )
 
     app = FastAPI(title="Spending Tracker", version="0.1.0")
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = runner
     app.state.extractor = receipt_extractor
+    app.state.duplicate_reviewer = dup_reviewer
+    app.state.duplicate_review_manager = dup_review_manager
 
     allowed_origin_parsed = urlparse(cfg.spending_origin)
 
@@ -615,6 +809,7 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
         accounts = db.list_accounts(user["id"])
         categories = db.list_categories(user["id"])
         user_settings = db.get_settings(user["id"])
+        dup_reviews = db.list_duplicate_reviews(user["id"])
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
@@ -626,7 +821,14 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             month=month,
             date_from=date_from,
             date_to=date_to,
+            duplicate_reviews=dup_reviews,
+            require_ai_review=dup_review_manager.enabled,
         )
+        unreviewed_dups = overview.pop("unreviewed_duplicate_candidates", [])
+        if unreviewed_dups and dup_review_manager.enabled:
+            overview["triage"]["duplicates_scanning"] = dup_review_manager.schedule_screen(user)
+        else:
+            overview["triage"]["duplicates_scanning"] = False
         overview["accounts"] = accounts
         overview["categories_master"] = categories
         overview["settings"] = user_settings
@@ -878,6 +1080,8 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             total_skipped += int(imp["rows_skipped"])
 
         xfer = _reconcile_user_transfers(db, user["id"])
+        if total_inserted > 0 and dup_review_manager.enabled:
+            dup_review_manager.schedule_screen(user)
         unknown_groups = _collect_uncategorized_merchant_groups(db, user["id"])
         return {
             "imports": results,
@@ -983,6 +1187,8 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             memo=body.memo,
             raw_description=raw_desc,
         )
+        if dup_review_manager.enabled:
+            dup_review_manager.schedule_screen(user)
         return {"transaction": tx}
 
     @app.post("/api/transactions/extract-receipt")
@@ -1275,8 +1481,20 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
 
     @app.post("/api/triage/dismiss")
     def dismiss_triage(body: TriageDismissRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, int]:
-        count = db.dismiss_triage_items(user["id"], body.tx_ids or None)
+        count = db.dismiss_triage_items(
+            user["id"],
+            body.tx_ids or None,
+            pair_key=body.pair_key,
+            kind=body.kind,
+        )
         return {"dismissed_count": count}
+
+    @app.post("/api/triage/screen-duplicates")
+    async def screen_duplicates(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, int]:
+        try:
+            return await asyncio.to_thread(dup_review_manager.screen_user_now, user)
+        except DuplicateReviewError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     # ── Parallel Helium-Low AI Categorizer Swarm ──────────────────────────────
 
@@ -1551,6 +1769,7 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
         rules = db.list_rules(user["id"])
         user_settings = db.get_settings(user["id"])
 
+        dup_reviews = db.list_duplicate_reviews(user["id"])
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
@@ -1560,7 +1779,10 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             timeframe=body.timeframe or "12m",
             year=body.year,
             month=body.month,
+            duplicate_reviews=dup_reviews,
+            require_ai_review=dup_review_manager.enabled,
         )
+        overview.pop("unreviewed_duplicate_candidates", None)
         all_time_ov = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
@@ -1568,7 +1790,10 @@ def create_spending_app(settings: Settings | None = None, extractor: Any | None 
             user_settings=user_settings,
             scope="combined",
             timeframe="all",
+            duplicate_reviews=dup_reviews,
+            require_ai_review=dup_review_manager.enabled,
         )
+        all_time_ov.pop("unreviewed_duplicate_candidates", None)
         portfolio_ctx = await asyncio.to_thread(fetch_portfolio_context, cfg, user["email"])
 
         ws_dir = cfg.user_workspace_dir(user["id"])

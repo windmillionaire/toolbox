@@ -9,7 +9,7 @@
   <title>Spending Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=23">
+  <link rel="stylesheet" href="/static/styles.css?v=24">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -554,6 +554,7 @@
               </div>
             </div>
             <div id="triage-body">
+              <p id="triage-dup-scan-note" class="triage-dup-scan-note muted" hidden></p>
               <div id="triage-duplicates-section" class="triage-dup-section" hidden>
                 <div class="triage-dup-heading">
                   <strong id="triage-dup-title">Potential Duplicates &amp; Manual Collisions</strong>
@@ -1054,6 +1055,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=23"></script>
+  <script type="module" src="/static/app.js?v=24"></script>
 </body>
 </html>

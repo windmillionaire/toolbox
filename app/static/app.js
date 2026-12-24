@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=23";
-import { renderMarkdown } from "/static/markdown.js?v=23";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=24";
+import { renderMarkdown } from "/static/markdown.js?v=24";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=23";
+} from "/static/offline_queue.js?v=24";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -1315,6 +1315,7 @@ function mountGoogleSignInButton(slotEl, options = {}) {
 }
 
 function showAuthGate(errorText = "") {
+  clearDupScanPoll({ resetCount: true });
   state.user = null;
   state.suite = null;
   $("app-shell").hidden = true;
@@ -1381,7 +1382,7 @@ async function bootAuthenticated() {
 
 // ── Data Loading ──────────────────────────────────────────────────────────────
 
-async function refreshAll({ preserveTxScroll = false } = {}) {
+function buildOverviewParams() {
   const params = new URLSearchParams({
     scope: state.scope,
     timeframe: state.timeframe,
@@ -1396,6 +1397,11 @@ async function refreshAll({ preserveTxScroll = false } = {}) {
     if (state.customFrom) params.set("date_from", state.customFrom);
     if (state.customTo) params.set("date_to", state.customTo);
   }
+  return params;
+}
+
+async function refreshAll({ preserveTxScroll = false } = {}) {
+  const params = buildOverviewParams();
   const [ov, rulesRes, impRes] = await Promise.all([
     api(`/api/overview?${params.toString()}`),
     api("/api/rules").catch((err) => {
@@ -2505,13 +2511,83 @@ window.addEventListener("resize", () => activePickerSession?.reposition());
 
 // ── Tab 2: Quick Triage & Transactions Ledger ─────────────────────────────────
 
+let _dupScanPollTimer = null;
+let _dupScanPollCount = 0;
+const MAX_DUP_SCAN_POLLS = 6;
+
+function clearDupScanPoll({ resetCount = false } = {}) {
+  if (_dupScanPollTimer !== null) {
+    clearTimeout(_dupScanPollTimer);
+    _dupScanPollTimer = null;
+  }
+  if (resetCount) _dupScanPollCount = 0;
+}
+
+function updateDupScanNote(triage) {
+  const noteEl = $("triage-dup-scan-note");
+  if (!noteEl) return;
+  const scanning = Boolean(triage?.duplicates_scanning);
+  const pending = Number(triage?.duplicates_pending_review || 0);
+  if (!scanning || !triage || triage.total_count === 0) {
+    noteEl.hidden = true;
+    noteEl.textContent = "";
+    return;
+  }
+  noteEl.textContent =
+    pending > 0
+      ? `Screening ${pending} potential duplicate${pending === 1 ? "" : "s"} with Helium…`
+      : "Screening potential duplicates with Helium…";
+  noteEl.hidden = false;
+}
+
+function scheduleDupScanPoll() {
+  if (!state.user || $("app-shell")?.hidden) return;
+  if (_dupScanPollCount >= MAX_DUP_SCAN_POLLS) return;
+  if (_dupScanPollTimer !== null) return;
+  _dupScanPollCount += 1;
+  _dupScanPollTimer = setTimeout(async () => {
+    _dupScanPollTimer = null;
+    if (!state.user || $("app-shell")?.hidden) return;
+    try {
+      const ov = await api(`/api/overview?${buildOverviewParams().toString()}`);
+      if (!state.user || $("app-shell")?.hidden) return;
+      const prevDupIds = JSON.stringify((state.overview?.triage?.duplicates || []).map((d) => d.id));
+      state.overview = ov;
+      state.accounts = ov.accounts || [];
+      state.categories = ov.categories_master || [];
+      state.swarmSuggestions = ov.ai_suggestions || [];
+      const nextDupIds = JSON.stringify((ov?.triage?.duplicates || []).map((d) => d.id));
+      const editingTriageInput = Boolean(
+        document.activeElement && $("triage-list")?.contains(document.activeElement)
+      );
+      if (editingTriageInput && prevDupIds === nextDupIds) {
+        updateDupScanNote(ov?.triage);
+        if (ov?.triage?.duplicates_scanning) {
+          scheduleDupScanPoll();
+        } else {
+          clearDupScanPoll({ resetCount: true });
+        }
+        return;
+      }
+      renderTriageCard();
+    } catch {
+      // Quietly ignore transient background poll failures
+    }
+  }, 2500);
+}
+
 function renderTriageCard() {
   const triage = state.overview?.triage;
   const card = $("triage-card");
   const aiHeaderBtn = $("tx-ai-categorize-btn");
+  const isScanning = Boolean(triage?.duplicates_scanning);
+  clearDupScanPoll({ resetCount: !isScanning });
+  updateDupScanNote(triage);
+
   if (!triage || triage.total_count === 0) {
     card.hidden = true;
     aiHeaderBtn.hidden = true;
+    if (isScanning) scheduleDupScanPoll();
     return;
   }
   card.hidden = false;
@@ -2582,6 +2658,12 @@ function renderTriageCard() {
         addSide("Charge 2", dup.second_tx);
       }
       info.append(head, pairBox);
+      if (dup.ai_reason) {
+        const aiNote = document.createElement("div");
+        aiNote.className = "triage-dup-reason";
+        aiNote.textContent = `Helium: ${dup.ai_reason}`;
+        info.append(aiNote);
+      }
 
       const actions = document.createElement("div");
       actions.className = "triage-dup-actions";
@@ -2674,7 +2756,10 @@ function renderTriageCard() {
       dismissBtn.textContent = "Dismiss";
       dismissBtn.addEventListener("click", async () => {
         try {
-          await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: dup.tx_ids } });
+          await api("/api/triage/dismiss", {
+            method: "POST",
+            body: { tx_ids: dup.tx_ids, pair_key: dup.id, kind: dup.kind },
+          });
           await refreshAll({ preserveTxScroll: true });
           showToast("Dismissed duplicate alert.");
         } catch (err) {
@@ -2827,6 +2912,10 @@ function renderTriageCard() {
       $("triage-load-more-info").textContent = totalLabel;
       $("triage-load-more-btn").textContent = `Load ${Math.min(40, remaining)} more`;
     }
+  }
+
+  if (isScanning) {
+    scheduleDupScanPoll();
   }
 }
 
