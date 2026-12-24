@@ -377,8 +377,8 @@ p, li {
 }
 
 .suite-popover.shortcuts-popover {
-  min-inline-size: 270px;
-  max-inline-size: min(340px, calc(100vw - 16px));
+  min-inline-size: 328px;
+  max-inline-size: min(370px, calc(100vw - 16px));
 }
 @supports (position-area: block-end) {
   .suite-popover.shortcuts-popover {
@@ -777,13 +777,19 @@ kbd {
 .advisor-prompts {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
-  padding: 0.5rem 0.85rem 0;
+  gap: 0.22rem;
+  padding: 0.44rem 0.6rem 0.38rem;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.advisor-prompts .btn.btn-sm {
+  padding: 0.22rem 0.36rem;
+  font-size: 0.73rem;
 }
 
 .advisor-composer {
-  padding: 0.65rem 0.85rem 0.85rem;
-  border-top: 1px solid var(--border);
+  padding: 0.2rem 0.85rem 0.85rem;
   display: grid;
   gap: 0.45rem;
 }
@@ -928,6 +934,16 @@ kbd {
   flex-shrink: 0;
 }
 
+.tabs-bar-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
 .tabs-bar {
   position: sticky;
   top: 0;
@@ -937,11 +953,65 @@ kbd {
   display: flex;
   gap: 0.25rem;
   padding: 0.5rem 1.1rem 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: transparent;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-snap-type: inline proximity;
+  scroll-padding-inline: 2rem;
+}
+
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .tabs-bar,
+  .h-scroll-fade {
+    --fade-size: 2rem;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: h-reveal-fade-start linear both, h-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+}
+
+@keyframes h-reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes h-hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+@supports not (animation-timeline: scroll(self inline)) {
+  .tabs-bar,
+  .h-scroll-fade {
+    --fade-size: 2rem;
+    transition: --fade-start 0.2s, --fade-end 0.2s;
+  }
+  .tabs-bar.more-start,
+  .h-scroll-fade.more-start {
+    --fade-start: var(--fade-size);
+  }
+  .tabs-bar.more-end,
+  .h-scroll-fade.more-end {
+    --fade-end: var(--fade-size);
+  }
 }
 
 .tabs-bar [role="tab"] {
@@ -998,6 +1068,7 @@ kbd {
 .panel-body {
   padding: 1.1rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   max-width: 1240px;
   width: 100%;
@@ -1013,8 +1084,10 @@ kbd {
   padding: 1.05rem 1.15rem;
   box-shadow: var(--shadow);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 0.75rem;
+  min-width: 0;
 }
 
 .card-warn {
@@ -1034,8 +1107,21 @@ kbd {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0.75rem;
+}
+
+@container main-pane (width < 1060px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container main-pane (width < 540px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
 }
 
 .kpi-card {
@@ -1067,20 +1153,20 @@ kbd {
 
 .two-col-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   align-items: start;
   gap: 1rem;
 }
 
 .charts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
   gap: 1rem;
 }
 
 .corr-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
   gap: 0.75rem;
 }
 
@@ -1193,6 +1279,124 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border-color: transparent;
 }
 
+.btn-ghost:hover:not(:disabled) {
+  filter: none;
+  background: var(--surface-2);
+}
+
+.btn.text-danger {
+  color: var(--danger);
+}
+
+.btn.text-danger:hover:not(:disabled) {
+  filter: none;
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+
+.btn.text-ok {
+  color: var(--ok);
+}
+
+.btn.text-warm {
+  color: var(--warm);
+}
+
+.logout-icon {
+  display: none;
+}
+
+.attach-label-short {
+  display: none;
+}
+
+.omni-head {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.omni-hint {
+  font-size: 0.84rem;
+}
+
+.omni-status {
+  font-size: 0.82rem;
+}
+
+.omni-status:empty {
+  display: none;
+}
+
+.omni-attach-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.card-head {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 0.5rem 0.75rem;
+}
+
+.card-head > :first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.card-head > button,
+.card-head > .row-inline {
+  flex-shrink: 0;
+}
+
+.regression-card {
+  gap: 0.55rem;
+  padding: 0.85rem 1rem;
+}
+
+.regression-sub {
+  font-size: 0.82rem;
+  margin-top: 0.1rem;
+}
+
+.regression-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.regression-copy {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.habit-row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+}
+
+.habit-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.4rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.habit-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.habit-row-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
 .btn-sm {
   padding: 0.32rem 0.65rem;
   font-size: 0.82rem;
@@ -1284,7 +1488,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 .omni-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
+  min-width: 0;
 }
 
 .omni-preview {
@@ -1609,9 +1815,36 @@ button.dot-day-btn:hover {
 .labs-controls input[type="search"] {
   flex: 1 1 200px;
 }
-.timeline-controls input[type="date"] {
-  flex: 0 1 155px;
-  width: auto;
+.timeline-dates {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 0 1 auto;
+}
+.timeline-dates input[type="date"] {
+  width: 152px;
+  min-width: 0;
+}
+.timeline-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 0.75rem;
+}
+.timeline-head {
+  min-width: 0;
+}
+.timeline-time {
+  font-size: 0.8rem;
+}
+.timeline-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+.timeline-row > .timeline-sub,
+.timeline-row > .timeline-note,
+.timeline-row > .tl-symptom-context {
+  grid-column: 1 / -1;
 }
 .labs-controls button[aria-pressed="true"] {
   background: var(--accent);
@@ -1776,6 +2009,15 @@ button.dot-day-btn:hover {
   font-size: 11px;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
+}
+
+.chart-goal-label {
+  fill: var(--ok);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
 }
 
 .chart-active-guide {
@@ -1968,6 +2210,54 @@ button.dot-day-btn:hover {
   gap: 0.75rem;
 }
 
+#profile-form.form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+}
+
+.profile-form-footer {
+  padding-top: 0.25rem;
+}
+
+.dialog-form > .row-between:first-child {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.dialog-form > .row-between:first-child .btn-icon {
+  flex-shrink: 0;
+}
+
+.doctor-header {
+  align-items: flex-start;
+  gap: 0.75rem 1rem;
+}
+
+.doctor-header > :first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.doctor-actions {
+  flex-shrink: 0;
+}
+
+.doctor-sheet {
+  padding: 1.35rem 1.5rem;
+  gap: 0.75rem;
+}
+
+.doctor-sheet h2 {
+  font-size: 1.3rem;
+}
+
+.doctor-sheet h3 {
+  margin-top: 0.55rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+  font-size: 1.02rem;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -2155,6 +2445,13 @@ thead th {
 }
 
 @container (width < 640px) {
+  .labs-table-wrapper {
+    border: 0;
+    border-radius: 0;
+    max-block-size: none;
+    overflow: visible;
+  }
+
   .labs-table,
   .labs-table thead,
   .labs-table tbody,
@@ -2190,6 +2487,16 @@ thead th {
     align-items: center;
     gap: 0.75rem;
     border-bottom: 1px solid var(--border);
+  }
+
+  .labs-table .lab-ref-cell {
+    justify-items: end;
+    text-align: end;
+  }
+
+  .labs-table .lab-val-cell {
+    justify-items: end;
+    text-align: end;
   }
 
   .labs-table td:last-child {
@@ -2232,9 +2539,46 @@ thead th {
 
 /* ── Responsive Mobile PWA, Container Queries & Touch Targets ────────────── */
 
+@container main-pane (width < 940px) {
+  .tabs-bar {
+    padding-inline: 0.55rem;
+    gap: 0.04rem;
+  }
+  .tabs-bar [role="tab"] {
+    padding: 0.54rem 0.38rem;
+    font-size: 0.8rem;
+  }
+}
+
 @container main-pane (width < 720px) {
   .charts-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@container main-pane (width < 540px) {
+  .timeline-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+  }
+  .timeline-actions {
+    order: 4;
+    justify-content: flex-end;
+    border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    padding-top: 0.35rem;
+    margin-top: 0.1rem;
+    gap: 0.25rem;
+  }
+  .timeline-actions .btn-sm {
+    padding: 0.25rem 0.52rem;
+    font-size: 0.8rem;
+  }
+  .kpi-card {
+    padding: 0.72rem 0.82rem;
+  }
+  .kpi-value {
+    font-size: 1.2rem;
+    white-space: nowrap;
   }
 }
 
@@ -2345,7 +2689,7 @@ thead th {
   padding: 0.65rem 0.75rem;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  border: 1px dashed var(--border-strong);
+  border: 1px dashed color-mix(in srgb, var(--accent) 34%, var(--border));
   transition: border-color 140ms ease, background 140ms ease;
 }
 
@@ -2426,6 +2770,8 @@ thead th {
   gap: 0.45rem 0.6rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .frequent-chips-label {
@@ -2493,6 +2839,7 @@ thead th {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 22ch;
+  line-height: 1.35;
 }
 
 .frequent-chip-meta,
@@ -2557,9 +2904,8 @@ thead th {
 
 @supports (text-box: trim-both cap alphabetic) {
   .frequent-chip {
-    padding-block: 0.34rem;
+    padding-block: 0.3rem;
   }
-  .frequent-chip-title,
   .frequent-chip-meta,
   .frequent-chip-count {
     text-box: trim-both cap alphabetic;
@@ -2573,13 +2919,34 @@ thead th {
 /* H4: Today's Live Daily Guardrails Strip (Modern Web Guidance <progress>) */
 .guardrails-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0.55rem 0.75rem;
   padding: 0.75rem 0.95rem;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+}
+
+@container main-pane (width < 960px) {
+  .guardrails-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.65rem 0.85rem;
+  }
+}
+
+@container main-pane (width < 540px) {
+  .guardrails-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 0.9rem;
+    padding: 0.75rem 0.85rem;
+  }
+  .guardrail-head {
+    gap: 0.3rem;
+  }
+  .guardrail-val {
+    font-size: 0.71rem;
+  }
 }
 
 .guardrail-item {
@@ -3058,6 +3425,237 @@ thead th {
   .med-chip,
   .med-action-btn {
     min-block-size: 44px;
+  }
+}
+
+/* ── Dedicated Mobile Experience (<=640px) — Calm, Single-Row, Thumb-Friendly ── */
+
+@media (max-width: 820px) {
+  #user-pill {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: nowrap;
+    min-block-size: 52px;
+    padding: 0.32rem max(0.55rem, env(safe-area-inset-right, 0px)) 0.32rem max(0.55rem, env(safe-area-inset-left, 0px));
+    padding-top: max(0.32rem, env(safe-area-inset-top, 0px));
+    gap: 0.35rem;
+  }
+  .topbar-left,
+  .topbar-right {
+    flex-wrap: nowrap;
+    gap: 0.35rem;
+  }
+  .brand-title {
+    font-size: 0.98rem;
+    gap: 0.42rem;
+    white-space: nowrap;
+  }
+  .brand-sub,
+  #shortcuts-btn {
+    display: none;
+  }
+  .advisor-btn-prefix {
+    display: none;
+  }
+  #toggle-advisor-btn {
+    padding: 0.36rem 0.62rem;
+    font-size: 0.8rem;
+  }
+  #days-select {
+    padding: 0.24rem 0.4rem;
+    width: auto;
+    flex-shrink: 0;
+  }
+  .logout-label {
+    display: none;
+  }
+  .logout-icon {
+    display: block;
+  }
+  .logout-btn {
+    padding: 0;
+    min-inline-size: 44px;
+    inline-size: 44px;
+  }
+
+  .tabs-bar {
+    padding: 0.22rem 0.55rem 0;
+    gap: 0.12rem;
+    scrollbar-width: none;
+  }
+  .tabs-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .tabs-bar [role="tab"] {
+    padding: 0.56rem 0.64rem;
+    font-size: 0.85rem;
+  }
+
+  .panel-body {
+    padding: 0.72rem;
+    gap: 0.78rem;
+  }
+  .card {
+    padding: 0.85rem 0.9rem;
+    gap: 0.62rem;
+  }
+
+  /* Quick Omni-Log mobile focus */
+  .omni-hint {
+    font-size: 0.8rem;
+    line-height: 1.38;
+  }
+  #omni-input {
+    min-block-size: 4.5rem;
+    padding: 0.55rem 0.68rem;
+  }
+  .omni-actions {
+    flex-wrap: nowrap;
+    gap: 0.45rem;
+  }
+  .omni-attach-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  .omni-attach-btn {
+    padding: 0.36rem 0.65rem;
+    font-size: 0.8rem;
+  }
+  .attach-label-full {
+    display: none;
+  }
+  .attach-label-short {
+    display: inline;
+  }
+  .omni-submit-btn {
+    flex-shrink: 0;
+    padding: 0.42rem 0.88rem;
+    font-size: 0.86rem;
+  }
+
+  /* Single-row thumb carousel for Quick Repeat chips */
+  .frequent-chips-wrap {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.38rem;
+    padding-top: 0.45rem;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .frequent-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    scroll-snap-type: inline proximity;
+    scroll-padding-inline: 1.5rem;
+  }
+  .frequent-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .frequent-chip {
+    flex: none;
+    scroll-snap-align: start;
+  }
+
+  /* Compact Regression Watch on mobile */
+  .regression-sub {
+    display: none;
+  }
+  .regression-row {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+
+  /* Check-in 1-5 pills keep full 44px touch targets on one clean row */
+  .checkin-row {
+    gap: 0.4rem;
+  }
+  .rating-pills {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+  }
+  .rating-pills button {
+    padding: 0;
+  }
+
+  /* Timeline mobile: single-row filter carousel + side-by-side dates */
+  .timeline-header {
+    gap: 0.45rem;
+    min-width: 0;
+  }
+  .filter-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    scrollbar-width: none;
+    padding-block: 2px;
+    scroll-snap-type: inline proximity;
+    scroll-padding-inline: 1.5rem;
+  }
+  .filter-pills::-webkit-scrollbar {
+    display: none;
+  }
+  .filter-pills button {
+    flex: none;
+    scroll-snap-align: start;
+    padding: 0.26rem 0.65rem;
+  }
+  .timeline-dates {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.45rem;
+  }
+  .timeline-dates input[type="date"] {
+    width: 100%;
+  }
+
+  /* Full-screen clean AI Advisor drawer on phones */
+  #advisor-pane {
+    inset: 0;
+    inline-size: 100vw;
+    border-right: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .advisor-prompts {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0.45rem 0.75rem 0.35rem;
+    gap: 0.35rem;
+  }
+  .advisor-prompts::-webkit-scrollbar {
+    display: none;
+  }
+  .advisor-prompts .btn.btn-sm {
+    flex: none;
+    padding: 0.28rem 0.62rem;
+    font-size: 0.79rem;
+  }
+
+  /* Doctor summary clean 2x2 actions & comfortable mobile sheet padding */
+  .doctor-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    gap: 0.45rem;
+  }
+  .doctor-actions .btn {
+    width: 100%;
+  }
+  .doctor-sheet {
+    padding: 1rem 1.05rem;
   }
 }
 

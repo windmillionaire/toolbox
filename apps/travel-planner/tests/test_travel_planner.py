@@ -1786,19 +1786,19 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v7
+    # Verify static cache-busters & sw.js v8
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v7" in sw_text
-    assert "/static/travel_utils.js?v=7" in sw_text
-    assert not re.search(r"\?v=[1-6]\b", sw_text)
+    assert "travel-plan-shell-v8" in sw_text
+    assert "/static/travel_utils.js?v=8" in sw_text
+    assert not re.search(r"\?v=[1-7]\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=7" in index_html
-    assert "/static/app.js?v=7" in index_html
-    assert not re.search(r"\?v=[1-6]\b", index_html)
+    assert "/static/styles.css?v=8" in index_html
+    assert "/static/app.js?v=8" in index_html
+    assert not re.search(r"\?v=[1-7]\b", index_html)
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=7" in plan_html
-    assert "/static/plan.js?v=7" in plan_html
-    assert not re.search(r"\?v=[1-6]\b", plan_html)
+    assert "/static/plan.css?v=8" in plan_html
+    assert "/static/plan.js?v=8" in plan_html
+    assert not re.search(r"\?v=[1-7]\b", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1911,11 +1911,11 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert 'zone.closest("[hidden]")' in app_js
     assert 'zone?.closest("details")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..6) across all static HTML/JS files
+    # 4. Zero stale cache-busters (?v=1..7) across all static HTML/JS files
     for static_file in sorted(static_dir.iterdir()):
         if static_file.suffix not in {".html", ".js"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=[1-6]\b", text)
+        stale = re.findall(r"\?v=[1-7]\b", text)
         assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v7" in (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "travel-plan-shell-v8" in (static_dir / "sw.js").read_text(encoding="utf-8")

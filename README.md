@@ -42,6 +42,114 @@ Plus shared infrastructure in the same repository:
 
 ---
 
+## Screenshots
+
+All six apps follow your OS light/dark theme automatically (`prefers-color-scheme`) and share the `⊞` Suite Switcher. Every screenshot below uses 100% synthetic sample data.
+
+### Study Studio
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/study-desktop-light.png" alt="Study Studio desktop workspace in light mode showing AP Calculus BC chat with verified step-by-step LaTeX math and an interactive Taylor Series Visualizer" />
+      <br />
+      <sub>Workspace &amp; interactive Taylor Series Visualizer (light)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/study-practice-dark.png" alt="Study Studio in dark mode showing a graded practice test summary with score breakdown, strengths, weak areas, and chat walkthrough" />
+      <br />
+      <sub>Graded practice test &amp; weak-area drill (dark)</sub>
+    </td>
+  </tr>
+</table>
+
+### Travel Planner
+
+<table>
+  <tr>
+    <td width="76%" align="center" valign="top">
+      <img src="docs/screenshots/travel-desktop-light.png" alt="Travel Planner desktop workbench in light mode showing multi-stage Kyoto and Tokyo trip planning, AI itinerary advice, and schedule reservations" />
+      <br />
+      <sub>Multi-stage trip workbench &amp; AI assistant (desktop)</sub>
+    </td>
+    <td width="24%" align="center" valign="top">
+      <img src="docs/screenshots/travel-mobile-pocket.png" alt="Travel Planner mobile offline pocket itinerary PWA showing synced Kyoto and Tokyo flights and Shinkansen transit cards" />
+      <br />
+      <sub>Offline pocket PWA (mobile)</sub>
+    </td>
+  </tr>
+</table>
+
+### Portfolio Planner
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/portfolio-desktop-light.png" alt="Portfolio Planner overview in light mode showing AI Portfolio Advisor drift analysis alongside target versus actual allocation bars and tax-bucket placement" />
+      <br />
+      <sub>Allocation overview &amp; AI Portfolio Advisor (light)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/portfolio-whatif-dark.png" alt="Portfolio Planner What-If and Flyer Sizing Lab in dark mode showing position sizing slider, effective exposure metrics, and policy guardrail checks" />
+      <br />
+      <sub>What-If / Flyer Sizing Lab &amp; guardrails (dark)</sub>
+    </td>
+  </tr>
+</table>
+
+### Spending Tracker
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/spending-desktop-light.png" alt="Spending Tracker overview in light mode showing baseline spend KPIs, Portfolio Planner pacing runway bridge, and Personal versus Business breakdown" />
+      <br />
+      <sub>Spend KPIs, Portfolio pacing &amp; business split (light)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/spending-advisor-dark.png" alt="Spending Tracker in dark mode showing AI Finance Advisor runway analysis alongside category spend bars, one-off stripes, and donut chart" />
+      <br />
+      <sub>AI Finance Advisor &amp; category mix (dark)</sub>
+    </td>
+  </tr>
+</table>
+
+### Health Tracker
+
+<table>
+  <tr>
+    <td width="76%" align="center" valign="top">
+      <img src="docs/screenshots/health-desktop-light.png" alt="Health Tracker desktop view in light mode showing AI Health Advisor lag-aware sleep and blood pressure drivers alongside Quick Omni-Log and KPI cards" />
+      <br />
+      <sub>Quick Omni-Log &amp; AI Health Advisor (desktop)</sub>
+    </td>
+    <td width="24%" align="center" valign="top">
+      <img src="docs/screenshots/health-mobile-light.png" alt="Health Tracker mobile PWA in light mode showing compact topbar, Quick Omni-Log, quick repeat chips, habit regression watch, and vital KPIs" />
+      <br />
+      <sub>Quick-log PWA (mobile)</sub>
+    </td>
+  </tr>
+</table>
+
+### Focus Lab
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/focus-desktop-light.png" alt="Focus Lab desktop view in light mode showing AI Advisor correlation insights alongside active 7-day habit experiments and quick logging" />
+      <br />
+      <sub>Active 7-day habit experiments &amp; AI Advisor (light)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/focus-patterns-dark.png" alt="Focus Lab Patterns tab in dark mode showing Post-Dose Curve and Crash Window chart alongside AI Advisor wear-off analysis" />
+      <br />
+      <sub>Post-dose curve &amp; wear-off patterns (dark)</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Hosting Options & Rough Costs
 
 All apps run without a GPU on any Linux machine with **4 GB+ RAM** and Docker:

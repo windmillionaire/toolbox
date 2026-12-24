@@ -42,7 +42,17 @@ function formatChartVal(val, unit = "") {
   else if (unit === "kg" || unit === "lb") txt = n.toFixed(1);
   else if (Number.isInteger(n)) txt = String(n);
   else txt = Number(n.toFixed(1)).toString();
-  return unit ? `${txt} ${unit}` : txt;
+  if (!unit) return txt;
+  return unit.startsWith("/") ? `${txt}${unit}` : `${txt} ${unit}`;
+}
+
+function niceBarMax(rawMax) {
+  const target = Math.max(1, Number(rawMax) * 1.12);
+  const stepCandidates = [3, 6, 9, 15, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300, 450, 600, 900];
+  for (const c of stepCandidates) {
+    if (c >= target) return c;
+  }
+  return Math.ceil(target / 30) * 30;
 }
 
 function markerColorFor(kind) {
@@ -423,14 +433,17 @@ export function renderLineChart(container, series, config) {
     "aria-label": config.ariaLabel || "Trend chart",
   });
 
-  // Grid lines (4 horizontal ticks)
+  // Grid lines (use exact 5 integer ticks for 1-5 rating scales, else 4 ticks)
   const leftUnit = hasLeft ? unit : (lines.find((l) => l.axis === "right")?.unit || unit);
-  const leftDecimals = leftUnit === "hrs" || leftUnit === "/5" ? 1 : 0;
+  const isLeftOneToFive = minV === 1 && maxV === 5;
+  const isRightOneToFive = useDualAxis && rMinV === 1 && rMaxV === 5;
+  const tickSteps = isLeftOneToFive || isRightOneToFive ? 4 : 3;
+  const leftDecimals = isLeftOneToFive ? 0 : leftUnit === "hrs" || leftUnit === "/5" ? 1 : 0;
   const rightLine = lines.find((l) => l.axis === "right");
-  const rightDecimals = rightLine?.unit === "/5" || rightLine?.unit === "hrs" ? 1 : 0;
+  const rightDecimals = isRightOneToFive ? 0 : rightLine?.unit === "/5" || rightLine?.unit === "hrs" ? 1 : 0;
 
-  for (let t = 0; t <= 3; t += 1) {
-    const frac = t / 3;
+  for (let t = 0; t <= tickSteps; t += 1) {
+    const frac = t / tickSteps;
     const val = minV + (maxV - minV) * (1 - frac);
     const y = padT + plotH * frac;
     svg.append(
@@ -469,7 +482,8 @@ export function renderLineChart(container, series, config) {
     }
   }
 
-  // Optional target line
+  // Optional target line (drawn cleanly, with label rendered AFTER series lines so a surface halo keeps it legible)
+  let targetLabelEl = null;
   if (hasLeft && targetLine !== null && targetLine !== undefined) {
     const ty = yForLeft(Number(targetLine));
     svg.append(
@@ -484,12 +498,10 @@ export function renderLineChart(container, series, config) {
         opacity: "0.85",
       }),
     );
-    svg.append(
-      svgEl(
-        "text",
-        { x: width - padR, y: ty - 4, "text-anchor": "end", class: "chart-tick", fill: "var(--ok)" },
-        `Goal ${formatChartVal(targetLine, unit)}`,
-      ),
+    targetLabelEl = svgEl(
+      "text",
+      { x: width - padR - 2, y: Math.max(padT + 9, ty - 5), "text-anchor": "end", class: "chart-tick chart-goal-label", fill: "var(--ok)" },
+      `Goal ${formatChartVal(targetLine, unit)}`,
     );
   }
 
@@ -534,6 +546,8 @@ export function renderLineChart(container, series, config) {
       }
     }
   }
+
+  if (targetLabelEl) svg.append(targetLabelEl);
 
   // X-axis date ticks (~5 labels)
   const tickCount = Math.min(5, dates.length);
@@ -597,7 +611,7 @@ export function renderBarChart(container, series, config) {
     return;
   }
 
-  const maxV = Math.max(...vals, targetLine || 0, 1) * 1.12;
+  const maxV = niceBarMax(Math.max(...vals, targetLine || 0, 1));
   const dates = series.map((d) => d.date);
   const width = 560;
   const padL = 44;

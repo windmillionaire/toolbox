@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Study Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e4e79'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='19' font-weight='700' fill='%23ffffff'%3ES%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script
@@ -221,19 +221,19 @@
           <div class="topic-controls">
             <label class="inline-control" for="model-select">
               <span class="control-label">Model</span>
-              <select id="model-select">
+              <select id="model-select" aria-label="Model">
                 <option value="">Default</option>
               </select>
             </label>
             <label class="inline-control" for="level-select">
               <span class="control-label">Level</span>
-              <select id="level-select">
+              <select id="level-select" aria-label="Study level">
                 <option value="college">College</option>
               </select>
             </label>
             <label class="inline-control" for="effort-select">
-              <span>Effort</span>
-              <select id="effort-select">
+              <span class="control-label">Effort</span>
+              <select id="effort-select" aria-label="Reasoning effort">
                 <option value="high">High</option>
                 <option value="medium">Medium</option>
                 <option value="xhigh">Extra High</option>
@@ -247,9 +247,10 @@
               type="button"
               class="ghost-btn small pinned-turns-btn"
               popovertarget="pinned-turns-popover"
+              aria-label="Pinned explanations"
               title="Jump to pinned explanations or export pinned cheat sheet"
               hidden
-            >★ Pinned (<span id="pinned-turns-count" class="num">0</span>)</button>
+            ><span aria-hidden="true">★</span><span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span>(<span id="pinned-turns-count" class="num">0</span>)</span></button>
             <div id="pinned-turns-popover" class="suite-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
               <div class="pinned-popover-header">
                 <span class="suite-popover-header">Pinned Explanations</span>
@@ -489,6 +490,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=6"></script>
+  <script type="module" src="/static/app.js?v=7"></script>
 </body>
 </html>

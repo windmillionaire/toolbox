@@ -346,7 +346,7 @@ p, li {
   justify-content: space-between;
   gap: 0.65rem;
   flex-wrap: wrap;
-  z-index: 41;
+  z-index: 30;
 }
 
 .topbar-left,
@@ -578,6 +578,8 @@ kbd {
 .select-sm {
   padding: 0.25rem 0.6rem;
   width: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
 }
 
 @media (pointer: fine) {
@@ -676,6 +678,10 @@ kbd {
   flex-shrink: 0;
 }
 
+.advisor-header-title {
+  min-inline-size: 0;
+}
+
 .advisor-header-title strong {
   font-size: 0.96rem;
 }
@@ -684,6 +690,11 @@ kbd {
   display: flex;
   align-items: center;
   gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.advisor-header-actions .btn {
+  white-space: nowrap;
 }
 
 .advisor-thread-bar {
@@ -888,6 +899,11 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+}
+
+.proposal-card.is-resolved {
+  border: 1px solid var(--border);
+  opacity: 0.88;
 }
 
 .proposal-card.proposal-pending {
@@ -1169,7 +1185,13 @@ kbd {
 }
 
 .date-bar-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.22rem;
   text-align: center;
+  min-inline-size: 0;
+  flex: 1 1 auto;
 }
 
 .card-title-lg {
@@ -1216,9 +1238,13 @@ kbd {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.55rem 0.75rem;
   margin-bottom: 0.85rem;
   flex-wrap: wrap;
+}
+
+.card-head > div {
+  min-inline-size: 0;
 }
 
 .stack-sm {
@@ -1236,6 +1262,7 @@ kbd {
 .two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 1rem;
 }
 
@@ -1442,9 +1469,10 @@ kbd {
 
 .med-seg-btn {
   min-height: 38px;
-  padding: 0.34rem 0.4rem;
-  font-size: 0.83rem;
+  padding: 0.34rem 0.35rem;
+  font-size: 0.82rem;
   background: var(--surface);
+  white-space: nowrap;
 }
 
 @media (pointer: coarse) {
@@ -1802,10 +1830,34 @@ select:focus {
   background: var(--surface);
   border: 1.5px solid var(--accent);
   border-radius: var(--radius);
-  padding: 0.9rem 1.05rem;
+  padding: 0.8rem 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 0.5rem;
+}
+
+.exp-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.rotate-ready-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 0.85rem;
+  flex-wrap: wrap;
+}
+
+.rotate-ready-foot .exp-rule {
+  flex: 1 1 240px;
+}
+
+.rotate-ready-foot .btn {
+  flex-shrink: 0;
 }
 
 .exp-empty-banner {
@@ -2246,14 +2298,21 @@ select:focus {
 .exp-impact-preview {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.3rem 0.85rem;
   flex-wrap: wrap;
-  padding: 0.42rem 0.6rem;
+  padding: 0.4rem 0.62rem;
   border-radius: var(--radius-sm);
   background: var(--surface-alt);
   border: 1px solid var(--border);
   font-size: 0.81rem;
   color: var(--text);
+}
+
+.exp-impact-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.32rem;
+  white-space: nowrap;
 }
 
 /* ── Pattern-Matched Lab Badge (F7) ─────────────────────────────────────── */
@@ -2302,8 +2361,38 @@ select:focus {
   font-variant-numeric: tabular-nums;
 }
 
+.moment-facets {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.18rem 0.78rem;
+  font-size: 0.84rem;
+}
+
+.moment-facet-pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.22rem;
+  white-space: nowrap;
+}
+
+.facet-val {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.facet-val.facet-low {
+  color: var(--warm);
+}
+
+.moment-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .moment-note {
-  margin: 0;
+  margin: 0.08rem 0 0;
   font-size: 0.88rem;
   color: var(--text);
 }
@@ -2536,6 +2625,11 @@ select:focus {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.signal-metrics {
+  white-space: nowrap;
 }
 
 .signal-row-arrow {
@@ -2546,13 +2640,25 @@ select:focus {
 /* ── Crash-Window Fingerprint & Adherence Strips (F2, F6) ──────────────── */
 .crash-fingerprint {
   margin-bottom: 0.75rem;
-  padding: 0.65rem 0.8rem;
+  padding: 0.7rem 0.85rem;
   border-radius: var(--radius-sm);
   background: var(--warm-soft);
   border: 1px solid var(--warn-border);
   display: flex;
   flex-direction: column;
-  gap: 0.42rem;
+  gap: 0.5rem;
+}
+
+.crash-fp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.65rem;
+  flex-wrap: wrap;
+}
+
+.crash-fp-link {
+  flex-shrink: 0;
 }
 
 .crash-fp-summary {
@@ -2561,11 +2667,34 @@ select:focus {
   color: var(--text);
 }
 
-.crash-fp-tags {
+.crash-fp-tags-wrap {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 0.35rem;
+}
+
+.med-insights-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.med-insight-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
   flex-wrap: wrap;
+  padding: 0.48rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+}
+
+.med-insight-label {
+  font-weight: 600;
+  color: var(--text);
 }
 
 .adherence-section {
@@ -2648,6 +2777,14 @@ select:focus {
   align-items: center;
   gap: 0.45rem;
   flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+#chart-exp-overlay-select {
+  width: 225px;
+  max-inline-size: 100%;
+  text-overflow: ellipsis;
 }
 
 .delta-pos {
@@ -2663,6 +2800,7 @@ select:focus {
 .expand-list-btn {
   align-self: flex-start;
   margin-top: 0.2rem;
+  margin-inline-start: -0.45rem;
 }
 
 /* ── Natural-Language Quick-Log Bar & Autofill Highlight ────────────────── */
@@ -2748,20 +2886,20 @@ select:focus {
 
 .chart-axis-label {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .chart-axis-sub {
   fill: var(--muted);
-  font-size: 9.5px;
-  opacity: 0.8;
+  font-size: 10.5px;
+  opacity: 0.85;
   font-variant-numeric: tabular-nums;
 }
 
 .chart-drop-count {
   fill: var(--danger);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -2863,7 +3001,7 @@ select:focus {
 
 /* ── Native Dialogs (with modern overscroll containment) ────────────────── */
 dialog.modal-dialog {
-  width: min(520px, calc(100vw - 1.5rem));
+  width: min(550px, calc(100dvw - 1.5rem));
   max-height: calc(100dvh - 2rem);
   padding: 0;
   border: 1px solid var(--border);
@@ -2871,11 +3009,16 @@ dialog.modal-dialog {
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.32);
-  overflow: auto;
+  overflow: hidden;
+}
+
+dialog.modal-dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 dialog.modal-wide {
-  width: min(680px, calc(100vw - 1.5rem));
+  width: min(680px, calc(100dvw - 1.5rem));
 }
 
 dialog:modal {
@@ -2890,11 +3033,12 @@ dialog::backdrop {
 }
 
 .modal-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 1rem 1.15rem 0.75rem;
+  padding: 0.95rem 1.15rem 0.75rem;
   border-bottom: 1px solid var(--border);
 }
 
@@ -2904,18 +3048,33 @@ dialog::backdrop {
 }
 
 .modal-body {
-  padding: 1rem 1.15rem 1.15rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem 1.15rem 0;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
 }
 
+.modal-dialog .seg-btn {
+  font-size: 0.86rem;
+  padding-inline: 0.35rem;
+}
+
 .modal-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
-  padding-top: 0.35rem;
+  margin: 0.25rem -1.15rem 0;
+  padding: 0.75rem 1.15rem max(0.85rem, env(safe-area-inset-bottom, 0px));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
 }
 
 .space-between {
@@ -2928,8 +3087,14 @@ dialog::backdrop {
 }
 
 /* ── Prose (Summary & Research Markdown) ────────────────────────────────── */
+.prose h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.14rem;
+  letter-spacing: -0.015em;
+}
+
 .prose h2, .prose h3, .prose h4 {
-  margin: 0.8rem 0 0.35rem;
+  margin: 0.85rem 0 0.35rem;
   font-size: 1rem;
 }
 
@@ -2960,6 +3125,13 @@ dialog::backdrop {
   background: var(--surface-2);
   padding: 0.1rem 0.3rem;
   border-radius: 5px;
+}
+
+.coach-msg.assistant .prose code {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 0.05rem 0.3rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .prose pre {
@@ -3022,6 +3194,7 @@ dialog::backdrop {
 
 .prose pre code {
   background: transparent;
+  border: 0;
   padding: 0;
   border-radius: 0;
 }
@@ -3045,6 +3218,13 @@ dialog::backdrop {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.95rem 1.05rem;
+}
+
+.summary-prose code {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 0.06rem 0.32rem;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Shared Native Confirmation Dialog (§5.3) & Undo Toast (§5.4) ───────── */
@@ -3164,16 +3344,81 @@ dialog::backdrop {
 }
 
 /* Container query reflow when advisor pane is dragged wide */
+@container main-pane (inline-size < 840px) {
+  .tabs-bar {
+    padding-inline: 0.65rem;
+    gap: 0.1rem;
+  }
+
+  .tabs-bar [role="tab"] {
+    padding: 0.56rem 0.62rem;
+    font-size: 0.86rem;
+  }
+}
+
 @container main-pane (inline-size < 560px) {
   .two-col,
   .med-grid {
     grid-template-columns: 1fr;
   }
+
+  .chart-head-controls {
+    inline-size: 100%;
+  }
+
+  #chart-exp-overlay-select {
+    width: auto;
+    flex: 1 1 180px;
+    max-inline-size: 100%;
+  }
+
+  .card-head > .btn-ghost {
+    margin-inline-start: -0.55rem;
+  }
 }
 
-@container main-pane (inline-size < 460px) {
+@container main-pane (inline-size < 480px) {
   .seg-row-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .med-list-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+  }
+
+  .med-list-actions {
+    margin-inline-start: -0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .signal-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.22rem;
+  }
+
+  .signal-row-right {
+    justify-content: space-between;
+  }
+
+  .inline-add-form input[type="text"] {
+    flex: 1 1 100%;
+  }
+
+  .inline-add-form .compact-select {
+    flex: 1 1 auto;
+  }
+
+  .moment-item {
+    gap: 0.45rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .removable-chip {
+    padding-block: 0;
   }
 }
 
@@ -3188,12 +3433,18 @@ dialog::backdrop {
   }
   #advisor-pane {
     position: fixed;
-    inset-block: var(--topbar-min-h) 0;
+    inset-block: 0;
     inset-inline-start: 0;
-    inline-size: min(520px, 100vw);
+    inline-size: min(520px, 100dvw);
     z-index: 40;
     box-shadow: var(--shadow-md);
     border-right: 1px solid var(--border);
+  }
+  #advisor-pane .advisor-header {
+    padding-top: max(0.72rem, env(safe-area-inset-top, 0px));
+  }
+  #advisor-pane .advisor-composer {
+    padding-bottom: max(0.7rem, env(safe-area-inset-bottom, 0px));
   }
   .workspace-layout.advisor-collapsed > #advisor-pane {
     display: none;
@@ -3201,6 +3452,39 @@ dialog::backdrop {
 }
 
 @media (max-width: 680px) {
+  .topbar {
+    padding: 0.38rem max(0.75rem, env(safe-area-inset-right, 0px)) 0.38rem max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-top: max(0.38rem, env(safe-area-inset-top, 0px));
+    gap: 0.35rem 0.5rem;
+  }
+
+  .topbar-left {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+
+  .topbar-left #toggle-advisor-btn {
+    margin-inline-start: auto;
+  }
+
+  .topbar-right {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+
+  #shortcuts-btn {
+    display: none;
+  }
+
+  .tabs-bar {
+    padding-inline: 0.5rem;
+  }
+
+  .panel-inner {
+    padding: 0.9rem 0.75rem 2.5rem;
+    gap: 0.85rem;
+  }
+
   .two-col,
   .med-grid {
     grid-template-columns: 1fr;

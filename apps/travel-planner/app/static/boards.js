@@ -1,5 +1,5 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=7";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=7";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=8";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=8";
 import {
   appleMapsDirectionsUrl,
   flashCopyButtonState,
@@ -9,7 +9,7 @@ import {
   formatCategoryLabel,
   formatTimeSlotLabel,
   googleMapsDirectionsUrl,
-} from "/static/travel_utils.js?v=7";
+} from "/static/travel_utils.js?v=8";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -678,21 +678,22 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         ? el("button", {
             type: "button",
             className: "ghost-btn small",
-            textContent: viewMode === "map" ? "☰ Card View" : "🗺 Map View",
+            textContent: viewMode === "map" ? "☰ Cards" : "🗺 Map",
             onClick: () => callbacks.toggleViewMode(viewMode === "map" ? "list" : "map"),
           })
         : null,
       el("button", {
         type: "button",
         className: "ghost-btn small",
-        textContent: "✦ Refine with AI",
+        textContent: "✦ Refine",
+        title: "Refine board with AI",
         onClick: () => callbacks.openGenerateArtifact({ artifact }),
       }),
       el("button", {
         type: "button",
         className: "ghost-btn small",
         title: "Have the AI refine this board based on everyone's votes and comments",
-        textContent: "✦ Apply Votes & Notes",
+        textContent: "✦ Apply Votes",
         onClick: () => callbacks.sendQuickPrompt(
           `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
           { artifact },
@@ -702,7 +703,8 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         ? el("button", {
             type: "button",
             className: "ghost-btn small",
-            textContent: tpl === "prep_checklist" ? "+ Add Item" : "+ Add Option",
+            textContent: tpl === "prep_checklist" ? "+ Item" : "+ Option",
+            title: tpl === "prep_checklist" ? "Add checklist item" : "Add option manually",
             onClick: () => callbacks.openManualOptionDialog(artifact),
           })
         : null,
@@ -931,7 +933,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                 }),
                 dirUrl ? el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }) : null,
                 appleUrl ? el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }) : null,
-                gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Map ↗" }) : null,
+                !dirUrl && gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Map ↗" }) : null,
               ),
             ),
             blk.address ? makeCopyAddressButton({ value: blk.address, display: [blk.location_name, blk.address].filter(Boolean).join(" · "), label: "address", callbacks }) : null,
@@ -1094,7 +1096,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         if (appleUrl) {
           linksRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
         }
-        if (gurl) {
+        if (!dirUrl && gurl) {
           linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
         }
       }

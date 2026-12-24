@@ -64,13 +64,16 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
     head.className = "cat-bar-head";
 
     const left = document.createElement("div");
-    left.className = "row-inline";
+    left.className = "row-inline cat-bar-left";
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "cat-bar-title";
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = c.color || "var(--accent)";
     const nm = document.createElement("strong");
     nm.textContent = c.name;
-    left.append(sw, nm);
+    titleWrap.append(sw, nm);
+    left.append(titleWrap);
     if (c.entity_scope === "llc") {
       const tag = document.createElement("span");
       tag.className = "pill pill-llc";
@@ -95,7 +98,7 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
     }
 
     const right = document.createElement("div");
-    right.className = "row-inline num";
+    right.className = "row-inline num cat-bar-right";
     const totalEl = document.createElement("strong");
     totalEl.textContent = fmtUsd(c.total_usd);
     const metaEl = document.createElement("span");
@@ -616,18 +619,19 @@ export function renderMonthlyTrendChart(
     return;
   }
 
+  const avgVal = monthlySeries.reduce((acc, m) => acc + Math.max(0, Number(m.total_usd || 0)), 0) / monthlySeries.length;
+  const rawMax = Math.max(400, ...monthlySeries.map((m) => Math.max(0, Number(m.total_usd || 0)))) * 1.06;
+  const { maxV, ticks } = niceAxisScale(rawMax, 4);
+  const showAvg = monthlySeries.length >= 2 && avgVal > 0 && avgVal < maxV * 0.96;
+
   const w = 740;
   const h = 232;
-  const padL = 56;
-  const padR = 16;
+  const padL = 54;
+  const padR = showAvg ? 74 : 16;
   const padT = 26;
   const padB = 34;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
-
-  const rawMax = Math.max(400, ...monthlySeries.map((m) => Math.max(0, Number(m.total_usd || 0)))) * 1.06;
-  const { maxV, ticks } = niceAxisScale(rawMax, 4);
-  const avgVal = monthlySeries.reduce((acc, m) => acc + Math.max(0, Number(m.total_usd || 0)), 0) / monthlySeries.length;
 
   const svg = svgEl("svg", {
     viewBox: `0 0 ${w} ${h}`,
@@ -673,13 +677,13 @@ export function renderMonthlyTrendChart(
     );
   }
 
-  // Subtle monthly average reference line
-  if (monthlySeries.length >= 2 && avgVal > 0 && avgVal < maxV * 0.96) {
+  // Subtle monthly average reference line (label sits cleanly in dedicated right gutter — zero bar collision)
+  if (showAvg) {
     const avgY = padT + plotH * (1 - avgVal / maxV);
     svg.append(
       svgEl("line", {
         x1: padL,
-        x2: w - padR,
+        x2: w - padR + 4,
         y1: avgY,
         y2: avgY,
         class: "trend-avg-line",
@@ -688,8 +692,8 @@ export function renderMonthlyTrendChart(
     svg.append(
       svgEl(
         "text",
-        { x: w - padR - 2, y: avgY - 5, "text-anchor": "end", class: "trend-avg-label" },
-        `Avg ${formatAxisUsd(avgVal)}/mo`,
+        { x: w - padR + 8, y: avgY + 3.5, "text-anchor": "start", class: "trend-avg-label" },
+        `Avg ${formatAxisUsd(avgVal)}`,
       ),
     );
   }
@@ -859,11 +863,11 @@ export function renderMonthlyTrendChart(
     svg.append(grp);
   });
 
-  // Compact legend
+  // Compact legend (with monthly average readout aligned cleanly on the right)
   const legend = document.createElement("div");
-  legend.className = "row-inline muted";
-  legend.style.fontSize = "0.78rem";
-  legend.style.marginTop = "0.45rem";
+  legend.className = "trend-legend-bar muted";
+  const legendLeft = document.createElement("div");
+  legendLeft.className = "row-inline";
   const items = mode === "entity"
     ? [["var(--accent)", "Personal"], ["var(--llc)", llcLabel]]
     : [["var(--accent)", "Baseline Spend"], ["var(--warm)", "One-offs"]];
@@ -874,7 +878,16 @@ export function renderMonthlyTrendChart(
     sw.className = "swatch";
     sw.style.background = col;
     sp.append(sw, document.createTextNode(txt));
-    legend.append(sp);
+    legendLeft.append(sp);
+  }
+  legend.append(legendLeft);
+  if (showAvg) {
+    const avgMeta = document.createElement("span");
+    avgMeta.className = "row-inline num";
+    const swDash = document.createElement("span");
+    swDash.className = "swatch-dashed";
+    avgMeta.append(swDash, document.createTextNode(`Monthly Avg: ${formatAxisUsd(avgVal)}/mo`));
+    legend.append(avgMeta);
   }
 
   container.append(svg, legend);

@@ -415,6 +415,7 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
         sign = "+" if delta > 0 else ""
         digits = 1 if spec["unit"] == "mmHg" else 2
 
+        unit_sep = "" if str(spec["unit"]).startswith("/") else " "
         results.append(
             {
                 "id": spec["id"],
@@ -431,9 +432,9 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
                 "favorable": favorable,
                 "confidence": conf,
                 "summary": (
-                    f"{spec['yes_label']}: {round(avg_yes, digits)} {spec['unit']} vs "
-                    f"{spec['no_label']}: {round(avg_no, digits)} {spec['unit']} "
-                    f"({sign}{round(delta, digits)} {spec['unit']}, n={len(yes_vals)} vs {len(no_vals)})"
+                    f"{spec['yes_label']}: {round(avg_yes, digits)}{unit_sep}{spec['unit']} vs "
+                    f"{spec['no_label']}: {round(avg_no, digits)}{unit_sep}{spec['unit']} "
+                    f"({sign}{round(delta, digits)}{unit_sep}{spec['unit']}, n={len(yes_vals)} vs {len(no_vals)})"
                 ),
             }
         )
@@ -1117,7 +1118,7 @@ def build_doctor_summary(
     lines = [
         f"# Personal Health Summary ({start_s} to {end_s})",
         "",
-        f"**Generated:** {end_s} · **Window:** Last {days} days",
+        f"- **Generated:** {end_s} · **Window:** Last {days} days",
     ]
     if profile.get("age") or profile.get("height_in"):
         meta_bits = []
@@ -1128,9 +1129,9 @@ def build_doctor_summary(
         if profile.get("height_in"):
             h = float(profile["height_in"])
             meta_bits.append(f"{int(h // 12)}'{int(round(h % 12))}\"")
-        lines.append("**Profile:** " + " · ".join(meta_bits))
+        lines.append("- **Profile:** " + " · ".join(meta_bits))
     if profile.get("goals_text"):
-        lines.append(f"**Goals:** {profile['goals_text']}")
+        lines.append(f"- **Goals:** {profile['goals_text']}")
 
     lines.extend(["", "## Blood Pressure"])
     bp_ov = summary_data["blood_pressure"]["overall"]

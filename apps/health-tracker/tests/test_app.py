@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v19 sync
-    assert '/static/styles.css?v=16"' in html
-    assert '/static/app.js?v=14"' in html
-    assert 'from "./charts.js?v=3"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v19"' in sw_js
+    # Cache busting & SW v20 sync
+    assert '/static/styles.css?v=17"' in html
+    assert '/static/app.js?v=15"' in html
+    assert 'from "./charts.js?v=4"' in app_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v20"' in sw_js
     for asset in (
-        '"/static/styles.css?v=16"',
-        '"/static/markdown.js?v=2"',
-        '"/static/charts.js?v=3"',
-        '"/static/app.js?v=14"',
+        '"/static/styles.css?v=17"',
+        '"/static/markdown.js?v=3"',
+        '"/static/charts.js?v=4"',
+        '"/static/app.js?v=15"',
     ):
         assert asset in sw_js
 

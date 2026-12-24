@@ -541,9 +541,9 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
       card.className = "tax-legend-item";
     }
     const head = document.createElement("div");
-    head.className = "row-between";
+    head.className = "tax-legend-head";
     const left = document.createElement("div");
-    left.className = "row-inline";
+    left.className = "tax-legend-label";
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = colors[tb.key] || "var(--accent)";

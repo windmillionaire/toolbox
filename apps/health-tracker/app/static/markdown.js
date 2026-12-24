@@ -47,7 +47,8 @@ function appendInline(parent, text, depth = 0) {
     parent.append(document.createTextNode(text));
     return;
   }
-  const pattern = /(`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*)/g;
+  const pattern =
+    /(`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_]))/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
@@ -78,9 +79,9 @@ function appendInline(parent, text, depth = 0) {
       const strong = document.createElement("strong");
       appendInline(strong, match[5], depth + 1);
       parent.append(strong);
-    } else if (match[6] !== undefined) {
+    } else if (match[6] !== undefined || match[7] !== undefined) {
       const em = document.createElement("em");
-      appendInline(em, match[6], depth + 1);
+      appendInline(em, match[6] !== undefined ? match[6] : match[7], depth + 1);
       parent.append(em);
     }
     last = pattern.lastIndex;

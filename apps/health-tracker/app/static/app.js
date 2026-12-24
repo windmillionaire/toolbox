@@ -1,5 +1,5 @@
-import { renderBarChart, renderLineChart, renderMiniSparkline } from "./charts.js?v=3";
-import { renderMarkdown } from "./markdown.js?v=2";
+import { renderBarChart, renderLineChart, renderMiniSparkline } from "./charts.js?v=4";
+import { renderMarkdown } from "./markdown.js?v=3";
 import {
   checkServerAwake,
   compressImageToDataUrl,
@@ -1550,20 +1550,22 @@ function renderRegressionWatch(alerts) {
   card.hidden = false;
   for (const al of alerts) {
     const row = document.createElement("div");
-    row.className = "row-between";
+    row.className = "regression-row";
     const left = document.createElement("div");
+    left.className = "regression-copy";
     const strong = document.createElement("strong");
     strong.textContent = al.title;
     const msg = document.createElement("div");
     msg.className = "muted";
-    msg.style.fontSize = "0.84rem";
+    msg.style.fontSize = "0.82rem";
     msg.textContent = al.message;
     left.append(strong, msg);
 
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-ok btn-sm";
-    btn.textContent = "Mark Done Today";
+    btn.textContent = "Mark Done";
+    btn.setAttribute("aria-label", `Mark "${al.title}" done today`);
     btn.addEventListener("click", () => toggleInterventionToday(al.intervention_id, "done"));
     row.append(left, btn);
     list.append(row);
@@ -1944,26 +1946,28 @@ function renderDailyPlaybook(interventions) {
     row.className = `playbook-item${iv.regression_alert ? " has-regression" : ""}`;
 
     const top = document.createElement("div");
-    top.className = "row-between";
+    top.className = "habit-row-head";
 
     const titleWrap = document.createElement("div");
+    titleWrap.className = "habit-row-title";
     const title = document.createElement("strong");
     title.textContent = iv.title;
+    const badges = document.createElement("span");
+    badges.className = "habit-row-badges";
     const badge = document.createElement("span");
     badge.className = `pill ${iv.status === "playbook" ? "pill-ok" : ""}`;
-    badge.style.marginInlineStart = "0.4rem";
     badge.textContent = iv.status === "playbook" ? "Habit" : "Testing";
-    titleWrap.append(title, badge);
+    badges.append(badge);
     if (iv.today_source === "auto") {
       const autoB = document.createElement("span");
       autoB.className = "pill";
-      autoB.style.marginInlineStart = "0.3rem";
       autoB.textContent = "Auto";
-      titleWrap.append(autoB);
+      badges.append(autoB);
     }
+    titleWrap.append(title, badges);
 
     const actions = document.createElement("div");
-    actions.className = "row-inline";
+    actions.className = "row-inline habit-row-actions";
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = iv.today_status === "done" ? "btn btn-ok btn-sm" : "btn btn-sm";
@@ -2565,11 +2569,8 @@ function renderTimeline() {
 
       if (item.kind === "entry") {
         const e = item.data;
-        const top = document.createElement("div");
-        top.className = "row-between";
-
         const left = document.createElement("div");
-        left.className = "row-inline";
+        left.className = "row-inline timeline-head";
         const typePill = createTimelineTypeBadge(e.entry_type, "entry");
         const title = document.createElement("strong");
         title.textContent = e.title;
@@ -2577,8 +2578,7 @@ function renderTimeline() {
         const shortTime = formatTimelineShortTime(e.occurred_at);
         if (shortTime) {
           const when = document.createElement("span");
-          when.className = "muted num";
-          when.style.fontSize = "0.8rem";
+          when.className = "muted num timeline-time";
           when.textContent = shortTime;
           when.title = (e.occurred_at || e.local_date).replace("T", " ");
           left.append(when);
@@ -2591,7 +2591,7 @@ function renderTimeline() {
         }
 
         const actions = document.createElement("div");
-        actions.className = "row-inline";
+        actions.className = "row-inline timeline-actions";
         if (e.needs_review) {
           const approveBtn = document.createElement("button");
           approveBtn.type = "button";
@@ -2651,8 +2651,7 @@ function renderTimeline() {
           });
         });
         actions.append(againBtn, editBtn, delBtn);
-        top.append(left, actions);
-        row.append(top);
+        row.append(left, actions);
 
         // Metrics & tags line
         const m = e.metrics || {};
@@ -2721,10 +2720,8 @@ function renderTimeline() {
         }
       } else {
         const v = item.data;
-        const top = document.createElement("div");
-        top.className = "row-between";
         const left = document.createElement("div");
-        left.className = "row-inline";
+        left.className = "row-inline timeline-head";
         const pill = createTimelineTypeBadge(v.vital_type, "vital");
         const summary = document.createElement("strong");
         summary.className = "num";
@@ -2739,8 +2736,7 @@ function renderTimeline() {
         const shortTime = formatTimelineShortTime(v.recorded_at);
         if (shortTime) {
           const when = document.createElement("span");
-          when.className = "muted num";
-          when.style.fontSize = "0.8rem";
+          when.className = "muted num timeline-time";
           when.textContent = shortTime;
           when.title = (v.recorded_at || v.local_date).replace("T", " ");
           left.append(when);
@@ -2753,7 +2749,7 @@ function renderTimeline() {
         }
 
         const actions = document.createElement("div");
-        actions.className = "row-inline";
+        actions.className = "row-inline timeline-actions";
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "btn btn-ghost btn-sm";
@@ -2784,8 +2780,7 @@ function renderTimeline() {
           });
         });
         actions.append(editBtn, delBtn);
-        top.append(left, actions);
-        row.append(top);
+        row.append(left, actions);
 
         if ((v.notes || "").trim()) {
           const noteEl = document.createElement("div");
@@ -3274,7 +3269,8 @@ function renderTrendsTab(dash) {
       title.textContent = `${c.factor} → ${c.outcome_label}`;
       const pill = document.createElement("span");
       pill.className = `pill num ${c.favorable ? "pill-ok" : "pill-warn"}`;
-      pill.textContent = `${c.delta > 0 ? "+" : ""}${c.delta} ${c.unit}`;
+      const unitSep = String(c.unit || "").startsWith("/") ? "" : " ";
+      pill.textContent = `${c.delta > 0 ? "+" : ""}${c.delta}${unitSep}${c.unit}`;
       top.append(title, pill);
 
       const desc = document.createElement("div");
@@ -4955,7 +4951,8 @@ function buildProposalPreview(pr) {
   if (pr.action === "start_experiment") {
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
     if (p.target_metric) {
-      rows.push(["Target", `${p.target_metric} (${p.target_direction || "higher"} is better)`]);
+      const metricName = METRIC_LABELS[p.target_metric] || p.target_metric.replaceAll("_", " ");
+      rows.push(["Target", `${metricName} (${p.target_direction || "higher"} is better)`]);
     }
     if (p.duration_days) rows.push(["Trial", `${p.duration_days} days`]);
     if (p.auto_detect_rule) rows.push(["Auto-detect", p.auto_detect_rule.replaceAll("_", " ")]);
@@ -5449,9 +5446,13 @@ async function handleAdvisorSubmit(e) {
 function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
   const safeTab = VALID_TABS.includes(tabName) ? tabName : "today";
   state.activeTab = safeTab;
+  let activeBtn = null;
   for (const btn of document.querySelectorAll('.tabs-bar [role="tab"]')) {
-    btn.setAttribute("aria-selected", String(btn.dataset.tab === safeTab));
+    const isSel = btn.dataset.tab === safeTab;
+    btn.setAttribute("aria-selected", String(isSel));
+    if (isSel) activeBtn = btn;
   }
+  activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest" });
   for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
     panel.hidden = panel.id !== `panel-${safeTab}`;
   }
@@ -5460,6 +5461,27 @@ function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
   }
   if (safeTab === "doctor" && state.user) {
     loadDoctorSummary();
+  }
+}
+
+function wireScrollFadeFallbacks() {
+  if (CSS.supports("animation-timeline", "scroll()") || typeof IntersectionObserver === "undefined") {
+    return;
+  }
+  for (const scroller of document.querySelectorAll(".tabs-bar, .h-scroll-fade")) {
+    const first = scroller.firstElementChild;
+    const last = scroller.lastElementChild;
+    if (!first || !last || first === last) continue;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        for (const { target, intersectionRatio } of entries) {
+          scroller.classList.toggle(target === first ? "more-start" : "more-end", intersectionRatio < 1);
+        }
+      },
+      { root: scroller, threshold: 1, rootMargin: "1px" },
+    );
+    obs.observe(first);
+    obs.observe(last);
   }
 }
 
@@ -5667,6 +5689,7 @@ function wireAdvisorSplitPane(appPrefix) {
 
 function wireEvents() {
   initDialogFallbacks();
+  wireScrollFadeFallbacks();
   state.advisorController = wireAdvisorSplitPane("health");
   wireChatComposer($("advisor-form"), $("advisor-input"));
   wireTablePaste($("advisor-input"), { label: "AI Advisor" });

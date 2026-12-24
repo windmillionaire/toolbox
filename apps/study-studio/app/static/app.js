@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=6";
+import { renderMarkdown } from "/static/markdown.js?v=7";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -376,15 +376,20 @@ async function api(path, options = {}) {
   return resp.json();
 }
 
-function previewUrl(relPath, cacheBust = "") {
+function previewUrl(relPath, cacheBust = "", { embed = false } = {}) {
   if (!state.artifactToken || !relPath) return "";
   const base = `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;
-  return cacheBust ? `${base}?v=${encodeURIComponent(String(cacheBust))}` : base;
+  const params = new URLSearchParams();
+  if (embed) params.set("embed", "1");
+  if (cacheBust) params.set("v", String(cacheBust));
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 function setMobileView(panel) {
   setDrawerOpen(false);
   els.workspace.dataset.mobileView = panel;
+  els.appShell.classList.toggle("mobile-view-files", panel === "files");
   for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
     const active = btn.dataset.mobilePanel === panel;
     btn.classList.toggle("active", active);
@@ -396,15 +401,24 @@ function setMobileView(panel) {
   }
 }
 
+function truncateAtWord(text, maxLen = 34) {
+  const clean = String(text || "").trim();
+  if (clean.length <= maxLen) return { text: clean, truncated: false };
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = (lastSpace >= Math.floor(maxLen * 0.55) ? slice.slice(0, lastSpace) : slice)
+    .replace(/[\s,;:\-–—]+$/, "");
+  return { text: `${cut || slice}…`, truncated: true };
+}
+
 function updateComposerPlaceholder() {
   if (!state.activeTopic) {
     els.promptInput.placeholder = "Ask a question, paste an image, or request a study helper…";
     return;
   }
-  const raw = (state.activeTopic.title || "this topic").trim();
-  const shortTitle = raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+  const { text: shortTitle, truncated } = truncateAtWord(state.activeTopic.title || "this topic", 34);
   els.promptInput.placeholder = state.turns.length > 0
-    ? `Reply in "${shortTitle}"…`
+    ? (truncated ? `Reply in "${shortTitle}"` : `Reply in "${shortTitle}"…`)
     : `Ask in "${shortTitle}" — question, photo, or study tool…`;
 }
 
@@ -1138,6 +1152,16 @@ function appendHighlightedText(container, text, query) {
   }
 }
 
+function cleanPreviewText(raw) {
+  return String(raw || "")
+    .replace(/\*\*|__|~~/g, "")
+    .replace(/\\[,;! ]/g, " ")
+    .replace(/\\quad\b/g, " ")
+    .replace(/\$+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function renderSearchResults() {
   const panel = els.searchResultsPanel;
   if (!panel) return;
@@ -1171,7 +1195,7 @@ function renderSearchResults() {
       topicEl.textContent = `${hit.is_pinned ? "★ " : ""}${hit.topic_title || "Topic"}`;
       const snipEl = document.createElement("span");
       snipEl.className = "search-hit-snippet";
-      appendHighlightedText(snipEl, hit.snippet || "", q);
+      appendHighlightedText(snipEl, cleanPreviewText(hit.snippet || ""), q);
       btn.append(topicEl, snipEl);
       btn.addEventListener("click", async () => {
         if (state.activeTopic?.id !== hit.topic_id) {
@@ -1278,6 +1302,14 @@ function renderUploads() {
   els.uploadList.replaceChildren();
   els.mobileFilesCount.textContent = String(state.uploads.length);
   els.mobileFilesCount.hidden = state.uploads.length === 0;
+
+  if (state.uploads.length === 0) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "sidebar-empty-hint";
+    emptyLi.textContent = "None yet";
+    els.uploadList.append(emptyLi);
+    return;
+  }
 
   for (const u of state.uploads) {
     const li = document.createElement("li");
@@ -1749,6 +1781,19 @@ function renderTestMasteryStrip(practiceTests) {
   container.hidden = false;
 }
 
+function compactPracticeTestLabel(art, { forTab = false } = {}) {
+  const raw = String(art?.title || "").trim();
+  const m = raw.match(/^Practice\s+Test\s+(\d+)\s*[:—-]\s*(.+)$/i);
+  if (m) {
+    return forTab ? `Test ${m[1]}: ${m[2].trim()}` : `#${m[1]} · ${m[2].trim()}`;
+  }
+  const numOnly = raw.match(/^Practice\s+Test\s+(\d+)$/i);
+  if (numOnly) {
+    return forTab ? `Test ${numOnly[1]}` : `Test #${numOnly[1]}`;
+  }
+  return raw;
+}
+
 function renderArtifacts() {
   els.artifactTabs.replaceChildren();
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
@@ -1784,7 +1829,7 @@ function renderArtifacts() {
     row.className = "test-sidebar-row";
     const titleSpan = document.createElement("span");
     titleSpan.className = "test-sidebar-title";
-    titleSpan.textContent = art.title;
+    titleSpan.textContent = compactPracticeTestLabel(art, { forTab: false });
     row.append(titleSpan);
 
     const tm = art.test_meta || {};
@@ -1833,15 +1878,45 @@ function renderArtifacts() {
     els.sidebarArtifactList.append(emptyLi);
   }
 
+  if (state.activePreviewPath && state.activePreviewPath.startsWith("uploads/")) {
+    const fname = state.activePreviewPath.slice("uploads/".length);
+    const upTab = document.createElement("button");
+    upTab.type = "button";
+    upTab.className = "artifact-tab active artifact-upload-tab";
+    upTab.dataset.artifactPath = state.activePreviewPath;
+    upTab.textContent = `📎 ${fname}`;
+    upTab.title = `Uploaded file: ${fname}`;
+    upTab.addEventListener("click", () => { openPreview(state.activePreviewPath, fname); });
+    els.artifactTabs.append(upTab);
+  }
+
   for (const art of state.artifacts) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "artifact-tab" + (state.activePreviewPath === art.path ? " active" : "");
     btn.dataset.artifactPath = art.path;
-    btn.textContent = art.title;
-    btn.title = art.summary || art.title;
+    btn.textContent = art.kind === "practice-test"
+      ? compactPracticeTestLabel(art, { forTab: true })
+      : art.title;
+    btn.title = art.summary ? `${art.title} — ${art.summary}` : art.title;
     btn.addEventListener("click", () => { openPreview(art.path, art.title, art.updated_at); });
     els.artifactTabs.append(btn);
+  }
+
+  if (els.artifactTabs.childNodes.length === 0) {
+    const emptyLbl = document.createElement("span");
+    emptyLbl.className = "artifact-tabs-empty-label";
+    emptyLbl.textContent = "Study Tools";
+    els.artifactTabs.append(emptyLbl);
+  } else {
+    const activeTab = els.artifactTabs.querySelector(".artifact-tab.active");
+    if (activeTab) {
+      try {
+        activeTab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+      } catch {
+        activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
   }
 
   for (const art of otherArtifacts) {
@@ -1979,7 +2054,8 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
   state.activePreviewPath = relPath;
   state.artifactContext = relPath.startsWith("uploads/") ? `Viewing uploaded file: ${relPath}` : "";
   state.activeTestDraft = null;
-  const url = previewUrl(relPath, cacheBust);
+  const isEmbedImage = relPath.startsWith("uploads/") && isImageFilename(relPath);
+  const url = previewUrl(relPath, cacheBust, { embed: isEmbedImage });
   if (!url) return false;
   setArtifactPaneCollapsed(false);
   els.artifactEmpty.hidden = true;
@@ -1992,8 +2068,37 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
   syncUploadPreviewActions();
   els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
+  // Sync upload tab presence whenever switching to or away from an upload preview
+  const existingUploadTab = els.artifactTabs.querySelector(".artifact-upload-tab");
+  if (relPath.startsWith("uploads/")) {
+    const fname = relPath.slice("uploads/".length);
+    if (!existingUploadTab || existingUploadTab.dataset.artifactPath !== relPath) {
+      existingUploadTab?.remove();
+      els.artifactTabs.querySelector(".artifact-tabs-empty-label")?.remove();
+      const upTab = document.createElement("button");
+      upTab.type = "button";
+      upTab.className = "artifact-tab active artifact-upload-tab";
+      upTab.dataset.artifactPath = relPath;
+      upTab.textContent = `📎 ${fname}`;
+      upTab.title = `Uploaded file: ${fname}`;
+      upTab.addEventListener("click", () => { openPreview(relPath, fname); });
+      els.artifactTabs.prepend(upTab);
+    }
+  } else if (existingUploadTab) {
+    existingUploadTab.remove();
+  }
+  let activeTabEl = null;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
-    tab.classList.toggle("active", tab.dataset.artifactPath === relPath);
+    const isMatch = tab.dataset.artifactPath === relPath;
+    tab.classList.toggle("active", isMatch);
+    if (isMatch) activeTabEl = tab;
+  }
+  if (activeTabEl) {
+    try {
+      activeTabEl.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+    } catch {
+      activeTabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
   for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
@@ -2468,7 +2573,7 @@ function firstCleanLine(mdText, maxLen = 110) {
   const clean = sanitizeDefensiveStream(mdText || "", { isFinal: true }).text;
   const line = clean
     .split("\n")
-    .map((l) => l.replace(/^#+\s*/, "").replace(/[*_`>]+/g, "").trim())
+    .map((l) => cleanPreviewText(l.replace(/^#+\s*/, "").replace(/[*_`>]+/g, "")))
     .find((l) => l.length > 0) || "";
   return line.length > maxLen ? `${line.slice(0, maxLen - 1)}…` : line;
 }
@@ -3900,7 +4005,8 @@ els.artifactReloadBtn.addEventListener("click", async () => {
     ? `Viewing uploaded file: ${state.activePreviewPath}`
     : "";
   state.activeTestDraft = null;
-  els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now());
+  const isEmbedImage = state.activePreviewPath.startsWith("uploads/") && isImageFilename(state.activePreviewPath);
+  els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now(), { embed: isEmbedImage });
 });
 
 /* St3: Highlight-to-Ask Floating Popover with LaTeX extraction */
@@ -4329,31 +4435,68 @@ async function openUsageDialog(selectedMonth = "") {
         ? `/api/usage/export?month=${encodeURIComponent(activeMonth)}`
         : "/api/usage/export";
     }
+    const scroller = document.createElement("div");
+    scroller.className = "usage-table-scroller";
+    scroller.tabIndex = 0;
+    scroller.setAttribute("role", "region");
+    scroller.setAttribute("aria-labelledby", "usage-dialog-title");
+
     const table = document.createElement("table");
-    table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>Input</th><th>Output</th><th>Cached</th><th>Est. Cost</th></tr></thead>";
+    const columns = [
+      { label: "User", num: false },
+      { label: "Role", num: false },
+      { label: "Turns", num: true },
+      { label: "Input", num: true },
+      { label: "Output", num: true },
+      { label: "Cached", num: true },
+      { label: "Est. Cost", num: true },
+    ];
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const col of columns) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      if (col.num) th.className = "num";
+      th.textContent = col.label;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    table.append(thead);
+
     const tbody = document.createElement("tbody");
     const adminUsesAntigravity = (boot.adminAuthMode || "antigravity") !== "api_key";
     for (const u of data.users) {
       const tr = document.createElement("tr");
       const markAdmin = adminUsesAntigravity && u.role === "admin";
       const costStr = `$${Number(u.estimated_cost_usd || 0).toFixed(2)}${markAdmin ? "*" : ""}`;
+      const roleText = u.role ? u.role[0].toUpperCase() + u.role.slice(1) : "";
       const vals = [
         u.email,
-        u.role,
+        roleText,
         String(u.turns || 0),
         (u.input_tokens || 0).toLocaleString(),
         (u.output_tokens || 0).toLocaleString(),
         (u.cache_read_tokens || 0).toLocaleString(),
         costStr,
       ];
-      for (const val of vals) {
+      vals.forEach((val, idx) => {
         const td = document.createElement("td");
-        td.textContent = val;
+        td.dataset.label = columns[idx].label;
+        if (columns[idx].num) td.className = "num";
+        if (idx === 1) {
+          const pill = document.createElement("span");
+          pill.className = `usage-role-badge${u.role === "admin" ? " admin" : ""}`;
+          pill.textContent = val;
+          td.append(pill);
+        } else {
+          td.textContent = val;
+        }
         tr.append(td);
-      }
+      });
       tbody.append(tr);
     }
     table.append(tbody);
+    scroller.append(table);
     const note = document.createElement("p");
     note.className = "usage-footnote";
     note.textContent = adminUsesAntigravity
@@ -4371,7 +4514,7 @@ async function openUsageDialog(selectedMonth = "") {
     if (lim.app_monthly_token_limit > 0) limBits.push(`App tokens: ${Number(lim.app_monthly_token_limit).toLocaleString()}/mo`);
     const limLine = document.createElement("p");
     limLine.className = "usage-footnote";
-    limLine.style.margin = "0 0 0.65rem";
+    limLine.style.margin = "0";
     const prefixText = limBits.length ? `${limBits.join(" · ")} (` : "No monthly API caps set (";
     limLine.append(document.createTextNode(prefixText));
     if (state.wakeOrigin) {
@@ -4385,7 +4528,7 @@ async function openUsageDialog(selectedMonth = "") {
       limLine.append(document.createTextNode("Manage limits in Wake Hub Admin"));
     }
     limLine.append(document.createTextNode(")."));
-    els.usageTableWrap.replaceChildren(limLine, table, note);
+    els.usageTableWrap.replaceChildren(limLine, scroller, note);
   } catch (err) {
     const errP = document.createElement("p");
     errP.className = "error-banner";

@@ -6,8 +6,8 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=7";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=7";
+} from "/static/dates.js?v=8";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=8";
 import {
   appleMapsDirectionsUrl,
   dayColor,
@@ -18,7 +18,7 @@ import {
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=7";
+} from "/static/travel_utils.js?v=8";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -28,7 +28,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=7";
+} from "/static/boards.js?v=8";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -323,22 +323,30 @@ function analyzeDaySchedule(day) {
     if (depMins === null) continue;
     const arrMinsRaw = parseTimeMinutes(det.arrive_time);
     const arrOffset = parseNextDayOffset(det.arrive_time);
+    const flDate = String(det.date || det.depart_date || "").trim();
+    const isArrivalDay = Boolean(flDate && day?.day_date && flDate < day.day_date && arrOffset > 0);
+    let trStart = depMins;
     let trEnd = depMins + 120;
-    if (arrOffset > 0) {
+    if (isArrivalDay) {
+      // Overnight transit departed an earlier day and arrives on this day (00:00 -> arrive_time)
+      trStart = 0;
+      trEnd = arrMinsRaw !== null ? arrMinsRaw : 0;
+    } else if (arrOffset > 0) {
       trEnd = 1440;
     } else if (arrMinsRaw !== null) {
       trEnd = arrMinsRaw > depMins ? arrMinsRaw : 1440;
     }
+    if (trEnd <= trStart) continue;
     const mode = String(det.mode || "flight").toLowerCase();
     const trTimeLabel = det.arrive_time ? `${det.depart_time}→${det.arrive_time}` : det.depart_time;
 
     for (const entry of chronoTimed) {
       const itStart = entry.startMins;
       const itEnd = entry.endMins !== null ? entry.endMins : itStart + 60;
-      if (itStart < trEnd && itEnd > depMins) {
+      if (itStart < trEnd && itEnd > trStart) {
         addWarning(entry.item.id, "danger", `⚠ Conflicts with ${tr.title} (${trTimeLabel})`);
-      } else if (mode === "flight" && itEnd <= depMins && (depMins - itEnd) < 60) {
-        const beforeGap = depMins - itEnd;
+      } else if (!isArrivalDay && mode === "flight" && itEnd <= trStart && (trStart - itEnd) < 60) {
+        const beforeGap = trStart - itEnd;
         addWarning(entry.item.id, "warm", `⏱ Ends ${formatShortDuration(beforeGap)} before ${tr.title} (${det.depart_time})`);
       }
     }
@@ -756,8 +764,8 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   const linkRow = el("div", { className: "meta-row" });
   if (dirUrl) linkRow.append(el("a", { className: "tag-chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
   if (appleUrl) linkRow.append(el("a", { className: "tag-chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
-  if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
-  if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Reservation Link ↗" }));
+  if (!dirUrl && gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+  if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }));
   if (item.attachment_filename) {
     linkRow.append(
       el("a", {
@@ -953,67 +961,120 @@ export function renderScheduleStage(container, state, callbacks) {
   const scheduleArtifacts = artifacts.filter((a) => a.stage === "schedule");
   const scheduledCount = scheduleItems.filter((it) => it.day_date || it.day_index !== null).length;
 
-  // Header & Actions
-  const costChips = [];
+  // Header & Actions (compact single-row toolbar + More popover)
+  const costLines = [];
   for (const [cur, totals] of Object.entries(costRollup || {})) {
     if (totals.total > 0) {
-      costChips.push(
-        el("span", {
-          className: "tag-chip num",
-          textContent: `Est. ${formatMoney(totals.total, cur)}`,
-        }),
-        el("span", {
-          className: "muted-small num",
-          textContent: `Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`,
-        }),
+      costLines.push(
+        `Est. ${formatMoney(totals.total, cur)} · Flights ${formatMoney(totals.flights, cur) || 0} · Stays ${formatMoney(totals.accommodations, cur) || 0} · Activities ${formatMoney(totals.activities, cur) || 0}`,
       );
     }
   }
 
+  const schedMorePopoverId = "sched-more-popover";
+  const closeSchedPopover = () => {
+    const pop = document.getElementById(schedMorePopoverId);
+    if (!pop) return;
+    try { pop.hidePopover?.(); } catch { /* ignore */ }
+    pop.classList.remove(":popover-open");
+  };
+  const schedMoreBtn = el("button", {
+    id: "sched-more-btn",
+    type: "button",
+    className: "icon-btn sched-more-btn",
+    popovertarget: schedMorePopoverId,
+    "aria-label": "More schedule tools and exports",
+    title: "Generate board, checklist, copy itinerary, or export .ics",
+    textContent: "⋯",
+  });
+  const schedMorePopover = el("div", {
+    id: schedMorePopoverId,
+    className: "suite-popover sched-more-popover",
+    popover: "auto",
+    "aria-label": "Schedule tools and exports",
+  },
+    el("div", { className: "suite-popover-header", textContent: "Schedule Tools" }),
+    el("button", {
+      type: "button",
+      className: "sched-popover-item",
+      textContent: "✦ Generate Plan / Shortlist",
+      onClick: () => {
+        closeSchedPopover();
+        callbacks.openGenerateArtifact({ stage: "schedule", templateType: "activity_food_shortlist" });
+      },
+    }),
+    el("button", {
+      type: "button",
+      className: "sched-popover-item",
+      textContent: "☑ Prep & Packing Checklist",
+      onClick: () => {
+        closeSchedPopover();
+        callbacks.openGenerateArtifact({ stage: "schedule", templateType: "prep_checklist" });
+      },
+    }),
+    el("div", { className: "sched-popover-divider" }),
+    el("button", {
+      type: "button",
+      className: "sched-popover-item",
+      textContent: "Copy Itinerary Digest",
+      onClick: (ev) => {
+        closeSchedPopover();
+        callbacks.copyItinerary?.(ev.currentTarget);
+      },
+    }),
+    el("a", {
+      className: "sched-popover-item",
+      href: `/api/trips/${encodeURIComponent(trip.id)}/export.ics`,
+      textContent: "Export Calendar (.ics)",
+      onClick: () => closeSchedPopover(),
+    }),
+  );
+
+  const positionSchedPopoverFallback = () => {
+    const r = schedMoreBtn.getBoundingClientRect();
+    const popW = Math.min(240, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
+    schedMorePopover.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
+    schedMorePopover.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+  };
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      schedMorePopover.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionSchedPopoverFallback();
+      });
+    }
+  } else {
+    schedMoreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const open = !schedMorePopover.classList.contains(":popover-open");
+      schedMorePopover.classList.toggle(":popover-open", open);
+      if (open) positionSchedPopoverFallback();
+    });
+  }
+
   container.append(
-    el("section", { className: "stage-header-card" },
-      el("div", {},
-        el("h2", { textContent: "4. Day-by-Day Schedule & Reservations" }),
-        el("div", { className: "muted-small", textContent: "Every day reflects where you're staying and locked transit. Explore freely, save ideas, and cache /plan offline." }),
-        costChips.length ? el("div", { className: "meta-row", style: "margin-top:0.4rem;align-items:center" }, ...costChips) : null,
+    el("section", { className: "stage-header-card schedule-stage-header" },
+      el("div", { className: "stage-header-copy" },
+        el("h2", { textContent: "4. Schedule & Reservations" }),
+        costLines.length
+          ? el("div", { className: "muted-small num", textContent: costLines.join(" · ") })
+          : el("div", { className: "muted-small", textContent: "Day-by-day schedule synced to your stays, flights, and offline /plan." }),
       ),
-      el("div", { className: "stage-header-actions" },
+      el("div", { className: "stage-header-actions schedule-primary-actions" },
         el("button", {
           type: "button",
           className: "primary-btn small",
           textContent: "+ Add Activity",
           onClick: () => callbacks.openScheduleDialog(null),
         }),
-        el("button", {
-          type: "button",
-          className: "ghost-btn small",
-          textContent: "✦ Generate Plan / Shortlist",
-          onClick: () => callbacks.openGenerateArtifact({ stage: "schedule", templateType: "activity_food_shortlist" }),
-        }),
-        el("button", {
-          type: "button",
-          className: "ghost-btn small",
-          title: "Create a zero-AI starter packing/prep checklist or generate a custom one",
-          textContent: "☑ Checklist",
-          onClick: () => callbacks.openGenerateArtifact({ stage: "schedule", templateType: "prep_checklist" }),
-        }),
-        el("button", {
-          type: "button",
-          className: "ghost-btn small",
-          title: "Copy readable plain-text/Markdown itinerary digest",
-          textContent: "Copy Itinerary",
-          onClick: (ev) => callbacks.copyItinerary?.(ev.currentTarget),
-        }),
         el("a", {
-          className: "ghost-btn small",
-          href: `/api/trips/${encodeURIComponent(trip.id)}/export.ics`,
-          textContent: "Export .ics",
-        }),
-        el("a", {
-          className: "primary-btn small",
+          className: "ghost-btn small pocket-plan-cta",
           href: `/plan/${encodeURIComponent(trip.id)}`,
-          textContent: "Offline /plan ↗",
+          textContent: "Pocket /plan ↗",
         }),
+        schedMoreBtn,
+        schedMorePopover,
       ),
     ),
   );
@@ -1080,6 +1141,8 @@ export function renderScheduleStage(container, state, callbacks) {
         className: "readiness-pill warm",
         textContent: "📅 Set Trip Dates",
         onClick: () => {
+          const disc = container.querySelector(".shift-dates-disclosure");
+          if (disc) disc.open = true;
           const inp = container.querySelector('input[aria-label="Set trip start date"]');
           if (inp) inp.focus();
           else if (isAdmin) callbacks.openLegDialog(legs[0]);
@@ -1237,21 +1300,24 @@ export function renderScheduleStage(container, state, callbacks) {
       const hasDatedItems = scheduleItems.some((it) => Boolean(it.day_date));
       const shiftItemsCheck = el("input", { type: "checkbox" });
       shiftItemsCheck.checked = hasDatedItems;
-      const shiftWrap = el("div", { className: "shift-date-controls" },
-        dateInput,
-        hasDatedItems
-          ? el("label", { className: "shift-check-label" }, shiftItemsCheck, el("span", { textContent: "Shift dated items" }))
-          : null,
-        el("button", {
-          type: "button",
-          className: "ghost-btn small",
-          textContent: "Apply Start Date",
-          onClick: () => {
-            if (dateInput.value) callbacks.shiftTripStartDate(dateInput.value, hasDatedItems && shiftItemsCheck.checked);
-          },
-        }),
+      const shiftDisclosure = el("details", { className: "shift-dates-disclosure" },
+        el("summary", { className: "ghost-btn small", textContent: "Shift dates" }),
+        el("div", { className: "shift-date-controls" },
+          dateInput,
+          hasDatedItems
+            ? el("label", { className: "shift-check-label" }, shiftItemsCheck, el("span", { textContent: "Shift dated items" }))
+            : null,
+          el("button", {
+            type: "button",
+            className: "primary-btn small",
+            textContent: "Apply",
+            onClick: () => {
+              if (dateInput.value) callbacks.shiftTripStartDate(dateInput.value, hasDatedItems && shiftItemsCheck.checked);
+            },
+          }),
+        ),
       );
-      legBar.append(shiftWrap);
+      legBar.append(shiftDisclosure);
     }
   }
   container.append(legBar);
@@ -1295,20 +1361,31 @@ export function renderScheduleStage(container, state, callbacks) {
       onClick: () => callbacks.setScheduleSubTab("map"),
     }),
     ...scheduleArtifacts.map((art) => {
-      let tabLabel = `Board: ${art.title}`;
+      const prefix = art.template_type === "prep_checklist" ? "☑ " : "";
+      let tabLabel = `${prefix}${art.title}`;
       if (art.template_type === "activity_food_shortlist" && (art.data?.options || []).length) {
         const rem = countUnscheduledShortlistOptions(art, scheduleItems);
-        tabLabel = `Board: ${art.title} (${rem ? `${rem} left` : "all set"})`;
+        tabLabel = `${art.title} (${rem ? `${rem}` : "✓"})`;
       }
       return el("button", {
         type: "button",
         className: `board-tab ${scheduleSubTab === `art:${art.id}` ? "active" : ""}`,
+        title: art.title,
         textContent: tabLabel,
         onClick: () => callbacks.setScheduleSubTab(`art:${art.id}`, art.id),
       });
     }),
   );
   container.append(subTabs);
+  const activeSubTab = subTabs.querySelector(".board-tab.active");
+  if (activeSubTab) {
+    requestAnimationFrame(() => {
+      if (subTabs.scrollWidth > subTabs.clientWidth) {
+        const targetLeft = Math.max(0, activeSubTab.offsetLeft - subTabs.offsetLeft - 8);
+        subTabs.scrollLeft = targetLeft;
+      }
+    });
+  }
 
   if (scheduleSubTab.startsWith("art:")) {
     const art = scheduleArtifacts.find((a) => `art:${a.id}` === scheduleSubTab || a.id === activeArtifactId) || scheduleArtifacts[0];
@@ -1496,13 +1573,14 @@ export function renderScheduleStage(container, state, callbacks) {
     });
     const quickPreview = el("div", { className: "quick-add-preview", hidden: true });
     const quickSaveBtn = el("button", { type: "submit", className: "primary-btn small", textContent: "Quick Add", disabled: true });
-    const quickEditBtn = el("button", { type: "button", className: "ghost-btn small", textContent: "Edit details", disabled: true });
+    const quickEditBtn = el("button", { type: "button", className: "ghost-btn small", textContent: "Edit details", disabled: true, hidden: true });
 
     const renderQuickPreview = () => {
       const parsed = parseScheduleQuickAdd(quickInput.value, days);
       const hasVal = Boolean(parsed?.title);
       quickSaveBtn.disabled = !hasVal;
       quickEditBtn.disabled = !hasVal;
+      quickEditBtn.hidden = !hasVal;
       quickPreview.replaceChildren();
       if (!hasVal) {
         quickPreview.hidden = true;

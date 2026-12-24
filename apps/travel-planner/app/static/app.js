@@ -1,15 +1,15 @@
-import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=7";
-import { renderMarkdown } from "/static/markdown.js?v=7";
-import { invalidateMapSize } from "/static/map_view.js?v=7";
-import { renderStageBoard } from "/static/boards.js?v=7";
-import { renderScheduleStage } from "/static/schedule.js?v=7";
+import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=8";
+import { renderMarkdown } from "/static/markdown.js?v=8";
+import { invalidateMapSize } from "/static/map_view.js?v=8";
+import { renderStageBoard } from "/static/boards.js?v=8";
+import { renderScheduleStage } from "/static/schedule.js?v=8";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=7";
+} from "/static/travel_utils.js?v=8";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -54,10 +54,12 @@ const appShell = document.getElementById("app-shell");
 const authError = document.getElementById("auth-error");
 const googleSlot = document.getElementById("google-signin-slot");
 
+const topbarEl = document.querySelector(".topbar");
 const activeTripTitleEl = document.getElementById("active-trip-title");
 const stageBar = document.getElementById("stage-bar");
 const mobileStageBar = document.getElementById("mobile-stage-bar");
 const offlinePlanLink = document.getElementById("offline-plan-link");
+const mobileTopbarPlanLink = document.getElementById("mobile-topbar-plan-link");
 const mobileOfflinePlanLink = document.getElementById("mobile-offline-plan-link");
 const topbarQuotaPill = document.getElementById("topbar-quota-pill");
 const adminUsageBtn = document.getElementById("admin-usage-btn");
@@ -109,8 +111,13 @@ const boardCostChip = document.getElementById("board-cost-chip");
 const boardExpandBtn = document.getElementById("board-expand-btn");
 const boardEmpty = document.getElementById("board-empty");
 const pendingUpdatesHost = document.getElementById("pending-updates-host");
+const boardPaneScroll = document.querySelector(".board-pane-scroll");
 const boardContent = document.getElementById("board-content");
 const workspaceEl = document.querySelector(".workspace");
+
+function resetBoardScroll() {
+  if (boardPaneScroll) boardPaneScroll.scrollTop = 0;
+}
 
 // ── 5-Second Undo Toast (§5.4) & Native Confirm Dialog (§5.3) ───────────
 let _activeToastDismiss = null;
@@ -863,6 +870,7 @@ async function selectTrip(tripId, { fromHash = null, pushHash = false } = {}) {
 
   connectEventSource(tripId);
   renderActiveTrip();
+  resetBoardScroll();
   syncUrlHash({ replace: !pushHash });
 }
 
@@ -1086,6 +1094,7 @@ function renderActiveTrip() {
   const detail = state.tripDetail;
   if (!detail) {
     setBoardExpanded(false, { persist: false });
+    topbarEl?.classList.remove("has-active-trip");
     activeTripTitleEl.textContent = "";
     stageBar.hidden = true;
     mobileStageBar.hidden = true;
@@ -1100,6 +1109,7 @@ function renderActiveTrip() {
     pendingUpdatesHost.replaceChildren();
     boardContent.hidden = true;
     offlinePlanLink.href = "/plan";
+    if (mobileTopbarPlanLink) mobileTopbarPlanLink.href = "/plan";
     mobileOfflinePlanLink.href = "/plan";
     return;
   }
@@ -1110,6 +1120,7 @@ function renderActiveTrip() {
     setBoardExpanded(false, { persist: false });
   }
 
+  topbarEl?.classList.add("has-active-trip");
   stageBar.hidden = false;
   mobileStageBar.hidden = false;
   sidebarActiveGroup.hidden = false;
@@ -1123,6 +1134,7 @@ function renderActiveTrip() {
 
   const planUrl = `/plan/${encodeURIComponent(detail.trip.id)}`;
   offlinePlanLink.href = planUrl;
+  if (mobileTopbarPlanLink) mobileTopbarPlanLink.href = planUrl;
   mobileOfflinePlanLink.href = planUrl;
 
   if (state.selectedModel !== null) {
@@ -1405,6 +1417,7 @@ function renderSidebarArtifacts() {
       renderStageBar();
       renderSidebarArtifacts();
       renderBoardPane();
+      resetBoardScroll();
       syncUrlHash({ replace: false });
     });
     li.append(btn);
@@ -2331,6 +2344,7 @@ const boardCallbacks = {
     renderStageBar();
     renderSidebarArtifacts();
     renderBoardPane();
+    resetBoardScroll();
     syncUrlHash({ replace: false });
   },
   toggleViewMode(mode) {
@@ -4567,6 +4581,7 @@ for (const btn of document.querySelectorAll(".stage-pill")) {
     renderStageBar();
     renderSidebarArtifacts();
     renderBoardPane();
+    resetBoardScroll();
     syncUrlHash({ replace: false });
   });
 }
@@ -4585,6 +4600,7 @@ turnListEl.addEventListener("click", (ev) => {
     renderStageBar();
     renderSidebarArtifacts();
     renderBoardPane();
+    resetBoardScroll();
     syncUrlHash({ replace: false });
   }
 });
@@ -4827,6 +4843,7 @@ window.addEventListener("keydown", (event) => {
     renderStageBar();
     renderSidebarArtifacts();
     renderBoardPane();
+    resetBoardScroll();
     syncUrlHash({ replace: false });
   }
 });

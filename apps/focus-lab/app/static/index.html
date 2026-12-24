@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -757,8 +757,8 @@
                 </div>
                 <div class="summary-btns">
                   <button type="button" id="doctor-draft-questions-btn" class="btn btn-secondary btn-compact advisor-only">Draft prescriber visit questions</button>
-                  <button type="button" id="summary-export-csv-btn" class="btn btn-ghost btn-compact">CSV</button>
-                  <button type="button" id="summary-export-json-btn" class="btn btn-ghost btn-compact">JSON</button>
+                  <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-compact">CSV</button>
+                  <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-compact">JSON</button>
                   <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-compact">Copy text</button>
                   <button type="button" id="print-summary-btn" class="btn btn-primary btn-compact">Print</button>
                 </div>
@@ -806,7 +806,7 @@
         <legend>Decision</legend>
         <div class="seg-row" data-vfield="status">
           <button type="button" class="seg-btn" data-value="playbook" aria-pressed="true">Keep in Playbook</button>
-          <button type="button" class="seg-btn" data-value="shelved" aria-pressed="false">Shelf for later</button>
+          <button type="button" class="seg-btn" data-value="shelved" aria-pressed="false">Shelve for later</button>
           <button type="button" class="seg-btn" data-value="archived" aria-pressed="false">Archive</button>
         </div>
       </fieldset>
@@ -1152,6 +1152,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=11"></script>
 </body>
 </html>

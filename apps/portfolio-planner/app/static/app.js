@@ -7,8 +7,8 @@ import {
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=7";
-import { renderMarkdown } from "./markdown.js?v=7";
+} from "./charts.js?v=8";
+import { renderMarkdown } from "./markdown.js?v=8";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 
@@ -1526,9 +1526,18 @@ function renderOverviewTab() {
     secBox.append(el("p", { className: "muted", textContent: "Refresh prices/analytics or classify holdings to view look-through sector weights." }));
   } else {
     const showBoth = hasLegacy && ov.legacy_handling_mode === "carve_out";
+    if (showBoth) {
+      secBox.append(
+        el("p", {
+          className: "muted",
+          style: { fontSize: "0.78rem", marginBottom: "0.45rem" },
+          textContent: "Core % excludes carved-out Legacy holdings; Total % includes all accounts.",
+        }),
+      );
+    }
     const tbl = el(
       "div",
-      { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Look-through sector exposure" },
+      { className: "table-wrapper compact-table", tabIndex: 0, role: "region", "aria-label": "Look-through sector exposure" },
       el(
         "table",
         {},
@@ -1541,7 +1550,7 @@ function renderOverviewTab() {
             el("th", { textContent: "Sector" }),
             el("th", { className: "num", textContent: "Total $" }),
             showBoth ? el("th", { className: "num", textContent: "Core %" }) : null,
-            el("th", { className: "num", textContent: showBoth ? "Total % (incl. Legacy)" : "Weight" }),
+            el("th", { className: "num", textContent: showBoth ? "Total %" : "Weight" }),
           ),
         ),
         el(
@@ -1777,12 +1786,18 @@ function renderFinancialRunwayCard(ov) {
     card.append(
       el(
         "div",
-        { className: "row-inline", style: { fontSize: "0.82rem" } },
-        el("span", { className: "muted", textContent: "Outside assets:" }),
-        ...outsideAssets.map((a) => {
+        { className: "outside-assets-strip" },
+        el("span", { className: "muted strong", textContent: "Outside assets:" }),
+        ...outsideAssets.map((a, idx) => {
           const eq = Math.max(0, Number(a.estimated_value_usd || 0) - Number(a.debt_usd || 0));
-          const cf = a.annual_cashflow_usd != null && Number(a.annual_cashflow_usd) !== 0 ? ` · ${fmtUsd(a.annual_cashflow_usd, true)}/yr` : "";
-          return el("span", { className: "pill num", textContent: `${a.name}: ${fmtUsd(eq)} Equity${cf}` });
+          const cf = a.annual_cashflow_usd != null && Number(a.annual_cashflow_usd) !== 0 ? ` (${fmtUsd(a.annual_cashflow_usd, true)}/yr)` : "";
+          return el(
+            "span",
+            { className: "outside-asset-item num" },
+            idx > 0 ? el("span", { className: "muted", "aria-hidden": "true", textContent: "·" }) : null,
+            el("strong", { textContent: a.name }),
+            el("span", { className: "muted", textContent: `${fmtUsd(eq)} equity${cf}` }),
+          );
         }),
       ),
     );
@@ -1802,6 +1817,7 @@ function renderTaxBucketSection(ov) {
   if (!barsHost || !matrixHost) return;
 
   const isMatrix = state.taxView === "matrix";
+  $("overview-tax-card")?.classList.toggle("card-span-full", isMatrix);
   summaryBtn?.setAttribute("aria-pressed", isMatrix ? "false" : "true");
   matrixBtn?.setAttribute("aria-pressed", isMatrix ? "true" : "false");
 
@@ -2469,7 +2485,12 @@ function renderFixedIncomeCard(ov) {
         el(
           "div",
           { className: "maturity-rung" },
-          el("strong", { className: "num", textContent: rung.year }),
+          el(
+            "div",
+            { className: "maturity-rung-year" },
+            el("strong", { className: "num", textContent: rung.year }),
+            rung.hasSoon ? el("span", { className: "pill pill-warm", textContent: "≤90d" }) : null,
+          ),
           el(
             "div",
             { className: "maturity-rung-track" },
@@ -2480,10 +2501,9 @@ function renderFixedIncomeCard(ov) {
           ),
           el(
             "div",
-            { className: "row-inline num", style: { justifyContent: "flex-end" } },
+            { className: "maturity-rung-meta num" },
             el("strong", { textContent: fmtUsd(rung.totalUsd) }),
             avgCpn != null ? el("span", { className: "muted", style: { fontSize: "0.76rem" }, textContent: `${avgCpn.toFixed(2)}% avg` }) : null,
-            rung.hasSoon ? el("span", { className: "pill pill-warm", textContent: "≤90d" }) : null,
           ),
         ),
       );
@@ -2570,7 +2590,7 @@ function renderFixedIncomeCard(ov) {
         }),
       ),
     ),
-    el("div", { className: "grid-2" }, curveCol, ladderCol),
+    el("div", { className: "grid-2 grid-2-wide" }, curveCol, ladderCol),
   );
 
   // Dated bonds detail table (when dated individual bonds exist)
@@ -2600,7 +2620,16 @@ function renderFixedIncomeCard(ov) {
               el("div", { className: "muted", style: { fontSize: "0.76rem" }, textContent: b.name }),
             ),
           ),
-          el("td", { "data-label": "Account" }, el("span", { className: `pill ${taxBucketPillClass(b.tax_bucket)}`, textContent: b.account_name })),
+          el(
+            "td",
+            { "data-label": "Account" },
+            el(
+              "span",
+              { className: "acct-inline-tag" },
+              el("span", { className: `acct-dot ${b.tax_bucket || "taxable"}`, "aria-hidden": "true" }),
+              el("span", { textContent: b.account_name }),
+            ),
+          ),
           el("td", { className: "num", "data-label": "Coupon", textContent: b.coupon_pct != null ? `${Number(b.coupon_pct).toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%` : "—" }),
           el("td", { className: "num strong", "data-label": "Value", textContent: fmtUsd(b.effective_value_usd) }),
           el("td", { "data-label": "Horizon" }, statusBadge),
@@ -2610,7 +2639,7 @@ function renderFixedIncomeCard(ov) {
             el("button", {
               type: "button",
               className: "btn btn-ghost btn-sm ask-advisor-link",
-              textContent: b.maturingSoon ? "Plan Rollover →" : "Ask →",
+              textContent: b.maturingSoon ? "Rollover →" : "Ask →",
               onClick: () => openAdvisorWithPrompt(rolloverPrompt([b])),
             }),
           ),
@@ -2620,7 +2649,7 @@ function renderFixedIncomeCard(ov) {
     card.append(
       el(
         "div",
-        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Dated individual bond holdings" },
+        { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Dated individual bond holdings" },
         el(
           "table",
           {},
@@ -4363,8 +4392,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
           { "data-label": "Look-Through" },
           el("button", {
             type: "button",
-            className: "btn btn-sm",
-            style: { fontSize: "0.76rem", padding: "0.2rem 0.5rem" },
+            className: "btn btn-sm lookthrough-btn",
             title: "Edit look-through asset-class splits",
             textContent: splitsSummary || "Classify...",
             onClick: () => openClassifyDialog(r.primaryHolding),
@@ -4455,7 +4483,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
       ),
       el(
         "div",
-        { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
+        { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Consolidated holdings across all accounts" },
         el(
           "table",
           {},
@@ -4552,18 +4580,18 @@ function renderAccountsList() {
         },
       }),
     ];
-    if (acc.institution) badges.push(el("span", { className: "pill", textContent: acc.institution }));
-    if (acc.account_mask) badges.push(el("span", { className: "pill num", textContent: acc.account_mask }));
-    if (acc.as_of_date) {
-      badges.push(
-        el("span", {
-          className: `pill ${acc.is_stale ? "pill-warm" : ""}`,
-          textContent: `As of ${acc.as_of_date}${acc.is_stale ? " (Stale)" : ""}`,
-        }),
-      );
+    const metaParts = [];
+    if (acc.institution) metaParts.push(acc.institution);
+    if (acc.account_mask) metaParts.push(acc.account_mask);
+    if (acc.as_of_date) metaParts.push(`As of ${acc.as_of_date}`);
+    if (acc.is_stale) {
+      badges.push(el("span", { className: "pill pill-warm", textContent: "Stale" }));
     }
     if (snap && snap.source_type === "interim_rebalance") {
       badges.push(el("span", { className: "pill pill-info", textContent: "Interim Rebalance" }));
+    }
+    if (metaParts.length) {
+      badges.push(el("span", { className: "account-meta-inline muted num", textContent: metaParts.join(" · ") }));
     }
 
     const headerActions = el(
@@ -4727,8 +4755,7 @@ function renderAccountsList() {
               { "data-label": "Look-Through" },
               el("button", {
                 type: "button",
-                className: "btn btn-sm",
-                style: { fontSize: "0.76rem", padding: "0.2rem 0.5rem" },
+                className: "btn btn-sm lookthrough-btn",
                 title: "Edit look-through asset-class splits",
                 textContent: splitsSummary || "Classify...",
                 onClick: () => openClassifyDialog(h),
@@ -4831,7 +4858,7 @@ function renderAccountsList() {
       card.append(
         el(
           "div",
-          { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
+          { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": `${acc.name} holdings` },
           el(
             "table",
             {},
@@ -4842,11 +4869,11 @@ function renderAccountsList() {
                 "tr",
                 {},
                 el("th", { textContent: "Holding" }),
-                el("th", { textContent: "Look-Through Bucket(s)" }),
-                el("th", { textContent: "Treatment / DAF" }),
+                el("th", { textContent: "Look-Through" }),
+                el("th", { textContent: "Policy" }),
                 el("th", { className: "num", textContent: "Shares" }),
                 el("th", { className: "num", textContent: "Value" }),
-                el("th", { className: "num", textContent: "Unrealized G/L" }),
+                el("th", { className: "num", textContent: "Gain / Loss" }),
                 el("th", { textContent: "Tax Lot" }),
                 el("th", { textContent: "" }),
               ),
@@ -5537,7 +5564,7 @@ function updateTargetsSumPill() {
 function renderTargetsEditor() {
   const wrap = $("targets-editor-wrap");
   wrap.replaceChildren();
-  const tbody = el("tbody");
+  const list = el("div", { className: "bucket-editor-list", role: "region", "aria-label": "Target asset-class buckets" });
 
   // Ensure every bucket has an ID (persisted or client temp) so parent/child nesting works before first save
   state.bucketsDraft.forEach((b) => {
@@ -5545,13 +5572,18 @@ function renderTargetsEditor() {
   });
 
   state.bucketsDraft.forEach((b, idx) => {
-    const colorIn = el("input", { type: "color", value: b.color || "#1e663b", style: { width: "36px", height: "32px", padding: "2px", border: "1px solid var(--border)", borderRadius: "6px" } });
+    const colorIn = el("input", {
+      type: "color",
+      value: b.color || "#1e663b",
+      className: "bucket-color-input",
+      "aria-label": `${b.name || "Bucket"} swatch color`,
+    });
     colorIn.addEventListener("input", () => {
       b.color = colorIn.value;
       setSectionDirty("targets", true);
     });
 
-    const nameIn = el("input", { type: "text", value: b.name || "" });
+    const nameIn = el("input", { type: "text", value: b.name || "", placeholder: "Bucket name" });
     nameIn.addEventListener("input", () => {
       b.name = nameIn.value;
       setSectionDirty("targets", true);
@@ -5579,7 +5611,7 @@ function renderTargetsEditor() {
       renderTargetsEditor();
     });
 
-    const pctIn = el("input", { type: "number", step: "0.5", min: "0", max: "100", value: b.target_pct ?? 0, style: { maxWidth: "90px" } });
+    const pctIn = el("input", { type: "number", step: "0.5", min: "0", max: "100", value: b.target_pct ?? 0 });
     pctIn.addEventListener("input", () => {
       b.target_pct = parseFloat(pctIn.value) || 0;
       setSectionDirty("targets", true);
@@ -5621,87 +5653,69 @@ function renderTargetsEditor() {
       renderTargetsEditor();
     };
 
-    tbody.append(
+    const rowCard = el(
+      "div",
+      { className: `bucket-editor-row${b.parent_id ? " is-child" : ""}` },
       el(
-        "tr",
-        {},
-        el("td", {}, colorIn),
-        el("td", {}, nameIn),
-        el("td", {}, parentSel),
-        el("td", {}, pctIn),
-        el("td", {}, taxSel),
-        el("td", {}, proxyIn),
-        el("td", { style: { textAlign: "center" } }, flyerChk),
+        "div",
+        { className: "bucket-editor-top" },
+        colorIn,
+        el("div", { className: "field bucket-field-name" }, el("label", { textContent: "Bucket Name" }), nameIn),
+        el("div", { className: "field bucket-field-pct" }, el("label", { textContent: "Target %" }), pctIn),
         el(
-          "td",
-          { className: "actions-cell" },
-          el(
-            "div",
-            { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              textContent: "↑",
-              disabled: idx === 0,
-              "aria-label": `Move ${b.name} up`,
-              onClick: () => moveRow(-1),
-            }),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              textContent: "↓",
-              disabled: idx === state.bucketsDraft.length - 1,
-              "aria-label": `Move ${b.name} down`,
-              onClick: () => moveRow(1),
-            }),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm text-danger",
-              textContent: "✕",
-              "aria-label": `Remove ${b.name}`,
-              onClick: () => {
-                const removedId = b.id;
-                state.bucketsDraft.splice(idx, 1);
-                state.bucketsDraft.forEach((other) => {
-                  if (other.parent_id === removedId) other.parent_id = null;
-                });
-                setSectionDirty("targets", true);
-                renderTargetsEditor();
-              },
-            }),
-          ),
+          "div",
+          { className: "bucket-row-actions" },
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "↑",
+            disabled: idx === 0,
+            "aria-label": `Move ${b.name} up`,
+            onClick: () => moveRow(-1),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "↓",
+            disabled: idx === state.bucketsDraft.length - 1,
+            "aria-label": `Move ${b.name} down`,
+            onClick: () => moveRow(1),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm text-danger",
+            textContent: "✕",
+            "aria-label": `Remove ${b.name}`,
+            onClick: () => {
+              const removedId = b.id;
+              state.bucketsDraft.splice(idx, 1);
+              state.bucketsDraft.forEach((other) => {
+                if (other.parent_id === removedId) other.parent_id = null;
+              });
+              setSectionDirty("targets", true);
+              renderTargetsEditor();
+            },
+          }),
+        ),
+      ),
+      el(
+        "div",
+        { className: "bucket-editor-bottom" },
+        el("div", { className: "field" }, el("label", { textContent: "Parent" }), parentSel),
+        el("div", { className: "field" }, el("label", { textContent: "Preferred Tax" }), taxSel),
+        el("div", { className: "field bucket-field-proxies" }, el("label", { textContent: "Proxy Tickers" }), proxyIn),
+        el(
+          "label",
+          { className: "row-inline bucket-flyer-toggle" },
+          flyerChk,
+          el("span", { textContent: "Flyer Sleeve" }),
         ),
       ),
     );
+    list.append(rowCard);
   });
 
-  wrap.append(
-    el(
-      "div",
-      { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Target asset-class buckets" },
-      el(
-        "table",
-        {},
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { textContent: "" }),
-            el("th", { textContent: "Bucket Name" }),
-            el("th", { textContent: "Parent" }),
-            el("th", { textContent: "Target %" }),
-            el("th", { textContent: "Preferred Tax" }),
-            el("th", { textContent: "Proxy Tickers" }),
-            el("th", { textContent: "Flyer?" }),
-            el("th", { textContent: "" }),
-          ),
-        ),
-        tbody,
-      ),
-    ),
-  );
+  wrap.append(list);
   updateTargetsSumPill();
 }
 
@@ -5752,7 +5766,7 @@ function renderOutsideAssetsEditor() {
     return;
   }
 
-  const tbody = el("tbody");
+  const list = el("div", { className: "outside-asset-list", role: "region", "aria-label": "Outside real estate and illiquid assets" });
   state.outsideAssetsDraft.forEach((a, idx) => {
     const nameIn = el("input", { type: "text", value: a.name || "", placeholder: "e.g. Primary Home, Condo" });
     nameIn.addEventListener("input", () => {
@@ -5775,14 +5789,14 @@ function renderOutsideAssetsEditor() {
       setSectionDirty("context", true);
     });
 
-    const valIn = el("input", { type: "number", step: "10000", min: "0", value: a.estimated_value_usd ?? "", placeholder: "Est. Value", style: { maxWidth: "130px" } });
+    const valIn = el("input", { type: "number", step: "10000", min: "0", value: a.estimated_value_usd ?? "", placeholder: "Est. Value" });
     valIn.addEventListener("input", () => {
       a.estimated_value_usd = parseFloat(valIn.value) || 0;
       setSectionDirty("context", true);
       updateOutsideEquityPill();
     });
 
-    const debtIn = el("input", { type: "number", step: "5000", min: "0", value: a.debt_usd ?? 0, placeholder: "0", style: { maxWidth: "115px" } });
+    const debtIn = el("input", { type: "number", step: "5000", min: "0", value: a.debt_usd ?? 0, placeholder: "0" });
     debtIn.addEventListener("input", () => {
       a.debt_usd = parseFloat(debtIn.value) || 0;
       setSectionDirty("context", true);
@@ -5794,7 +5808,6 @@ function renderOutsideAssetsEditor() {
       step: "1000",
       value: a.annual_cashflow_usd ?? "",
       placeholder: "-tax/HOA or +rent",
-      style: { maxWidth: "135px" },
     });
     cfIn.addEventListener("input", () => {
       a.annual_cashflow_usd = cfIn.value === "" ? null : parseFloat(cfIn.value);
@@ -5807,22 +5820,18 @@ function renderOutsideAssetsEditor() {
       setSectionDirty("context", true);
     });
 
-    tbody.append(
+    list.append(
       el(
-        "tr",
-        {},
-        el("td", {}, nameIn),
-        el("td", {}, catSel),
-        el("td", {}, valIn),
-        el("td", {}, debtIn),
-        el("td", {}, cfIn),
-        el("td", {}, noteIn),
+        "div",
+        { className: "outside-asset-row" },
         el(
-          "td",
-          { className: "actions-cell" },
+          "div",
+          { className: "outside-asset-top" },
+          el("div", { className: "field" }, el("label", { textContent: "Asset" }), nameIn),
+          el("div", { className: "field" }, el("label", { textContent: "Category" }), catSel),
           el("button", {
             type: "button",
-            className: "btn btn-ghost btn-sm text-danger",
+            className: "btn btn-ghost btn-sm text-danger outside-asset-del",
             textContent: "✕",
             "aria-label": `Remove ${a.name || "asset"}`,
             onClick: () => {
@@ -5832,36 +5841,19 @@ function renderOutsideAssetsEditor() {
             },
           }),
         ),
+        el(
+          "div",
+          { className: "outside-asset-bottom" },
+          el("div", { className: "field" }, el("label", { textContent: "Est. Value ($)" }), valIn),
+          el("div", { className: "field" }, el("label", { textContent: "Debt ($)" }), debtIn),
+          el("div", { className: "field" }, el("label", { textContent: "Annual Cashflow ($)" }), cfIn),
+          el("div", { className: "field outside-field-notes" }, el("label", { textContent: "Notes" }), noteIn),
+        ),
       ),
     );
   });
 
-  wrap.append(
-    el(
-      "div",
-      { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Outside real estate and illiquid assets" },
-      el(
-        "table",
-        {},
-        el(
-          "thead",
-          {},
-          el(
-            "tr",
-            {},
-            el("th", { textContent: "Asset" }),
-            el("th", { textContent: "Category" }),
-            el("th", { textContent: "Est. Value ($)" }),
-            el("th", { textContent: "Debt ($)" }),
-            el("th", { textContent: "Annual Cashflow ($)" }),
-            el("th", { textContent: "Notes" }),
-            el("th", { textContent: "" }),
-          ),
-        ),
-        tbody,
-      ),
-    ),
-  );
+  wrap.append(list);
 }
 
 // ── Persistent Execution To-Do Checklists ────────────────────────────────────
@@ -6162,9 +6154,9 @@ function renderActiveRebalancePlan() {
       const execIn = el("input", {
         type: "number",
         step: "0.01",
-        placeholder: `Executed $ (${act.amount_usd})`,
+        className: "checklist-inline-input checklist-exec-input",
+        placeholder: `Executed (${fmtUsd(act.amount_usd)})`,
         value: act.executed_amount_usd ?? "",
-        style: { maxWidth: "155px", padding: "0.25rem 0.45rem", fontSize: "0.8rem" },
       });
       execIn.addEventListener("change", async () => {
         await api(`/api/rebalance/actions/${act.id}`, {
@@ -6176,9 +6168,9 @@ function renderActiveRebalancePlan() {
 
       const noteIn = el("input", {
         type: "text",
+        className: "checklist-inline-input checklist-note-input",
         placeholder: "Execution notes (order #, settled date...)",
         value: act.notes || "",
-        style: { flex: "1", minWidth: "180px", padding: "0.25rem 0.45rem", fontSize: "0.8rem" },
       });
       noteIn.addEventListener("change", async () => {
         await api(`/api/rebalance/actions/${act.id}`, {
@@ -6727,7 +6719,7 @@ function renderWhatIfResults() {
     overlapCard.append(
       el(
         "div",
-        { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Indirect ETF overlap" },
+        { className: "table-wrapper compact-table", tabIndex: 0, role: "region", "aria-label": "Indirect ETF overlap" },
         el(
           "table",
           {},
@@ -6768,7 +6760,7 @@ function renderWhatIfResults() {
     );
   }
 
-  area.append(el("div", { className: "grid-2" }, overlapCard, stressCard));
+  area.append(el("div", { className: "grid-2 grid-2-wide" }, overlapCard, stressCard));
 
   // Sizing Comparison Ladder
   area.append(
@@ -6778,7 +6770,7 @@ function renderWhatIfResults() {
       el("h3", { textContent: "Sizing Comparison Ladder" }),
       el(
         "div",
-        { className: "table-wrapper", tabIndex: 0, role: "region", "aria-label": "Position sizing ladder" },
+        { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Position sizing ladder" },
         el(
           "table",
           {},
@@ -6803,12 +6795,12 @@ function renderWhatIfResults() {
               el(
                 "tr",
                 {},
-                el("td", { className: "num strong", textContent: fmtPct(row.pct_of_portfolio, false, 2) }),
-                el("td", { className: "num", textContent: fmtUsd(row.amount_usd) }),
-                el("td", { className: "num muted", textContent: row.est_shares != null ? row.est_shares.toFixed(1) : "—" }),
-                el("td", { className: "num text-danger", textContent: fmtUsd(row.down_50_usd, true) }),
-                el("td", { className: "num text-ok", textContent: fmtUsd(row.up_100_usd, true) }),
-                el("td", {}, el("span", { className: `pill ${row.policy_status === "pass" ? "pill-ok" : "pill-danger"}`, textContent: row.policy_status === "pass" ? "Within Caps" : "Breaches Cap" })),
+                el("th", { scope: "row", className: "num strong", textContent: `${fmtPct(row.pct_of_portfolio, false, 2)} Portfolio` }),
+                el("td", { className: "num", "data-label": "Dollar Size", textContent: fmtUsd(row.amount_usd) }),
+                el("td", { className: "num muted", "data-label": "Est. Shares", textContent: row.est_shares != null ? row.est_shares.toFixed(1) : "—" }),
+                el("td", { className: "num text-danger", "data-label": "If Drops -50%", textContent: fmtUsd(row.down_50_usd, true) }),
+                el("td", { className: "num text-ok", "data-label": "If Doubles (+100%)", textContent: fmtUsd(row.up_100_usd, true) }),
+                el("td", { "data-label": "Policy Check" }, el("span", { className: `pill ${row.policy_status === "pass" ? "pill-ok" : "pill-danger"}`, textContent: row.policy_status === "pass" ? "Within Caps" : "Breaches Cap" })),
               ),
             ),
           ),
@@ -6974,7 +6966,7 @@ async function refreshWhatIfScenarios() {
   list.append(
     el(
       "div",
-      { className: "table-wrapper stackable", tabIndex: 0, role: "region", "aria-label": "Saved What-If scenarios comparison matrix" },
+      { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Saved What-If scenarios comparison matrix" },
       el(
         "table",
         {},
@@ -6985,11 +6977,11 @@ async function refreshWhatIfScenarios() {
             "tr",
             {},
             el("th", { textContent: "Scenario" }),
-            el("th", { className: "num", textContent: "Size ($ / %)" }),
-            el("th", { className: "num", textContent: "Effective % (w/ ETFs)" }),
+            el("th", { className: "num", textContent: "Size" }),
+            el("th", { className: "num", textContent: "Eff. % (ETFs)" }),
             el("th", { className: "num", textContent: "Vol Δ" }),
             el("th", { className: "num", textContent: "Corr" }),
-            el("th", { className: "num", textContent: "-50% Stress $" }),
+            el("th", { className: "num", textContent: "-50% Stress" }),
             el("th", { textContent: "Guardrails" }),
             el("th", { textContent: "" }),
           ),

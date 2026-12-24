@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -14,12 +16,35 @@ from app.practice_tests import (
 )
 
 ALLOWED_TOP_DIRS = frozenset({"artifacts", "uploads"})
+_EMBEDDABLE_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 _BODY_CLOSE_RE = re.compile(r"</body\s*>", re.IGNORECASE)
 _ARTIFACT_PRINT_BRIDGE = (
     '<script>(function(){window.addEventListener("message",function(e){'
     'if(e.data&&e.data.type==="study-studio:print"){window.print();}'
     "});})();</script>"
 )
+
+
+def _render_embedded_image_html(filename: str) -> str:
+    safe_title = html.escape(filename, quote=True)
+    safe_src = quote(filename, safe="")
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<meta name=\"color-scheme\" content=\"light dark\">"
+        f"<title>{safe_title}</title>"
+        "<style>"
+        ":root{color-scheme:light dark;--bg:#f8f7f4;--surface:#ffffff;--border:#dedad1;}"
+        "@media(prefers-color-scheme:dark){:root{--bg:#131518;--surface:#1b1e23;--border:#303640;}}"
+        "*{box-sizing:border-box}"
+        "html,body{margin:0;height:100%;background:var(--bg);}"
+        "body{display:grid;place-items:center;padding:1rem;overflow:auto;}"
+        "img{display:block;max-width:100%;max-height:calc(100dvh - 2rem);width:auto;height:auto;"
+        "object-fit:contain;border-radius:10px;border:1px solid var(--border);background:var(--surface);}"
+        "</style></head><body>"
+        f"<img src=\"{safe_src}\" alt=\"{safe_title}\">"
+        "</body></html>"
+    )
 
 
 def _inject_print_bridge(html: str) -> str:
@@ -51,7 +76,7 @@ def create_artifact_app(settings: Settings) -> FastAPI:
         return {"ok": True}
 
     @app.get("/p/{token}/{rel_path:path}")
-    def serve_artifact_file(token: str, rel_path: str) -> Response:
+    def serve_artifact_file(token: str, rel_path: str, embed: bool = False) -> Response:
         scope = signer.verify_artifact_scope(token)
         if not scope:
             raise HTTPException(status_code=403, detail="Invalid or expired preview link.")
@@ -89,6 +114,8 @@ def create_artifact_app(settings: Settings) -> FastAPI:
         elif rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
             raw_html = candidate.read_text(encoding="utf-8", errors="replace")
             response = HTMLResponse(_inject_print_bridge(raw_html))
+        elif embed and rel.parts[0] == "uploads" and candidate.suffix.lower() in _EMBEDDABLE_IMAGE_EXTS:
+            response = HTMLResponse(_render_embedded_image_html(candidate.name))
         else:
             response = FileResponse(candidate)
 

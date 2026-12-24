@@ -972,9 +972,9 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     .title-wrap {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.45rem;
       min-inline-size: 0;
-      flex: 1 1 280px;
+      flex: 1 1 220px;
     }
     .test-title {
       margin: 0;
@@ -1242,15 +1242,21 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       }
     }
     @media (pointer: coarse) {
-      .timer-ctrl-btn,
       .q-nav-btn,
-      .filter-toggle-btn,
-      .flag-btn {
+      .filter-toggle-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         min-block-size: 44px;
         min-inline-size: 44px;
+      }
+      .timer-ctrl-btn,
+      .flag-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-block-size: 36px;
+        min-inline-size: 36px;
       }
     }
     .q-card.is-flagged {
@@ -1346,14 +1352,22 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.5rem;
+      gap: 0.4rem 0.6rem;
       flex-wrap: wrap;
     }
     .q-meta {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
+      gap: 0.4rem;
       flex-wrap: wrap;
+      min-inline-size: 0;
+    }
+    .q-tags-row {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+      margin-top: -0.35rem;
     }
     .q-num {
       margin: 0;
@@ -1803,7 +1817,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     <h1 id="confirm-submit-title">Submit incomplete test?</h1>
     <p id="confirm-submit-msg"></p>
     <form method="dialog" autocomplete="off" class="dialog-actions">
-      <button type="submit" value="cancel" class="ghost-btn" autofocus>Keep working</button>
+      <button id="confirm-submit-cancel" type="submit" value="cancel" class="ghost-btn">Keep working</button>
       <button type="submit" value="submit" class="primary-btn">Submit anyway</button>
     </form>
   </dialog>
@@ -1811,7 +1825,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
     <div class="lightbox-head">
       <h1 id="photo-lightbox-title">Photo preview</h1>
       <form method="dialog" autocomplete="off">
-        <button type="submit" value="close" class="ghost-btn" autofocus>Close</button>
+        <button id="photo-lightbox-close" type="submit" value="close" class="ghost-btn">Close</button>
       </form>
     </div>
     <div class="lightbox-body">
@@ -2058,6 +2072,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       photoLightboxImg.src = src;
       photoLightboxImg.alt = title || "Uploaded work photo";
       photoLightbox.showModal();
+      document.getElementById("photo-lightbox-close")?.focus();
     }
 
     photoLightbox?.addEventListener("close", () => {
@@ -2431,6 +2446,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       if (answered < total) {
         confirmMsg.textContent = `You have answered ${answered} of ${total} questions. Submit anyway?`;
         confirmDialog.showModal();
+        document.getElementById("confirm-submit-cancel")?.focus();
         return;
       }
       doSubmit();
@@ -2582,17 +2598,22 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
 
       const headerActions = document.createElement("div");
       headerActions.className = "header-actions";
-      const printBtn = document.createElement("button");
-      printBtn.type = "button";
-      printBtn.className = "ghost-btn";
-      printBtn.textContent = "Print";
-      printBtn.addEventListener("click", () => window.print());
+      let isEmbedded = false;
+      try { isEmbedded = window.self !== window.top; } catch { isEmbedded = true; }
+      if (!isEmbedded) {
+        const printBtn = document.createElement("button");
+        printBtn.type = "button";
+        printBtn.className = "ghost-btn";
+        printBtn.textContent = "Print";
+        printBtn.addEventListener("click", () => window.print());
+        headerActions.append(printBtn);
+      }
       const newBtn = document.createElement("button");
       newBtn.type = "button";
       newBtn.className = "ghost-btn";
       newBtn.textContent = "+ New Test";
       newBtn.addEventListener("click", () => requestNewTest(results?.focus_areas || []));
-      headerActions.append(printBtn, newBtn);
+      headerActions.append(newBtn);
 
       top.append(titleWrap, headerActions);
       header.append(top);
@@ -2707,8 +2728,9 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         targetBtn.type = "button";
         targetBtn.className = missedCount > 0 ? "ghost-btn" : "primary-btn";
         targetBtn.textContent = (results.focus_areas || []).length
-          ? "Generate New Test (Target Weak Areas)"
+          ? "Target Weak Areas"
           : "Generate New Test";
+        targetBtn.title = "Generate a new practice test targeting weak areas";
         targetBtn.addEventListener("click", () => requestNewTest(results.focus_areas || []));
 
         const reviewBtn = document.createElement("button");
@@ -2808,22 +2830,6 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         qNum.className = "q-num";
         qNum.textContent = `Question ${idx + 1}`;
         qMeta.append(qNum);
-
-        const typeBadge = document.createElement("span");
-        typeBadge.className = "badge";
-        typeBadge.textContent = q.type === "multiple_choice"
-          ? "Multiple Choice"
-          : q.type === "short_answer"
-            ? "Short Answer"
-            : "Free Response";
-        qMeta.append(typeBadge);
-
-        if (q.topic_tag) {
-          const tag = document.createElement("span");
-          tag.className = "badge";
-          tag.textContent = q.topic_tag;
-          qMeta.append(tag);
-        }
         qHead.append(qMeta);
 
         const headRight = document.createElement("div");
@@ -2859,6 +2865,24 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         headRight.append(scoreBadge);
         qHead.append(headRight);
         card.append(qHead);
+
+        const tagsRow = document.createElement("div");
+        tagsRow.className = "q-tags-row";
+        const typeBadge = document.createElement("span");
+        typeBadge.className = "badge";
+        typeBadge.textContent = q.type === "multiple_choice"
+          ? "Multiple Choice"
+          : q.type === "short_answer"
+            ? "Short Answer"
+            : "Free Response";
+        tagsRow.append(typeBadge);
+        if (q.topic_tag) {
+          const tag = document.createElement("span");
+          tag.className = "badge";
+          tag.textContent = q.topic_tag;
+          tagsRow.append(tag);
+        }
+        card.append(tagsRow);
 
         const promptEl = document.createElement("div");
         promptEl.className = "q-prompt";

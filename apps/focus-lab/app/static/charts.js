@@ -24,6 +24,11 @@ function prettyDate(iso) {
   return dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
+function fmtMetric(val) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(2) : "—";
+}
+
 function diamondPoints(cx, cy, r) {
   return `${cx.toFixed(1)},${(cy - r).toFixed(1)} ${(cx + r).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + r).toFixed(1)} ${(cx - r).toFixed(1)},${cy.toFixed(1)}`;
 }
@@ -72,12 +77,12 @@ export function renderTrendChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 620;
-  const height = hasOverlay ? 210 : 198;
-  const padL = 56;
-  const padR = 16;
+  const width = 560;
+  const height = hasOverlay ? 214 : 200;
+  const padL = 52;
+  const padR = 26;
   const padT = hasAnyDrops ? 28 : 24;
-  const padB = hasOverlay ? 38 : 30;
+  const padB = hasOverlay ? 40 : 32;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -320,9 +325,9 @@ export function renderTrendChart(
     const metrics = document.createElement("div");
     metrics.className = "chart-tooltip-metrics num";
     const parts = [];
-    if (pt.focus != null) parts.push(`Focus ${pt.focus}/3`);
-    if (pt.mood != null) parts.push(`Mood ${pt.mood}/3`);
-    if (pt.energy != null) parts.push(`Energy ${pt.energy}/3`);
+    if (pt.focus != null) parts.push(`Focus ${fmtMetric(pt.focus)}/3`);
+    if (pt.mood != null) parts.push(`Mood ${fmtMetric(pt.mood)}/3`);
+    if (pt.energy != null) parts.push(`Energy ${fmtMetric(pt.energy)}/3`);
     if (pt.pulse_count) parts.push(`${pt.pulse_count} ${pt.pulse_count === 1 ? "entry" : "entries"}`);
     metrics.textContent = parts.join(" · ") || "Logged day";
     tooltip.append(metrics);
@@ -509,12 +514,12 @@ export function renderPostDoseChart(
   const stage = document.createElement("div");
   stage.className = "chart-stage";
 
-  const width = 620;
-  const height = 196;
-  const padL = 56;
-  const padR = 24;
-  const padT = 26;
-  const padB = 42;
+  const width = 560;
+  const height = 204;
+  const padL = 52;
+  const padR = 22;
+  const padT = 28;
+  const padB = 44;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
@@ -697,9 +702,9 @@ export function renderPostDoseChart(
     const metrics = document.createElement("div");
     metrics.className = "chart-tooltip-metrics num";
     const parts = [];
-    if (b.focus != null) parts.push(`Focus ${b.focus}/3`);
-    if (b.mood != null) parts.push(`Mood ${b.mood}/3`);
-    if (b.energy != null) parts.push(`Energy ${b.energy}/3`);
+    if (b.focus != null) parts.push(`Focus ${fmtMetric(b.focus)}/3`);
+    if (b.mood != null) parts.push(`Mood ${fmtMetric(b.mood)}/3`);
+    if (b.energy != null) parts.push(`Energy ${fmtMetric(b.energy)}/3`);
     metrics.textContent = parts.join(" · ") || "No facet ratings";
     tooltip.append(metrics);
 

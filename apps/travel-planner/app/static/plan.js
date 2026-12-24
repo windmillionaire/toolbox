@@ -7,7 +7,7 @@ import {
   formatShortDuration,
   getTripTimingStatus,
   parseTimeMinutes,
-} from "/static/dates.js?v=7";
+} from "/static/dates.js?v=8";
 import {
   appleMapsDirectionsUrl,
   buildItineraryDigest,
@@ -19,18 +19,22 @@ import {
   formatTimeSlotLabel,
   googleMapsDirectionsUrl,
   googleMapsMultiStopRouteUrl,
-  googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=7";
+} from "/static/travel_utils.js?v=8";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
 const CHECKLIST_STATE_KEY = "travel_plan_checklist_state_v1";
 const CHECKLIST_QUEUE_KEY = "travel_plan_checklist_queue_v1";
 
+const headerEl = document.querySelector(".plan-header");
 const rootEl = document.getElementById("plan-root");
 const badgeEl = document.getElementById("offline-badge");
+const syncDetailEl = document.getElementById("plan-sync-detail");
 const saveBtn = document.getElementById("save-offline-btn");
+const menuSaveBtn = document.getElementById("menu-save-offline-btn");
+const moreBtn = document.getElementById("plan-more-btn");
+const morePopover = document.getElementById("plan-more-popover");
 const copyItineraryBtn = document.getElementById("copy-itinerary-btn");
 const icsLink = document.getElementById("plan-ics-link");
 const tripSwitcher = document.getElementById("plan-trip-switcher");
@@ -41,6 +45,7 @@ const toastEl = document.getElementById("plan-toast");
 let currentPlan = null;
 let toastTimer = null;
 let lastToastMessage = "";
+let stickyObserver = null;
 
 function showToast(msg) {
   let out = String(msg || "");
@@ -54,13 +59,90 @@ function showToast(msg) {
   }, 3200);
 }
 
-function syncStickyHeaderHeight() {
-  const header = document.querySelector(".plan-header");
-  if (!header) return;
-  const h = Math.round(header.getBoundingClientRect().height);
-  if (h > 0) {
-    document.documentElement.style.setProperty("--plan-header-h", `${h}px`);
+function closeMorePopover() {
+  if (!morePopover) return;
+  try {
+    morePopover.hidePopover?.();
+  } catch {
+    // ignore
   }
+  morePopover.classList.remove(":popover-open");
+}
+
+function wireMorePopoverFallback() {
+  if (!moreBtn || !morePopover || morePopover.dataset.popWired === "1") return;
+  morePopover.dataset.popWired = "1";
+
+  const positionFallback = () => {
+    const r = moreBtn.getBoundingClientRect();
+    const popW = Math.min(260, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
+    morePopover.style.setProperty("--pop-top", `${Math.round(top)}px`);
+    morePopover.style.setProperty("--pop-left", `${Math.round(left)}px`);
+  };
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      morePopover.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener("resize", () => {
+        if (morePopover.matches(":popover-open")) positionFallback();
+      }, { passive: true });
+    }
+    return;
+  }
+
+  const setOpen = (open) => {
+    morePopover.classList.toggle(":popover-open", open);
+    moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) positionFallback();
+  };
+  moreBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!morePopover.classList.contains(":popover-open"));
+  });
+  document.addEventListener("click", (e) => {
+    if (morePopover.classList.contains(":popover-open") && !morePopover.contains(e.target) && e.target !== moreBtn) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && morePopover.classList.contains(":popover-open")) {
+      setOpen(false);
+      moreBtn.focus();
+    }
+  });
+}
+
+function syncStickyHeaderHeight() {
+  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 50;
+  const navWrap = document.querySelector(".plan-quick-nav-wrap");
+  const navH = navWrap ? Math.round(navWrap.getBoundingClientRect().height) : 0;
+  if (headerH > 0) {
+    document.documentElement.style.setProperty("--plan-header-h", `${headerH}px`);
+    document.documentElement.style.setProperty("--plan-sticky-h", `${headerH + navH}px`);
+  }
+}
+
+function observeQuickNavStuck(navWrap) {
+  if (stickyObserver) {
+    stickyObserver.disconnect();
+    stickyObserver = null;
+  }
+  if (!navWrap || typeof IntersectionObserver === "undefined") return;
+  const sentinel = document.createElement("div");
+  sentinel.style.cssText = "height:1px;margin-top:-1px;pointer-events:none;";
+  navWrap.parentElement?.insertBefore(sentinel, navWrap);
+  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 50;
+  stickyObserver = new IntersectionObserver(
+    ([entry]) => {
+      navWrap.classList.toggle("is-stuck", !entry.isIntersecting);
+    },
+    { rootMargin: `-${headerH}px 0px 0px 0px`, threshold: [0] },
+  );
+  stickyObserver.observe(sentinel);
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -125,21 +207,17 @@ function makeCopyAddressButton(addressText, { display = "", label = "address" } 
   return btn;
 }
 
-function buildPlaceLinkChips({ name = "", address = "", lat = null, lng = null } = {}) {
+function buildPlaceLinks({ name = "", address = "", lat = null, lng = null } = {}) {
   const dirUrl = googleMapsDirectionsUrl({ name, address, lat, lng });
   const appleUrl = appleMapsDirectionsUrl({ name, address, lat, lng });
-  const searchUrl = googleMapsSearchUrl({ name, address, lat, lng });
-  const chips = [];
+  const links = [];
   if (dirUrl) {
-    chips.push(el("a", { className: "chip", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+    links.push(el("a", { className: "quiet-link", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
   }
   if (appleUrl) {
-    chips.push(el("a", { className: "chip", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
+    links.push(el("a", { className: "quiet-link", href: appleUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Apple Maps ↗" }));
   }
-  if (searchUrl) {
-    chips.push(el("a", { className: "chip", href: searchUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Map ↗" }));
-  }
-  return chips;
+  return links;
 }
 
 function findNextUpItem(day, nowMins) {
@@ -156,14 +234,12 @@ function findNextUpItem(day, nowMins) {
     .sort((a, b) => a.startMins - b.startMins);
 
   if (!timed.length) return null;
-  // 1. Currently happening item
   for (const entry of timed) {
     const activeEnd = entry.endMins !== null ? entry.endMins : entry.startMins + 45;
     if (nowMins >= entry.startMins && nowMins < activeEnd) {
       return { item: entry.item, status: "now", badge: "Now" };
     }
   }
-  // 2. Next upcoming timed item today
   for (const entry of timed) {
     if (entry.startMins >= nowMins) {
       const delta = entry.startMins - nowMins;
@@ -210,9 +286,17 @@ function buildDayRouteInfo(day) {
   };
 }
 
-function scrollToSection(id) {
+function scrollToSection(id, clickedPill = null) {
   const target = document.getElementById(id);
   if (!target) return;
+  if (clickedPill) {
+    for (const p of document.querySelectorAll(".plan-quick-nav .quick-nav-pill.active")) {
+      p.classList.remove("active");
+    }
+    if (!clickedPill.classList.contains("is-today-jump")) {
+      clickedPill.classList.add("active");
+    }
+  }
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
 }
@@ -257,19 +341,35 @@ async function registerSW() {
 
 function setStatus(mode, syncedAt = "") {
   badgeEl.className = "status-pill";
+  const timeStr = syncedAt ? formatRelativeTime(syncedAt) : "";
   if (mode === "live") {
     badgeEl.classList.add("live");
-    badgeEl.textContent = syncedAt ? `Synced · ${formatRelativeTime(syncedAt)}` : "Online · Cached";
+    badgeEl.textContent = "Synced";
+    badgeEl.title = timeStr ? `Synced · ${timeStr}` : "Online · Cached";
+    if (syncDetailEl) {
+      syncDetailEl.textContent = timeStr ? `Synced · ${timeStr}` : "Online · Cached on device";
+      syncDetailEl.hidden = false;
+    }
     wakeLink.hidden = true;
   } else if (mode === "cached") {
     badgeEl.classList.add("cached");
-    badgeEl.textContent = syncedAt ? `Offline Copy · ${formatRelativeTime(syncedAt)}` : "Offline Copy";
+    badgeEl.textContent = "Offline";
+    badgeEl.title = timeStr ? `Offline Copy · ${timeStr}` : "Offline Copy";
+    if (syncDetailEl) {
+      syncDetailEl.textContent = timeStr ? `Offline Copy · ${timeStr}` : "Offline Copy";
+      syncDetailEl.hidden = false;
+    }
     if (BOOT.wakeOrigin) {
       wakeLink.href = `${BOOT.wakeOrigin}/?next=travel`;
       wakeLink.hidden = false;
     }
   } else {
     badgeEl.textContent = mode;
+    badgeEl.title = mode;
+    if (syncDetailEl) {
+      syncDetailEl.textContent = mode;
+      syncDetailEl.hidden = false;
+    }
     if (BOOT.wakeOrigin) {
       wakeLink.href = `${BOOT.wakeOrigin}/?next=travel`;
       wakeLink.hidden = false;
@@ -420,6 +520,7 @@ async function populateTripSwitcher(activeTripId) {
   const list = Array.from(merged.values());
   if (list.length < 2) {
     tripSwitcher.hidden = true;
+    headerEl?.classList.remove("has-trip-switcher");
     return;
   }
   tripSwitcher.replaceChildren();
@@ -429,14 +530,15 @@ async function populateTripSwitcher(activeTripId) {
     tripSwitcher.append(opt);
   }
   tripSwitcher.hidden = false;
+  headerEl?.classList.add("has-trip-switcher");
   syncStickyHeaderHeight();
 }
 
 function renderTripIndex(trips, isOffline) {
   rootEl.replaceChildren();
+  headerEl?.classList.remove("is-trip-view", "has-trip-switcher");
   saveBtn.hidden = true;
-  if (copyItineraryBtn) copyItineraryBtn.hidden = true;
-  printBtn.hidden = true;
+  if (moreBtn) moreBtn.hidden = true;
   if (icsLink) icsLink.hidden = true;
   if (tripSwitcher) tripSwitcher.hidden = true;
 
@@ -453,7 +555,7 @@ function renderTripIndex(trips, isOffline) {
   const intro = el("section", { className: "card hero-card" },
     el("h1", { textContent: "Offline Pocket Itineraries" }),
     el("p", {
-      className: "muted",
+      className: "hero-desc",
       textContent: isOffline
         ? "Showing trips saved on this device. Open any trip below even while offline or while the server is asleep."
         : "Open any trip below to cache its full itinerary, hotel addresses, flight confirmations, and offline PDFs on this device.",
@@ -484,7 +586,7 @@ function renderTripIndex(trips, isOffline) {
     const datesText = formatDateRange(firstStart, lastEnd);
     const timing = getTripTimingStatus({ legs: t.legs_preview || [] });
 
-    const chipRow = el("div", { className: "meta-chips", style: "margin-top:0.25rem" },
+    const chipRow = el("div", { className: "meta-chips", style: "margin-top:0.35rem" },
       timing
         ? el("span", {
             className: `chip num ${timing.mode === "active" ? "booked" : (timing.mode === "upcoming" ? "accent" : "")}`,
@@ -506,14 +608,15 @@ function renderTripIndex(trips, isOffline) {
     );
   }
   rootEl.append(grid);
+  syncStickyHeaderHeight();
 }
 
 function renderTripDossier(plan) {
   currentPlan = plan;
   rootEl.replaceChildren();
+  headerEl?.classList.add("is-trip-view");
   saveBtn.hidden = false;
-  if (copyItineraryBtn) copyItineraryBtn.hidden = false;
-  printBtn.hidden = false;
+  if (moreBtn) moreBtn.hidden = false;
   if (icsLink) {
     icsLink.href = `/api/trips/${encodeURIComponent(plan.trip.id)}/export.ics`;
     icsLink.hidden = false;
@@ -527,41 +630,32 @@ function renderTripDossier(plan) {
   const todayDay = timing?.mode === "active" ? timing.todayDay : null;
   const nextUp = todayDay ? findNextUpItem(todayDay, currentLocalMinutes()) : null;
 
-  // 1. Hero + On-Trip Spotlight
+  // 1. Editorial Hero + On-Trip Spotlight
   const firstStart = legs.find((l) => l.start_date)?.start_date || days.find((d) => d.day_date)?.day_date || "";
   const lastEnd = [...legs].reverse().find((l) => l.end_date)?.end_date || [...days].reverse().find((d) => d.day_date)?.day_date || "";
   const dateSummary = formatDateRange(firstStart, lastEnd);
+  const routeSummary = legs.map((l) => l.name).filter(Boolean).join(" → ");
 
-  const heroChips = el("div", { className: "meta-chips" });
-  if (timing) {
-    heroChips.append(
-      el("span", {
-        className: `chip num ${timing.mode === "active" ? "booked" : (timing.mode === "upcoming" ? "accent" : "")}`,
-        textContent: timing.mode === "active" ? `📍 ${timing.longLabel}` : (timing.mode === "upcoming" ? `🕒 ${timing.label}` : `✓ ${timing.label}`),
-      }),
-    );
-  }
-  if (dateSummary) heroChips.append(el("span", { className: "chip accent", textContent: dateSummary }));
-  if (legs.length) heroChips.append(el("span", { className: "chip", textContent: legs.map((l) => l.name).join(" → ") }));
-  if (trip.home_origin) heroChips.append(el("span", { className: "chip", textContent: `From ${trip.home_origin}` }));
-  if (days.length) heroChips.append(el("span", { className: "chip num", textContent: `${days.length} ${days.length === 1 ? "Day" : "Days"}` }));
-  for (const [cur, totals] of Object.entries(cost_rollup || {})) {
-    if (totals.total > 0) {
-      heroChips.append(el("span", { className: "chip num", textContent: `Est. ${formatMoney(totals.total, cur)}` }));
-    }
-  }
+  const costParts = Object.entries(cost_rollup || {})
+    .filter(([, totals]) => totals.total > 0)
+    .map(([cur, totals]) => `Est. ${formatMoney(totals.total, cur)}`);
 
-  const heroHeadRow = el("div", { className: "hero-top-row" },
-    el("h1", { textContent: trip.title }),
-    todayDay
-      ? el("button", {
-          type: "button",
-          className: "primary-btn small no-print",
-          textContent: `Jump to Today (Day ${todayDay.day_index}) ↓`,
-          onClick: () => scrollToSection(`plan-day-${todayDay.day_index}`),
+  const heroKickerRow = el("div", { className: "hero-kicker-row" },
+    timing
+      ? el("span", {
+          className: `chip num ${timing.mode === "active" ? "booked" : (timing.mode === "upcoming" ? "accent" : "")}`,
+          textContent: timing.mode === "active" ? timing.longLabel : timing.label,
         })
       : null,
+    routeSummary ? el("span", { className: "hero-route-kicker", textContent: routeSummary }) : null,
   );
+
+  const metaBits = [
+    dateSummary,
+    days.length ? `${days.length} ${days.length === 1 ? "Day" : "Days"}` : "",
+    trip.home_origin ? `From ${trip.home_origin}` : "",
+    ...costParts,
+  ].filter(Boolean);
 
   let spotlightEl = null;
   if (todayDay) {
@@ -599,7 +693,7 @@ function renderTripDossier(plan) {
         el("button", {
           type: "button",
           className: "primary-btn small",
-          textContent: "Jump to Today",
+          textContent: `Day ${todayDay.day_index} ↓`,
           onClick: () => scrollToSection(`plan-day-${todayDay.day_index}`),
         }),
       ),
@@ -608,14 +702,15 @@ function renderTripDossier(plan) {
 
   rootEl.append(
     el("section", { className: "card hero-card" },
-      heroHeadRow,
-      trip.description ? el("p", { className: "muted", textContent: trip.description }) : null,
-      heroChips,
+      heroKickerRow.childElementCount ? heroKickerRow : null,
+      el("h1", { textContent: trip.title }),
+      metaBits.length ? el("div", { className: "hero-meta-line num", textContent: metaBits.join(" · ") }) : null,
+      trip.description ? el("p", { className: "hero-desc", textContent: trip.description }) : null,
       spotlightEl,
     ),
   );
 
-  // Sticky Offline Quick-Nav Bar (T1)
+  // Sticky Offline Quick-Nav Bar
   const navPills = [];
   if (todayDay) {
     navPills.push(
@@ -623,7 +718,7 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill is-today-jump",
         textContent: "Today",
-        onClick: () => scrollToSection(`plan-day-${todayDay.day_index}`),
+        onClick: (ev) => scrollToSection(`plan-day-${todayDay.day_index}`, ev.currentTarget),
       }),
     );
   }
@@ -633,7 +728,7 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill",
         textContent: "Flights",
-        onClick: () => scrollToSection("plan-flights"),
+        onClick: (ev) => scrollToSection("plan-flights", ev.currentTarget),
       }),
     );
   }
@@ -643,7 +738,7 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill",
         textContent: "Stays",
-        onClick: () => scrollToSection("plan-stays"),
+        onClick: (ev) => scrollToSection("plan-stays", ev.currentTarget),
       }),
     );
   }
@@ -656,7 +751,7 @@ function renderTripDossier(plan) {
         "aria-current": isToday ? "date" : null,
         title: d.day_date ? `Day ${d.day_index} · ${formatPlainDate(d.day_date)}` : `Day ${d.day_index}`,
         textContent: `D${d.day_index}`,
-        onClick: () => scrollToSection(`plan-day-${d.day_index}`),
+        onClick: (ev) => scrollToSection(`plan-day-${d.day_index}`, ev.currentTarget),
       }),
     );
   }
@@ -666,7 +761,7 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill",
         textContent: "Ideas",
-        onClick: () => scrollToSection("plan-ideas"),
+        onClick: (ev) => scrollToSection("plan-ideas", ev.currentTarget),
       }),
     );
   }
@@ -676,7 +771,7 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill",
         textContent: "Checklist",
-        onClick: () => scrollToSection("plan-checklists"),
+        onClick: (ev) => scrollToSection("plan-checklists", ev.currentTarget),
       }),
     );
   }
@@ -686,16 +781,16 @@ function renderTripDossier(plan) {
         type: "button",
         className: "quick-nav-pill",
         textContent: "Files",
-        onClick: () => scrollToSection("plan-files"),
+        onClick: (ev) => scrollToSection("plan-files", ev.currentTarget),
       }),
     );
   }
+  let navWrapEl = null;
   if (navPills.length >= 2) {
-    rootEl.append(
-      el("div", { className: "plan-quick-nav-wrap no-print" },
-        el("nav", { className: "plan-quick-nav", "aria-label": "Jump to itinerary section" }, ...navPills),
-      ),
+    navWrapEl = el("div", { className: "plan-quick-nav-wrap no-print" },
+      el("nav", { className: "plan-quick-nav", "aria-label": "Jump to itinerary section" }, ...navPills),
     );
+    rootEl.append(navWrapEl);
   }
 
   // 2. Flights & Transit
@@ -710,6 +805,10 @@ function renderTripDossier(plan) {
         det.duration,
         det.stops,
       ].filter(Boolean).join(" · ");
+      const flLinks = el("div", { className: "item-links-row" },
+        fl.booking_url ? el("a", { className: "quiet-link", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
+        fl.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank", textContent: `📎 ${fl.attachment_filename}` }) : null,
+      );
       grid.append(
         el("article", { className: "sub-card" },
           el("h3", { textContent: fl.title }),
@@ -730,9 +829,8 @@ function renderTripDossier(plan) {
                 })
               : null,
             fl.estimated_cost ? el("span", { className: "chip num", textContent: formatMoney(fl.estimated_cost, fl.currency) }) : null,
-            fl.booking_url ? el("a", { className: "chip", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
-            fl.attachment_filename ? el("a", { className: "chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank", textContent: `📎 ${fl.attachment_filename}` }) : null,
           ),
+          flLinks.childElementCount ? flLinks : null,
         ),
       );
     }
@@ -752,7 +850,12 @@ function renderTripDossier(plan) {
       const det = st.details || {};
       const leg = legById[st.leg_id];
       const legRange = leg ? formatDateRange(leg.start_date, leg.end_date) : "";
-      const placeChips = buildPlaceLinkChips({ name: st.title, address: det.address, lat: det.lat, lng: det.lng });
+      const placeLinks = buildPlaceLinks({ name: st.title, address: det.address, lat: det.lat, lng: det.lng });
+      const stayLinks = el("div", { className: "item-links-row" },
+        ...placeLinks,
+        st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
+        st.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank", textContent: `📎 ${st.attachment_filename}` }) : null,
+      );
       grid.append(
         el("article", { className: "sub-card" },
           el("h3", { textContent: st.title }),
@@ -773,9 +876,8 @@ function renderTripDossier(plan) {
                 })
               : null,
             st.estimated_cost ? el("span", { className: "chip num", textContent: formatMoney(st.estimated_cost, st.currency) }) : null,
-            ...placeChips,
-            st.attachment_filename ? el("a", { className: "chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank", textContent: `📎 ${st.attachment_filename}` }) : null,
           ),
+          stayLinks.childElementCount ? stayLinks : null,
         ),
       );
     }
@@ -850,7 +952,7 @@ function renderTripDossier(plan) {
           const timeLabel = it.start_time
             ? (it.end_time ? `${it.start_time}–${it.end_time}` : it.start_time)
             : formatTimeSlotLabel(it.time_slot || "anytime");
-          const placeChips = buildPlaceLinkChips({
+          const placeLinks = buildPlaceLinks({
             name: it.location_name || it.title,
             address: it.address,
             lat: it.lat,
@@ -858,12 +960,16 @@ function renderTripDossier(plan) {
           });
           const copyAddrText = it.address || it.location_name || "";
           const displayAddrText = [it.location_name, it.address].filter(Boolean).join(" · ");
+          const linksEl = el("div", { className: "item-links-row" },
+            ...placeLinks,
+            it.booking_url ? el("a", { className: "quiet-link", href: it.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" }) : null,
+            it.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank", textContent: `📎 ${it.attachment_filename}` }) : null,
+          );
 
           ul.append(
             el("li", { className: `day-item ${isNextItem ? "is-next-up" : ""}` },
-              el("div", { className: "day-item-top" },
+              el("div", { className: "day-item-meta" },
                 el("span", { className: "day-item-time num", textContent: timeLabel }),
-                el("strong", { textContent: it.title }),
                 isNextItem
                   ? el("span", { className: "chip accent num", textContent: nextUp.badge })
                   : null,
@@ -882,17 +988,12 @@ function renderTripDossier(plan) {
                     })
                   : null,
               ),
+              el("strong", { className: "day-item-title", textContent: it.title }),
               copyAddrText
                 ? makeCopyAddressButton(copyAddrText, { display: displayAddrText, label: "address" })
                 : null,
-              it.notes ? el("div", { className: "small-text", textContent: it.notes }) : null,
-              (placeChips.length || it.booking_url || it.attachment_filename)
-                ? el("div", { className: "meta-chips", style: "margin-top:0.35rem" },
-                    ...placeChips,
-                    it.booking_url ? el("a", { className: "chip", href: it.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" }) : null,
-                    it.attachment_filename ? el("a", { className: "chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank", textContent: `📎 ${it.attachment_filename}` }) : null,
-                  )
-                : null,
+              it.notes ? el("div", { className: "day-item-notes", textContent: it.notes }) : null,
+              linksEl.childElementCount ? linksEl : null,
             ),
           );
         }
@@ -931,7 +1032,7 @@ function renderTripDossier(plan) {
   if (ideas_pool.length) {
     const grid = el("div", { className: "dossier-grid" });
     for (const it of ideas_pool) {
-      const placeChips = buildPlaceLinkChips({
+      const placeLinks = buildPlaceLinks({
         name: it.location_name || it.title,
         address: it.address,
         lat: it.lat,
@@ -943,13 +1044,13 @@ function renderTripDossier(plan) {
           el("h3", { textContent: it.title }),
           copyAddrText ? makeCopyAddressButton(copyAddrText, { display: [it.location_name, it.address].filter(Boolean).join(" · "), label: "address" }) : null,
           it.notes ? el("div", { className: "small-text muted", textContent: it.notes }) : null,
-          placeChips.length ? el("div", { className: "meta-chips" }, ...placeChips) : null,
+          placeLinks.length ? el("div", { className: "item-links-row" }, ...placeLinks) : null,
         ),
       );
     }
     rootEl.append(
       el("section", { id: "plan-ideas", className: "card plan-anchor-section" },
-        el("h2", { className: "section-title", textContent: "Saved Ideas Pool (Unscheduled)" }),
+        el("h2", { className: "section-title", textContent: "Saved Ideas Pool" }),
         grid,
       ),
     );
@@ -983,7 +1084,7 @@ function renderTripDossier(plan) {
 
     const allDoneNote = el("p", {
       className: "small-text muted",
-      textContent: "All checklist items checked ✓ — turn off 'Hide checked' to review.",
+      textContent: "All checklist items checked ✓ — turn off 'Hide Checked' to review.",
       hidden: true,
     });
 
@@ -1058,7 +1159,7 @@ function renderTripDossier(plan) {
           }
         });
         const textWrap = el("span", { className: "checklist-text" },
-          document.createTextNode(item.text),
+          el("span", { className: "checklist-title", textContent: item.text }),
           item.due_timing || item.notes
             ? el("span", { className: "checklist-meta", textContent: [item.due_timing, item.notes].filter(Boolean).join(" · ") })
             : null,
@@ -1097,29 +1198,37 @@ function renderTripDossier(plan) {
   }
 
   syncStickyHeaderHeight();
+  if (navWrapEl) observeQuickNavStuck(navWrapEl);
 }
 
 async function init() {
+  wireMorePopoverFallback();
   syncStickyHeaderHeight();
   window.addEventListener("resize", syncStickyHeaderHeight, { passive: true });
   await registerSW();
 
-  saveBtn.addEventListener("click", () => {
+  const onSaveOffline = () => {
+    closeMorePopover();
     if (currentPlan) triggerOfflineCache(currentPlan);
-  });
+  };
+  saveBtn?.addEventListener("click", onSaveOffline);
+  menuSaveBtn?.addEventListener("click", onSaveOffline);
+
   copyItineraryBtn?.addEventListener("click", async () => {
+    closeMorePopover();
     if (!currentPlan) return;
     const digest = buildItineraryDigest(currentPlan);
     const ok = await copyText(digest);
-    flashCopyButtonState(copyItineraryBtn, ok);
     if (ok) {
-      flashTemporaryLabel(copyItineraryBtn, "Copied ✓", 1600);
       showToast("Copied itinerary digest to clipboard.");
     } else {
       showToast("Copy failed — please try again.");
     }
   });
-  printBtn.addEventListener("click", () => window.print());
+  printBtn?.addEventListener("click", () => {
+    closeMorePopover();
+    window.print();
+  });
   tripSwitcher?.addEventListener("change", () => {
     if (tripSwitcher.value) {
       window.location.href = `/plan/${encodeURIComponent(tripSwitcher.value)}`;
@@ -1179,7 +1288,6 @@ async function init() {
     populateTripSwitcher(tripId);
     if (!fromCache) {
       flushChecklistQueue(tripId, { silent: false });
-      // Automatically warm SW cache for any offline-flagged confirmations
       const uploadUrls = (plan.offline_uploads || []).map((u) => u.url);
       navigator.serviceWorker?.ready?.then((reg) => {
         const w = reg?.active || navigator.serviceWorker.controller;

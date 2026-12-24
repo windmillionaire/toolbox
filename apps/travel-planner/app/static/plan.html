@@ -10,7 +10,7 @@
   <title>Pocket Itinerary — Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/plan.css?v=7">
+  <link rel="stylesheet" href="/static/plan.css?v=8">
 </head>
 <body>
   <script id="plan-boot" type="application/json">__PLAN_BOOT_JSON__</script>
@@ -18,17 +18,53 @@
   <header class="plan-header no-print">
     <div class="plan-header-inner">
       <div class="plan-brand-row">
-        <a href="/" class="back-link">← Workspace</a>
-        <a href="/plan" class="brand-pill">Pocket Itinerary</a>
+        <a href="/" class="back-link" aria-label="Back to Travel Planner workspace" title="Back to Travel Planner workspace">
+          <span aria-hidden="true">←</span><span class="back-link-text">Workspace</span>
+        </a>
+        <a id="plan-brand-link" href="/plan" class="brand-pill">Pocket Itinerary</a>
         <select id="plan-trip-switcher" class="trip-switcher-select" aria-label="Switch trip" hidden></select>
       </div>
       <div class="plan-actions">
         <span id="offline-badge" class="status-pill">Checking…</span>
-        <button id="save-offline-btn" type="button" class="primary-btn small" hidden>Save Offline Copy</button>
-        <button id="copy-itinerary-btn" type="button" class="ghost-btn small" hidden>Copy Itinerary</button>
-        <a id="plan-ics-link" class="ghost-btn small" href="#" hidden>Export .ics</a>
-        <a id="wake-sync-link" class="ghost-btn small" href="#" hidden>Wake &amp; Sync</a>
-        <button id="print-btn" type="button" class="ghost-btn small" hidden>Print / PDF</button>
+        <button id="save-offline-btn" type="button" class="primary-btn small plan-desktop-only" hidden>Save Offline</button>
+        <button
+          id="plan-more-btn"
+          type="button"
+          class="icon-btn plan-more-btn"
+          popovertarget="plan-more-popover"
+          aria-label="Itinerary actions and export"
+          title="Offline copy, export, and print"
+          hidden
+        >⋯</button>
+        <div id="plan-more-popover" class="plan-more-popover" popover="auto" aria-label="Itinerary actions">
+          <div id="plan-sync-detail" class="plan-popover-meta" hidden></div>
+          <button id="menu-save-offline-btn" type="button" class="plan-popover-item accent">
+            <span>Save Offline Copy</span>
+            <span class="plan-popover-hint">Device cache</span>
+          </button>
+          <button id="copy-itinerary-btn" type="button" class="plan-popover-item">
+            <span>Copy Itinerary</span>
+            <span class="plan-popover-hint">Markdown</span>
+          </button>
+          <a id="plan-ics-link" class="plan-popover-item" href="#" hidden>
+            <span>Export Calendar</span>
+            <span class="plan-popover-hint">.ics</span>
+          </a>
+          <button id="print-btn" type="button" class="plan-popover-item">
+            <span>Print / Save PDF</span>
+          </button>
+          <a id="wake-sync-link" class="plan-popover-item" href="#" hidden>
+            <span>Wake &amp; Sync Server</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+          <div class="plan-popover-divider"></div>
+          <a href="/plan" class="plan-popover-item muted-item">
+            <span>All Pocket Trips</span>
+          </a>
+          <a href="/" class="plan-popover-item muted-item">
+            <span>Open Workspace</span>
+          </a>
+        </div>
       </div>
     </div>
   </header>
@@ -39,6 +75,6 @@
 
   <div id="plan-toast" class="plan-toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="/static/plan.js?v=7"></script>
+  <script type="module" src="/static/plan.js?v=8"></script>
 </body>
 </html>

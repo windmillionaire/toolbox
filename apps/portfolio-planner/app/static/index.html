@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Portfolio Planner</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -240,7 +240,7 @@
               <h3>Current Allocation Mix</h3>
               <div id="overview-donut"></div>
             </div>
-            <div class="card">
+            <div id="overview-tax-card" class="card">
               <div class="card-header">
                 <h3>Tax-Bucket Placement</h3>
                 <div class="segmented" role="group" aria-label="Tax-bucket placement view">
@@ -595,7 +595,7 @@
               </div>
             </div>
 
-            <div class="form-grid">
+            <div class="form-grid whatif-form-grid">
               <div class="field">
                 <label for="wif-ticker">Ticker Symbol</label>
                 <input id="wif-ticker" type="text" value="MU" placeholder="e.g. MU, NVDA, AVGO" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -763,7 +763,7 @@
             <input id="hld-name" type="text" required placeholder="e.g. Vanguard Total Stock Market ETF" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
         </div>
-        <div class="form-grid">
+        <div class="form-grid form-grid-2">
           <div class="field">
             <label for="hld-shares">Shares</label>
             <input id="hld-shares" type="number" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -975,6 +975,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/app.js?v=8"></script>
 </body>
 </html>

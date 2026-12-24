@@ -605,6 +605,10 @@ button, .ghost-btn {
 }
 
 .primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
   background: var(--accent);
   color: var(--accent-fg);
   border: 1px solid transparent;
@@ -618,6 +622,10 @@ button, .ghost-btn {
 }
 
 .ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
   background: transparent;
   color: var(--text);
   border: 1px solid var(--border);
@@ -629,6 +637,10 @@ button, .ghost-btn {
 }
 
 .ghost-btn.danger, .danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
   color: var(--danger);
   border: 1px solid var(--danger);
   background: transparent;
@@ -691,13 +703,27 @@ button, .ghost-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.section-row .section-label {
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.section-row .text-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  padding: 0.15rem 0.3rem;
 }
 
 .section-label {
   margin: 0 0 0.45rem;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--muted);
 }
 
@@ -951,17 +977,40 @@ button, .ghost-btn {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  container: chat-pane / inline-size;
 }
 
 .topic-bar {
   display: flex;
   align-items: safe center;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.5rem 0.9rem;
+  gap: 0.4rem 0.55rem;
+  min-block-size: 46px;
+  padding: 0.42rem 0.8rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+@container chat-pane (width < 560px) {
+  .topic-bar {
+    flex-wrap: nowrap;
+  }
+  .topic-bar:has(.inline-control:nth-child(3):not([hidden])) {
+    flex-wrap: wrap;
+  }
+  .topic-bar .control-label {
+    display: none;
+  }
+  .topic-controls {
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    gap: 0.35rem;
+  }
+  .topic-controls:has(> .inline-control:nth-child(3):not([hidden])) {
+    flex-wrap: wrap;
+  }
 }
 
 .topic-bar-right {
@@ -980,11 +1029,14 @@ button, .ghost-btn {
 }
 
 .pinned-turns-btn {
+  gap: 0.25rem;
   white-space: nowrap;
   color: var(--warm);
   border-color: color-mix(in srgb, var(--warm) 45%, var(--border));
   background: var(--warm-soft);
   font-weight: 600;
+  padding: 0.26rem 0.55rem;
+  font-size: 0.82rem;
 }
 .pinned-turns-btn:hover {
   border-color: var(--warm);
@@ -1190,6 +1242,8 @@ button, .ghost-btn {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding-block: 0.16em;
+  margin-block: -0.16em;
 }
 .weak-chip-count {
   opacity: 0.85;
@@ -1320,16 +1374,17 @@ button, .ghost-btn {
   display: flex;
   align-items: safe center;
   flex-wrap: wrap;
-  gap: 0.5rem 0.75rem;
+  gap: 0.4rem 0.55rem;
   min-inline-size: 0;
 }
 
 .inline-control {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
   font-size: 0.82rem;
   color: var(--muted);
+  min-inline-size: 0;
 }
 
 .inline-control select {
@@ -1339,7 +1394,13 @@ button, .ghost-btn {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.2rem 0.45rem;
+  padding: 0.2rem 0.42rem;
+  max-inline-size: 12.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#level-select {
+  max-inline-size: 8.5rem;
 }
 @media (pointer: fine) {
   .inline-control select {
@@ -2020,6 +2081,8 @@ progress.loading-spinner:indeterminate {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding-block: 0.16em;
+  margin-block: -0.16em;
 }
 
 .attachment-quick-actions {
@@ -2110,30 +2173,82 @@ progress.loading-spinner:indeterminate {
   background: var(--bg);
 }
 
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes artifact-tabs-fade-start {
+  to { --fade-start: var(--fade-size); }
+}
+
+@keyframes artifact-tabs-fade-end {
+  from { --fade-end: var(--fade-size); }
+}
+
 .artifact-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.45rem 0.75rem;
+  min-block-size: 46px;
+  padding: 0.42rem 0.75rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .artifact-tabs {
+  flex: 1 1 auto;
   display: flex;
-  gap: 0.35rem;
+  align-items: center;
+  gap: 0.3rem;
   overflow-x: auto;
+  scrollbar-width: none;
+  scroll-padding-inline: 1.5rem;
   min-width: 0;
+  --fade-size: 1.75rem;
+}
+
+.artifact-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .artifact-tabs {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: artifact-tabs-fade-start linear both, artifact-tabs-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
 }
 
 .artifact-tab {
+  flex: 0 0 auto;
+  max-inline-size: 205px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
-  padding: 0.3rem 0.65rem;
-  font-size: 0.85rem;
+  padding: 0.28rem 0.6rem;
+  font-size: 0.83rem;
   white-space: nowrap;
+}
+
+.artifact-tab:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
 }
 
 .artifact-tab.active {
@@ -2143,10 +2258,25 @@ progress.loading-spinner:indeterminate {
   font-weight: 600;
 }
 
+.artifact-tabs-empty-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  padding-inline: 0.15rem;
+}
+
 .artifact-actions {
   display: flex;
-  gap: 0.4rem;
+  align-items: center;
+  gap: 0.35rem;
   flex-shrink: 0;
+}
+
+.artifact-actions .ghost-btn.small {
+  padding: 0.28rem 0.56rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
 }
 
 .artifact-empty {
@@ -2219,6 +2349,7 @@ dialog[open] {
   background: var(--surface);
   color: var(--text);
   padding: 1.35rem;
+  box-shadow: var(--shadow-md);
 }
 
 dialog:modal {
@@ -2226,7 +2357,8 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgb(0 0 0 / 0.45);
+  background: rgb(0 0 0 / 0.48);
+  backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -2302,6 +2434,10 @@ dialog h1 {
   color: var(--muted);
 }
 .btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
   background: var(--danger);
   color: var(--danger-fg);
   border: 1px solid transparent;
@@ -2313,21 +2449,109 @@ dialog h1 {
 }
 
 .usage-table-wrap {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
 }
 
-.usage-table-wrap table {
+.usage-table-scroller {
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 50dvh);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  container-type: inline-size;
+}
+
+.usage-table-scroller table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.85rem;
 }
 
-.usage-table-wrap th, .usage-table-wrap td {
+.usage-table-scroller th,
+.usage-table-scroller td {
   border-bottom: 1px solid var(--border);
-  padding: 0.45rem 0.45rem;
+  padding: 0.48rem 0.6rem;
   text-align: left;
   white-space: nowrap;
+}
+
+.usage-table-scroller th {
+  background: var(--surface-2);
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.usage-table-scroller tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.usage-table-scroller th.num,
+.usage-table-scroller td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-role-badge {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.16rem 0.45rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.usage-role-badge.admin {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+@container (width < 460px) {
+  .usage-table-scroller table,
+  .usage-table-scroller tbody,
+  .usage-table-scroller tr,
+  .usage-table-scroller td {
+    display: block;
+    width: 100%;
+  }
+  .usage-table-scroller thead {
+    display: none;
+  }
+  .usage-table-scroller tr {
+    padding: 0.55rem 0.7rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .usage-table-scroller tbody tr:last-child {
+    border-bottom: none;
+  }
+  .usage-table-scroller td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border: none;
+    padding: 0.18rem 0;
+    white-space: normal;
+  }
+  .usage-table-scroller td.num {
+    text-align: right;
+  }
+  .usage-table-scroller td[data-label]::before {
+    content: attr(data-label);
+    font-weight: 600;
+    font-size: 0.78rem;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
 }
 
 .mobile-only,
@@ -2476,31 +2700,60 @@ dialog h1 {
   }
 
   .topic-bar {
+    flex-wrap: nowrap;
+    padding: 0.38rem 0.65rem;
+    gap: 0.35rem;
+  }
+
+  .topic-bar:has(.inline-control:nth-child(3):not([hidden])) {
     flex-wrap: wrap;
-    padding: 0.38rem 0.75rem;
-    gap: 0.4rem 0.5rem;
   }
 
   .topic-controls {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 0.35rem;
   }
 
   .inline-control {
+    flex: 1 1 0;
     min-width: 0;
     max-width: 100%;
+  }
+
+  .inline-control:first-child {
+    flex: 1.45 1 0;
   }
 
   .inline-control .control-label {
     display: none;
   }
 
-  .inline-control select {
-    max-width: 100%;
+  .inline-control select,
+  #level-select {
+    width: 100%;
+    max-inline-size: none;
+    min-width: 0;
     font-size: 16px;
-    padding: 0.22rem 0.4rem;
+    padding: 0.24rem 0.38rem;
+  }
+
+  .pinned-turns-btn {
+    padding: 0.24rem 0.48rem;
+    font-size: 0.8rem;
+  }
+
+  .artifact-tab {
+    max-inline-size: 165px;
+  }
+
+  .app-shell.mobile-view-files #sidebar-toggle-btn {
+    display: none;
+  }
+
+  .workspace[data-mobile-view="files"] .sidebar-header {
+    display: none;
   }
 
   .composer textarea,
@@ -2761,10 +3014,16 @@ dialog h1 {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+@media (max-width: 480px) {
+  .pinned-btn-label {
+    display: none;
+  }
+}
+
 .artifact-sidebar-row {
   display: flex;
   align-items: center;
-  gap: 0.2rem;
+  gap: 0.1rem;
   border-radius: 8px;
 }
 
@@ -2780,9 +3039,9 @@ dialog h1 {
   background: transparent;
   border: 1px solid transparent;
   color: var(--text);
-  padding: 0.45rem 0.55rem;
+  padding: 0.4rem 0.46rem;
   border-radius: 8px;
-  font-size: 0.86rem;
+  font-size: 0.85rem;
 }
 
 .artifact-sidebar-item:hover {
@@ -2898,7 +3157,8 @@ dialog h1 {
   .weak-concept-chip,
   .file-chip,
   .attachment-action-chip,
-  .artifact-chip-btn {
+  .artifact-chip-btn,
+  .usage-role-badge {
     padding-block: 0.28rem;
     text-box: trim-both cap alphabetic;
   }
@@ -2936,19 +3196,22 @@ dialog h1 {
   .text-btn,
   .chat-action-btn,
   .code-copy-btn,
-  .weak-concept-chip,
-  button.file-chip,
-  .attachment-action-chip,
-  .artifact-chip-btn,
   .selection-ask-btn {
     min-block-size: 44px;
   }
 
+  .topic-bar .pinned-turns-btn {
+    min-block-size: 36px;
+  }
+
+  .weak-concept-chip,
+  button.file-chip,
   .attachment-action-chip,
   .artifact-chip-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    min-block-size: 36px;
   }
 
   .upload-del,

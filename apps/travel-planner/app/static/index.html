@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -96,9 +96,9 @@
           <span class="stage-label">Destinations</span>
           <span class="stage-status" data-stage-status="destinations"></span>
         </button>
-        <button type="button" class="stage-pill" data-stage="flights">
+        <button type="button" class="stage-pill" data-stage="flights" title="Flights &amp; Transit">
           <span class="stage-num">2</span>
-          <span class="stage-label">Flights &amp; Transit</span>
+          <span class="stage-label">Flights</span>
           <span class="stage-status" data-stage-status="flights"></span>
         </button>
         <button type="button" class="stage-pill" data-stage="accommodations">
@@ -113,8 +113,10 @@
         </button>
       </nav>
 
+      <a id="mobile-topbar-plan-link" href="/plan" class="ghost-btn small mobile-only mobile-plan-btn" title="Open offline Pocket Itinerary">Pocket ↗</a>
+
       <div class="topbar-right desktop-only">
-        <a id="offline-plan-link" href="/plan" class="ghost-btn small" title="Open offline-ready Pocket Itinerary">Offline /plan</a>
+        <a id="offline-plan-link" href="/plan" class="ghost-btn small" title="Open offline-ready Pocket Itinerary">Pocket Plan</a>
         <span id="topbar-quota-pill" class="tag-chip num" hidden></span>
         <button id="admin-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
         <button
@@ -175,7 +177,7 @@
             <div id="sidebar-trip-cost" class="meta-row" hidden></div>
             <div id="sidebar-participants" class="participant-chips"></div>
             <div class="sidebar-trip-actions">
-              <button id="edit-trip-btn" type="button" class="ghost-btn small" hidden>Settings &amp; Access</button>
+              <button id="edit-trip-btn" type="button" class="ghost-btn small" title="Trip settings &amp; participant access" hidden>Settings</button>
               <button id="delete-trip-btn" type="button" class="ghost-btn small danger" hidden>Delete</button>
             </div>
           </div>
@@ -800,6 +802,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/app.js?v=8"></script>
 </body>
 </html>

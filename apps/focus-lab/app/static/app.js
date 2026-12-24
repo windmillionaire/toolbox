@@ -1,12 +1,12 @@
-import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=10";
-import { renderMarkdown } from "/static/markdown.js?v=10";
+import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=11";
+import { renderMarkdown } from "/static/markdown.js?v=11";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=10";
+} from "/static/offline_queue.js?v=11";
 
 const $ = (id) => document.getElementById(id);
 
@@ -266,6 +266,18 @@ function effortDisplay(effort) {
 function medDisplayName(med) {
   if (!med) return "";
   return `${med.name || ""} ${med.dose || ""}`.trim();
+}
+
+function fmtScore(val) {
+  if (val == null || val === "") return "—";
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(2) : "—";
+}
+
+function fmtDelta(val) {
+  if (val == null || !Number.isFinite(Number(val))) return "";
+  const n = Number(val);
+  return `${n > 0 ? "+" : ""}${n.toFixed(2)}`;
 }
 
 const QUICK_PRESETS_STORAGE_KEY = "focus.quickPresets";
@@ -1338,7 +1350,7 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
     if (selected) {
-      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      tab.scrollIntoView({ block: "nearest", inline: "center" });
     }
   }
   for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
@@ -1912,6 +1924,13 @@ function renderActiveExperiments() {
     const card = document.createElement("article");
     card.className = "exp-active-card";
 
+    const cardHead = document.createElement("div");
+    cardHead.className = "exp-card-head";
+
+    const title = document.createElement("h2");
+    title.className = "exp-title";
+    title.textContent = exp.title;
+
     const meta = document.createElement("div");
     meta.className = "exp-meta-row";
     const b1 = document.createElement("span");
@@ -1934,9 +1953,7 @@ function renderActiveExperiments() {
       meta.append(bq);
     }
 
-    const title = document.createElement("h2");
-    title.className = "exp-title";
-    title.textContent = exp.title;
+    cardHead.append(title, meta);
 
     const rule = document.createElement("p");
     rule.className = "exp-rule";
@@ -1991,7 +2008,7 @@ function renderActiveExperiments() {
     const partialBtn = document.createElement("button");
     partialBtn.type = "button";
     partialBtn.className =
-      effectiveStatus === "partial" ? "btn btn-warn-active btn-compact" : "btn btn-ghost btn-compact";
+      effectiveStatus === "partial" ? "btn btn-warn-active btn-compact" : "btn btn-secondary btn-compact";
     partialBtn.setAttribute("aria-pressed", String(effectiveStatus === "partial"));
     partialBtn.textContent = effectiveStatus === "partial" ? "◐ Partial" : "Partial";
     partialBtn.addEventListener("click", () =>
@@ -2061,7 +2078,7 @@ function renderActiveExperiments() {
     }
 
     checkRow.append(pair, dots);
-    card.append(meta, title, rule, progWrap, checkRow);
+    card.append(cardHead, rule, progWrap, checkRow);
 
     // F5: Live Focus on vs off impact preview right on the active card
     if (exp.impact?.sufficient) {
@@ -2072,24 +2089,37 @@ function renderActiveExperiments() {
       const mOn = exp.impact.mood_on;
       const mOff = exp.impact.mood_off;
 
+      const fGroup = document.createElement("span");
+      fGroup.className = "exp-impact-item";
       const fSpan = document.createElement("span");
-      fSpan.textContent = `Focus ${fOn ?? "—"} on vs ${fOff ?? "—"} off`;
-      impRow.append(fSpan);
+      fSpan.textContent = `Focus ${fmtScore(fOn)} on vs ${fmtScore(fOff)} off`;
+      fGroup.append(fSpan);
 
       if (fOn != null && fOff != null) {
         const fDelta = Math.round((fOn - fOff) * 100) / 100;
         if (Math.abs(fDelta) >= 0.1) {
           const dBadge = document.createElement("span");
           dBadge.className = fDelta > 0 ? "delta-pos" : "delta-neg";
-          dBadge.textContent = `(${fDelta > 0 ? "+" : ""}${fDelta})`;
-          impRow.append(dBadge);
+          dBadge.textContent = `(${fmtDelta(fDelta)})`;
+          fGroup.append(dBadge);
         }
       }
+      impRow.append(fGroup);
+
       if (mOn != null || mOff != null) {
-        const mSpan = document.createElement("span");
-        mSpan.className = "muted";
-        mSpan.textContent = `· Mood ${mOn ?? "—"} vs ${mOff ?? "—"}`;
-        impRow.append(mSpan);
+        const mGroup = document.createElement("span");
+        mGroup.className = "exp-impact-item muted";
+        mGroup.textContent = `Mood ${fmtScore(mOn)} vs ${fmtScore(mOff)}`;
+        if (mOn != null && mOff != null) {
+          const mDelta = Math.round((mOn - mOff) * 100) / 100;
+          if (Math.abs(mDelta) >= 0.1) {
+            const mdBadge = document.createElement("span");
+            mdBadge.className = mDelta > 0 ? "delta-pos" : "delta-neg";
+            mdBadge.textContent = `(${fmtDelta(mDelta)})`;
+            mGroup.append(mdBadge);
+          }
+        }
+        impRow.append(mGroup);
       }
       card.append(impRow);
     } else if ((exp.impact?.on_days || 0) > 0) {
@@ -3534,44 +3564,49 @@ function renderTodayMoments() {
       top.append(q);
     }
 
-    if (item.focus) {
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = `Focus: ${FOCUS_TEXT[item.focus] || item.focus}`;
-      top.append(b);
-    }
-    if (item.mood) {
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = `Mood: ${MOOD_TEXT[item.mood] || item.mood}`;
-      top.append(b);
-    }
-    if (item.energy) {
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = `Energy: ${ENERGY_TEXT[item.energy] || item.energy}`;
-      top.append(b);
-    }
     for (const mev of pulseMedEventsList(item)) {
       const b = document.createElement("span");
       b.className = medEventBadgeClass(mev.event);
       b.textContent = formatMedEventPill(mev);
       top.append(b);
     }
-    if (item.activity) {
-      const b = document.createElement("span");
-      b.className = "badge moment-activity-badge";
-      b.textContent = item.activity;
-      b.title = `Activity: ${item.activity}`;
-      top.append(b);
-    }
-    for (const tag of item.tags || []) {
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = tagLabelFor(tag);
-      top.append(b);
-    }
     main.append(top);
+
+    // Editorial inline facet metrics (clean, scannable, zero badge clutter)
+    const facetItems = [];
+    if (item.focus) facetItems.push(["Focus", FOCUS_TEXT[item.focus] || String(item.focus), item.focus]);
+    if (item.mood) facetItems.push(["Mood", MOOD_TEXT[item.mood] || String(item.mood), item.mood]);
+    if (item.energy) facetItems.push(["Energy", ENERGY_TEXT[item.energy] || String(item.energy), item.energy]);
+    if (facetItems.length) {
+      const facetsEl = document.createElement("div");
+      facetsEl.className = "moment-facets";
+      facetItems.forEach(([label, valText, rawScore]) => {
+        const pair = document.createElement("span");
+        pair.className = "moment-facet-pair";
+        const k = document.createElement("span");
+        k.className = "muted";
+        k.textContent = `${label} `;
+        const v = document.createElement("strong");
+        v.className = rawScore === 1 ? "facet-val facet-low" : "facet-val";
+        v.textContent = valText;
+        pair.append(k, v);
+        facetsEl.append(pair);
+      });
+      main.append(facetsEl);
+    }
+
+    // Quiet muted metadata line for activity & context/feel tags per UX contract
+    const metaPieces = [];
+    if (item.activity) metaPieces.push(item.activity);
+    for (const tag of item.tags || []) {
+      metaPieces.push(tagLabelFor(tag));
+    }
+    if (metaPieces.length) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "moment-meta";
+      metaEl.textContent = metaPieces.join(" · ");
+      main.append(metaEl);
+    }
 
     if (item.note) {
       const note = document.createElement("p");
@@ -3811,7 +3846,15 @@ function renderRotateReady() {
 
   for (const exp of ready) {
     const card = document.createElement("div");
-    card.className = "exp-active-card";
+    card.className = "exp-active-card rotate-ready-card";
+
+    const head = document.createElement("div");
+    head.className = "exp-card-head";
+
+    const h = document.createElement("h2");
+    h.className = "exp-title";
+    h.textContent = exp.title;
+
     const meta = document.createElement("div");
     meta.className = "exp-meta-row";
     const b = document.createElement("span");
@@ -3819,9 +3862,10 @@ function renderRotateReady() {
     b.textContent = "Shelved · Ready to Retest";
     meta.append(b);
 
-    const h = document.createElement("h2");
-    h.className = "exp-title";
-    h.textContent = exp.title;
+    head.append(h, meta);
+
+    const foot = document.createElement("div");
+    foot.className = "rotate-ready-foot";
 
     const p = document.createElement("p");
     p.className = "exp-rule";
@@ -3841,7 +3885,8 @@ function renderRotateReady() {
       switchTab("log");
     });
 
-    card.append(meta, h, p, btn);
+    foot.append(p, btn);
+    card.append(head, foot);
     box.append(card);
   }
 }
@@ -3903,8 +3948,8 @@ function renderPlaybookList() {
 
     if (exp.impact?.sufficient) {
       const imp = document.createElement("div");
-      imp.className = "tiny muted";
-      imp.textContent = `Done ${exp.impact.on_days}d · Focus ${exp.impact.focus_on ?? "—"} vs ${exp.impact.focus_off ?? "—"} · Mood ${exp.impact.mood_on ?? "—"} vs ${exp.impact.mood_off ?? "—"}`;
+      imp.className = "tiny muted num";
+      imp.textContent = `Done ${exp.impact.on_days}d · Focus ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · Mood ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}`;
       card.append(imp);
     }
 
@@ -3918,19 +3963,12 @@ function renderPlaybookList() {
       vBtn.textContent = "Review";
       vBtn.addEventListener("click", () => openVerdictDialog(exp));
       actions.append(vBtn);
-    } else {
-      const editRevBtn = document.createElement("button");
-      editRevBtn.type = "button";
-      editRevBtn.className = "btn btn-ghost btn-compact";
-      editRevBtn.textContent = "Edit review";
-      editRevBtn.addEventListener("click", () => openVerdictDialog(exp));
-      actions.append(editRevBtn);
     }
     if (exp.status === "playbook") {
       const shelfBtn = document.createElement("button");
       shelfBtn.type = "button";
       shelfBtn.className = "btn btn-secondary btn-compact";
-      shelfBtn.textContent = "Shelf for later";
+      shelfBtn.textContent = "Shelve for later";
       shelfBtn.addEventListener("click", () => quickUpdateExperiment(exp.id, { status: "shelved" }));
       actions.append(shelfBtn);
     }
@@ -3943,6 +3981,14 @@ function renderPlaybookList() {
         quickUpdateExperiment(exp.id, { status: "active", start_date: localDateIso() }),
       );
       actions.append(reBtn);
+    }
+    if (exp.status !== "active") {
+      const editRevBtn = document.createElement("button");
+      editRevBtn.type = "button";
+      editRevBtn.className = "btn btn-ghost btn-compact";
+      editRevBtn.textContent = "Edit review";
+      editRevBtn.addEventListener("click", () => openVerdictDialog(exp));
+      actions.append(editRevBtn);
     }
     if (exp.status !== "archived") {
       const archBtn = document.createElement("button");
@@ -4093,7 +4139,8 @@ function renderDealtCards(meta) {
 
     const hint = document.createElement("span");
     hint.className = "muted tiny";
-    hint.textContent = activeCount >= 1 ? "Testing 1 at a time keeps data cleaner" : "7-day trial";
+    const tDays = Number(item.target_days) || 7;
+    hint.textContent = `${tDays}-day trial`;
 
     const startBtn = document.createElement("button");
     startBtn.type = "button";
@@ -4238,13 +4285,15 @@ function openVerdictDialog(exp) {
   const statsBox = $("verdict-stats-box");
   statsBox.replaceChildren();
   const line1 = document.createElement("div");
-  line1.className = "tiny";
-  line1.textContent = `${exp.cycle_done} done day(s) across ${exp.elapsed_days} day(s) of trial.`;
+  line1.className = "tiny num";
+  const doneN = Number(exp.cycle_done) || 0;
+  const elapsedN = Number(exp.elapsed_days) || 1;
+  line1.textContent = `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} ${elapsedN === 1 ? "day" : "days"} of trial.`;
   statsBox.append(line1);
   if (exp.impact?.sufficient) {
     const line2 = document.createElement("div");
-    line2.className = "tiny muted";
-    line2.textContent = `Done days vs. other days — Focus: ${exp.impact.focus_on ?? "—"} vs ${exp.impact.focus_off ?? "—"} · Mood: ${exp.impact.mood_on ?? "—"} vs ${exp.impact.mood_off ?? "—"}.`;
+    line2.className = "tiny muted num";
+    line2.textContent = `Done days vs. other days — Focus: ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · Mood: ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}.`;
     statsBox.append(line2);
   }
 
@@ -4318,6 +4367,9 @@ function renderCrashFingerprint(cfp) {
   }
   box.hidden = false;
 
+  const head = document.createElement("div");
+  head.className = "crash-fp-head";
+
   const topRow = document.createElement("div");
   topRow.className = "exp-meta-row";
   const badge = document.createElement("span");
@@ -4338,12 +4390,11 @@ function renderCrashFingerprint(cfp) {
   }
   const viewDropsBtn = document.createElement("button");
   viewDropsBtn.type = "button";
-  viewDropsBtn.className = "inline-link-btn";
-  viewDropsBtn.style.marginInlineStart = "auto";
+  viewDropsBtn.className = "inline-link-btn crash-fp-link";
   viewDropsBtn.textContent = `View ${cfp.drop_pulses} ${cfp.drop_pulses === 1 ? "entry" : "entries"} →`;
   viewDropsBtn.addEventListener("click", () => drillDownTimelineFromPatterns({ crash: true }));
-  topRow.append(viewDropsBtn);
-  box.append(topRow);
+  head.append(topRow, viewDropsBtn);
+  box.append(head);
 
   if (cfp.summary) {
     const p = document.createElement("p");
@@ -4353,12 +4404,13 @@ function renderCrashFingerprint(cfp) {
   }
 
   if (cfp.top_tags?.length) {
-    const tagsRow = document.createElement("div");
-    tagsRow.className = "crash-fp-tags";
-    const lbl = document.createElement("span");
+    const tagsWrap = document.createElement("div");
+    tagsWrap.className = "crash-fp-tags-wrap";
+    const lbl = document.createElement("div");
     lbl.className = "tiny muted";
-    lbl.textContent = "Co-occurring tags:";
-    tagsRow.append(lbl);
+    lbl.textContent = "Co-occurring tags";
+    const tagsRow = document.createElement("div");
+    tagsRow.className = "chip-row compact-chips";
     for (const t of cfp.top_tags) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -4370,7 +4422,8 @@ function renderCrashFingerprint(cfp) {
       );
       tagsRow.append(btn);
     }
-    box.append(tagsRow);
+    tagsWrap.append(lbl, tagsRow);
+    box.append(tagsWrap);
   }
 }
 
@@ -4473,8 +4526,8 @@ function renderPatternsTab() {
       const rightWrap = document.createElement("span");
       rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
-      right.className = "muted num";
-      right.textContent = `F ${b.focus ?? "—"} · M ${b.mood ?? "—"} · E ${b.energy ?? "—"}`;
+      right.className = "muted num signal-metrics";
+      right.textContent = `F ${fmtScore(b.focus)} · M ${fmtScore(b.mood)} · E ${fmtScore(b.energy)}`;
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
@@ -4507,8 +4560,8 @@ function renderPatternsTab() {
       const rightWrap = document.createElement("span");
       rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
-      right.className = "muted num";
-      right.textContent = `F ${a.focus ?? "—"} · M ${a.mood ?? "—"} · E ${a.energy ?? "—"}`;
+      right.className = "muted num signal-metrics";
+      right.textContent = `F ${fmtScore(a.focus)} · M ${fmtScore(a.mood)} · E ${fmtScore(a.energy)}`;
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
@@ -4555,16 +4608,16 @@ function renderPatternsTab() {
       const right = document.createElement("span");
       const parts = [];
       if (s.focus_delta != null && Math.abs(s.focus_delta) >= 0.1) {
-        parts.push(`Focus ${s.focus_delta > 0 ? "+" : ""}${s.focus_delta}`);
+        parts.push(`Focus ${fmtDelta(s.focus_delta)}`);
       }
       if (s.mood_delta != null && Math.abs(s.mood_delta) >= 0.1) {
-        parts.push(`Mood ${s.mood_delta > 0 ? "+" : ""}${s.mood_delta}`);
+        parts.push(`Mood ${fmtDelta(s.mood_delta)}`);
       }
       right.textContent = parts.join(" · ") || "Neutral";
       const mainDelta = (s.mood_delta || 0) + (s.focus_delta || 0);
-      if (mainDelta > 0.15) right.className = "delta-pos num";
-      else if (mainDelta < -0.15) right.className = "delta-neg num";
-      else right.className = "muted num";
+      if (mainDelta > 0.15) right.className = "delta-pos num signal-metrics";
+      else if (mainDelta < -0.15) right.className = "delta-neg num signal-metrics";
+      else right.className = "muted num signal-metrics";
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
@@ -4716,23 +4769,23 @@ function renderMedComparison(mc, series = []) {
         v.className = "metric-compare";
         if (hasCompare) {
           const strong = document.createElement("strong");
-          strong.textContent = wVal != null ? String(wVal) : "—";
+          strong.textContent = fmtScore(wVal);
           const vs = document.createElement("span");
           vs.className = "muted tiny";
-          vs.textContent = `vs ${oVal != null ? oVal : "—"}`;
+          vs.textContent = `vs ${fmtScore(oVal)}`;
           v.append(strong, vs);
           if (wVal != null && oVal != null) {
             const delta = Math.round((wVal - oVal) * 100) / 100;
             if (Math.abs(delta) >= 0.1) {
               const dEl = document.createElement("span");
               dEl.className = `tiny ${delta > 0 ? "delta-pos" : "delta-neg"}`;
-              dEl.textContent = `${delta > 0 ? "+" : ""}${delta}`;
+              dEl.textContent = fmtDelta(delta);
               v.append(dEl);
             }
           }
         } else {
           const strong = document.createElement("strong");
-          strong.textContent = wVal != null ? `${wVal} / 3` : "—";
+          strong.textContent = wVal != null ? `${fmtScore(wVal)} / 3` : "—";
           v.append(strong);
         }
         r.append(k, v);
@@ -4756,8 +4809,8 @@ function renderMedComparison(mc, series = []) {
         const left = document.createElement("span");
         left.textContent = `${combo.label} (${combo.days}d)`;
         const right = document.createElement("span");
-        right.className = "muted num";
-        right.textContent = `F ${combo.focus ?? "—"} · M ${combo.mood ?? "—"} · E ${combo.energy ?? "—"}`;
+        right.className = "muted num signal-metrics";
+        right.textContent = `F ${fmtScore(combo.focus)} · M ${fmtScore(combo.mood)} · E ${fmtScore(combo.energy)}`;
         row.append(left, right);
         comboWrap.append(row);
       }
@@ -4787,7 +4840,7 @@ function renderMedComparison(mc, series = []) {
         k.className = "muted";
         k.textContent = mLabel;
         const v = document.createElement("strong");
-        v.textContent = val != null ? `${val} / 3` : "—";
+        v.textContent = val != null ? `${fmtScore(val)} / 3` : "—";
         r.append(k, v);
         card.append(r);
       }
@@ -4807,8 +4860,8 @@ function renderMedComparison(mc, series = []) {
         if (bm.days_skipped) countBits.push(`${bm.days_skipped} skipped`);
         left.textContent = `${bm.med_name} (${countBits.join(", ")})`;
         const right = document.createElement("span");
-        right.className = "muted num";
-        right.textContent = `F ${bm.focus ?? "—"} · M ${bm.mood ?? "—"} · E ${bm.energy ?? "—"}`;
+        right.className = "muted num signal-metrics";
+        right.textContent = `F ${fmtScore(bm.focus)} · M ${fmtScore(bm.mood)} · E ${fmtScore(bm.energy)}`;
         row.append(left, right);
         perMed.append(row);
       }
@@ -4820,26 +4873,19 @@ function renderMedComparison(mc, series = []) {
   const adherenceEl = renderMedAdherenceStrips(mc.by_medication, series);
   if (adherenceEl) box.append(adherenceEl);
 
-  if (mc.avg_hours_to_drop != null) {
-    const p = document.createElement("p");
-    p.className = "tiny muted";
-    p.textContent = `Average time from 'Took med' to 'Wearing off / Crash': ${mc.avg_hours_to_drop} hrs.`;
-    box.append(p);
-  }
-
   if (mc.top_feel_tags?.length) {
+    const subH = document.createElement("div");
+    subH.className = "med-subhead";
+    subH.textContent = "Reported effects";
+    box.append(subH);
+
     const wrap = document.createElement("div");
-    wrap.className = "exp-meta-row";
-    wrap.style.marginTop = "0.65rem";
-    const lbl = document.createElement("span");
-    lbl.className = "tiny muted";
-    lbl.textContent = "Reported effects:";
-    wrap.append(lbl);
+    wrap.className = "chip-row compact-chips";
     for (const t of mc.top_feel_tags) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chip-btn chip-btn-xs";
-      b.textContent = `${t.label} (${t.count}x)`;
+      b.textContent = `${t.label} (${t.count}×)`;
       b.title = `View entries tagged "${t.label}" in timeline`;
       b.addEventListener("click", () =>
         drillDownTimelineFromPatterns(t.tag === "crash" ? { crash: true } : { tag: t.tag }),
@@ -4849,21 +4895,61 @@ function renderMedComparison(mc, series = []) {
     box.append(wrap);
   }
 
+  const insightRows = [];
+  if (mc.avg_hours_to_drop != null) {
+    insightRows.push({
+      label: "Avg dose → wear-off / crash",
+      value: `${Number(mc.avg_hours_to_drop).toFixed(1)} hrs`,
+      tone: "",
+    });
+  }
   if (mc.med_protein_split?.sufficient) {
     const wp = mc.med_protein_split.with_protein;
     const np = mc.med_protein_split.without_protein;
-    const note = document.createElement("p");
-    note.className = "tiny muted";
-    note.textContent = `Med + protein (${wp.days}d) vs. without (${np.days}d): Mood ${wp.mood ?? "—"} vs ${np.mood ?? "—"}, Focus ${wp.focus ?? "—"} vs ${np.focus ?? "—"}.`;
-    box.append(note);
+    const fDiff = wp.focus != null && np.focus != null ? wp.focus - np.focus : 0;
+    const mDiff = wp.mood != null && np.mood != null ? wp.mood - np.mood : 0;
+    insightRows.push({
+      label: `Med + protein (${wp.days}d vs ${np.days}d)`,
+      value: `Focus ${fmtScore(wp.focus)} vs ${fmtScore(np.focus)} · Mood ${fmtScore(wp.mood)} vs ${fmtScore(np.mood)}`,
+      tone: fDiff + mDiff > 0.2 ? "pos" : fDiff + mDiff < -0.2 ? "neg" : "",
+    });
   }
   if (mc.med_caffeine_split?.sufficient) {
     const wc = mc.med_caffeine_split.with_caffeine;
     const nc = mc.med_caffeine_split.without_caffeine;
-    const note = document.createElement("p");
-    note.className = "tiny muted";
-    note.textContent = `Med + caffeine (${wc.days}d) vs. no caffeine (${nc.days}d): Mood ${wc.mood ?? "—"} vs ${nc.mood ?? "—"}, Energy ${wc.energy ?? "—"} vs ${nc.energy ?? "—"}.`;
-    box.append(note);
+    const mDiff = wc.mood != null && nc.mood != null ? wc.mood - nc.mood : 0;
+    insightRows.push({
+      label: `Med + caffeine (${wc.days}d vs ${nc.days}d)`,
+      value: `Mood ${fmtScore(wc.mood)} vs ${fmtScore(nc.mood)} · Energy ${fmtScore(wc.energy)} vs ${fmtScore(nc.energy)}`,
+      tone: mDiff < -0.15 ? "neg" : mDiff > 0.15 ? "pos" : "",
+    });
+  }
+  if (insightRows.length) {
+    const subH = document.createElement("div");
+    subH.className = "med-subhead";
+    subH.textContent = "Timing & co-factor notes";
+    box.append(subH);
+
+    const list = document.createElement("div");
+    list.className = "med-insights-list";
+    for (const item of insightRows) {
+      const r = document.createElement("div");
+      r.className = "med-insight-row";
+      const l = document.createElement("span");
+      l.className = "med-insight-label";
+      l.textContent = item.label;
+      const v = document.createElement("span");
+      v.className =
+        item.tone === "pos"
+          ? "num delta-pos"
+          : item.tone === "neg"
+            ? "num delta-neg"
+            : "num muted";
+      v.textContent = item.value;
+      r.append(l, v);
+      list.append(r);
+    }
+    box.append(list);
   }
 }
 
@@ -5656,14 +5742,15 @@ function proposalActionLabel(actionType) {
   if (actionType === "add_catalog_idea") return "Add to Lab deck";
   if (actionType === "start_experiment") return "Start 7-day test";
   if (actionType === "graduate_experiment") return "Move to Playbook";
-  if (actionType === "shelve_experiment") return "Shelf for later";
+  if (actionType === "shelve_experiment") return "Shelve for later";
   if (actionType === "archive_experiment") return "Archive";
   return "Apply";
 }
 
 function buildProposalCard(pr) {
   const card = document.createElement("div");
-  card.className = "proposal-card";
+  const isResolved = pr.status === "applied" || pr.status === "dismissed";
+  card.className = isResolved ? "proposal-card is-resolved" : "proposal-card";
   const t = document.createElement("strong");
   t.textContent = pr.title;
   const s = document.createElement("div");

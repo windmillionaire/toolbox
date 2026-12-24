@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=24";
-import { renderMarkdown } from "/static/markdown.js?v=24";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=25";
+import { renderMarkdown } from "/static/markdown.js?v=25";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=24";
+} from "/static/offline_queue.js?v=25";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -1426,6 +1426,9 @@ async function refreshAll({ preserveTxScroll = false } = {}) {
   renderAiCategorizeCard();
   renderTriageCard();
   renderSettingsTab();
+  if (!state.advisorStreaming && state.threads.length) {
+    renderAdvisorSidebar();
+  }
   await refreshTransactions({ preserveScroll: preserveTxScroll });
 }
 
@@ -1610,7 +1613,9 @@ function syncTimeframeControls() {
   if (tfSel && tfSel.value !== state.timeframe) tfSel.value = state.timeframe;
 
   $("sample-banner").hidden = !ov.is_sample_data;
-  $("topbar-spend-pill").textContent = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Base · ${ov.timeframe_label}`;
+  const spendPill = $("topbar-spend-pill");
+  spendPill.textContent = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Base`;
+  spendPill.title = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Baseline Spend · ${ov.timeframe_label}`;
 
   const scopeTitle = state.scope === "combined" ? `Combined (Personal + ${llcLabel()})` : scopeLabel(state.scope);
   const winCap = $("overview-window-caption");
@@ -1643,7 +1648,7 @@ function renderOverview() {
   const lbl = llcLabel();
   const cards = [
     {
-      label: `Baseline Spend (${ov.timeframe_label})`,
+      label: "Baseline Spend",
       value: fmtUsd(k.baseline_spend_usd),
       sub: `${fmtUsd(k.monthly_baseline_avg_usd)}/mo · ${fmtUsd(k.annualized_baseline_usd)}/yr annualized`,
     },
@@ -1869,7 +1874,8 @@ function renderPortfolioRunwayStrip() {
     const sign = over ? "+" : "";
     stats.push({
       label: "vs. Portfolio Target Spend",
-      value: `${fmtUsd(diff, true)}/yr (${sign}${diffPct.toFixed(1)}%)`,
+      value: `${fmtUsd(diff, true)}/yr`,
+      valueNote: `(${sign}${diffPct.toFixed(1)}%)`,
       valClass: over ? (diffPct >= 10 ? "text-warm" : "") : "text-ok",
       sub: (() => {
         const parts = [`Pace ${fmtUsd(annActiveBase)}/yr vs ${fmtUsd(targetSpend)}/yr target`];
@@ -1900,6 +1906,12 @@ function renderPortfolioRunwayStrip() {
     const val = document.createElement("div");
     val.className = `runway-val num${s.valClass ? ` ${s.valClass}` : ""}`;
     val.textContent = s.value;
+    if (s.valueNote) {
+      const noteSpan = document.createElement("span");
+      noteSpan.className = "runway-pct";
+      noteSpan.textContent = ` ${s.valueNote}`;
+      val.append(noteSpan);
+    }
     const sub = document.createElement("div");
     sub.className = "runway-sub num";
     sub.textContent = s.sub;
@@ -3443,7 +3455,8 @@ function renderTransactionsTable() {
 
     const oneOffBtn = document.createElement("button");
     oneOffBtn.type = "button";
-    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
+    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+    oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
     oneOffBtn.style.cursor = "pointer";
     oneOffBtn.title = "Flag as One-off / Extraordinary expense";
     oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
@@ -5059,7 +5072,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
 
     const tdDate = document.createElement("td");
     tdDate.dataset.label = "Date";
-    tdDate.className = "num";
+    tdDate.className = "num tx-date-td";
     tdDate.textContent = tx.tx_date;
 
     const tdAcct = document.createElement("td");
@@ -5115,7 +5128,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
     const tdFlow = document.createElement("td");
     tdFlow.dataset.label = "Flow";
     const fWrap = document.createElement("div");
-    fWrap.className = "row-inline";
+    fWrap.className = "tx-flow-row";
     const flowSel = document.createElement("select");
     flowSel.className = "inline-select";
     flowSel.setAttribute("aria-label", `Flow for ${tx.raw_description}`);
@@ -5142,12 +5155,14 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
 
     const oneOffBtn = document.createElement("button");
     oneOffBtn.type = "button";
-    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
+    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+    oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
     oneOffBtn.style.cursor = "pointer";
     oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
     oneOffBtn.addEventListener("click", async () => {
       tx.is_one_off = !tx.is_one_off;
-      oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : ""}`;
+      oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+      oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
       oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
       await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
       inspectDirty = true;
