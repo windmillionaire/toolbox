@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v18 sync
-    assert '/static/styles.css?v=15"' in html
-    assert '/static/app.js?v=13"' in html
+    # Cache busting & SW v19 sync
+    assert '/static/styles.css?v=16"' in html
+    assert '/static/app.js?v=14"' in html
     assert 'from "./charts.js?v=3"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v18"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v19"' in sw_js
     for asset in (
-        '"/static/styles.css?v=15"',
+        '"/static/styles.css?v=16"',
         '"/static/markdown.js?v=2"',
         '"/static/charts.js?v=3"',
-        '"/static/app.js?v=13"',
+        '"/static/app.js?v=14"',
     ):
         assert asset in sw_js
 
@@ -1741,6 +1741,103 @@ assert.deepEqual(formatMedStackProgress({ slot: "weekly", total_count: 2, taken_
     )
     res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node med helper check failed: {res.stderr}"
+
+
+def test_editorial_badge_pill_system_and_lab_actions_nowrap() -> None:
+    import re
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Type A / B compact 6px editorial badges (zero bloated 999px / 0.42rem ovals)
+    assert "padding-block: 0.42rem;" not in css
+    pill_match = re.search(r"(?m)^\.pill\s*\{([^}]*)\}", css)
+    assert pill_match, ".pill rule missing in styles.css"
+    pill_block = pill_match.group(1)
+    for decl in (
+        "border-radius: 6px;",
+        "font-size: 0.75rem;",
+        "font-weight: 600;",
+        "line-height: 1.2;",
+        "padding: 0.2rem 0.5rem;",
+        "min-height: auto;",
+        "white-space: nowrap;",
+    ):
+        assert decl in pill_block, f"Missing {decl!r} in .pill"
+    assert "border-radius: 999px;" not in pill_block
+
+    for cls in (".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent"):
+        m = re.search(rf"(?m)^{re.escape(cls)}\s*\{{([^}}]*)\}}", css)
+        assert m, f"{cls} missing in styles.css"
+        blk = m.group(1)
+        assert "12%, var(--surface)" in blk, f"{cls} must use restrained 12% surface tint"
+        assert "32%, var(--border)" in blk, f"{cls} must use restrained 32% border tint"
+
+    # Interactive pills & chips use crisp 6px radius (not 999px)
+    for sel in (".step-chip", ".model-pill", ".tag-chip", ".filter-pills button", ".frequent-chip", ".segmented-pills button"):
+        m = re.search(rf"(?m)^{re.escape(sel)}\s*\{{([^}}]*)\}}", css)
+        assert m, f"{sel} missing in styles.css"
+        assert "border-radius: 6px;" in m.group(1), f"{sel} must use border-radius: 6px"
+        assert "border-radius: 999px;" not in m.group(1), f"{sel} must not use 999px"
+
+    # Type C compact numeric counter keeps 999px + 0.7rem + 0.12rem 0.4rem + 0.22rem trimmed
+    tab_match = re.search(r"(?m)^\.tab-badge\s*\{([^}]*)\}", css)
+    assert tab_match, ".tab-badge missing in styles.css"
+    for decl in ("border-radius: 999px;", "font-size: 0.7rem;", "padding: 0.12rem 0.4rem;"):
+        assert decl in tab_match.group(1)
+
+    # Optical trim rules inside @supports (text-box: trim-both cap alphabetic)
+    assert "padding-block: 0.28rem;" in css
+    assert "padding-block: 0.22rem;" in css
+    assert ".pill > span" in css
+    assert ".tl-type-label" in css
+
+    # 2. Labs table action cell never wraps vertically
+    assert 'tdAct.className = "lab-actions";' in app_js
+    assert 'actWrap.className = "lab-actions-group";' in app_js
+    act_group = re.search(r"(?m)^\.lab-actions-group\s*\{([^}]*)\}", css)
+    assert act_group, ".lab-actions-group missing in styles.css"
+    for decl in (
+        "display: flex;",
+        "align-items: center;",
+        "justify-content: flex-end;",
+        "gap: 0.35rem;",
+        "flex-wrap: nowrap;",
+        "white-space: nowrap;",
+    ):
+        assert decl in act_group.group(1), f"Missing {decl!r} in .lab-actions-group"
+
+    # 3. Lab flag Title Case formatting & tone mapping via Node
+    helper_start = app_js.index("const LAB_FLAG_LABELS")
+    helper_end = app_js.index("async function copyTextSafe(")
+    helper_src = app_js[helper_start:helper_end]
+    node_check = (
+        helper_src
+        + "\n"
+        + """
+const assert = require("node:assert/strict");
+assert.equal(formatLabFlagLabel("normal"), "Normal");
+assert.equal(formatLabFlagLabel(""), "Normal");
+assert.equal(formatLabFlagLabel("high"), "High");
+assert.equal(formatLabFlagLabel("low"), "Low");
+assert.equal(formatLabFlagLabel("critical"), "Critical");
+assert.equal(formatLabFlagLabel("borderline"), "Borderline");
+assert.equal(formatLabFlagLabel("abnormal"), "Abnormal");
+assert.equal(getLabFlagToneClass("normal"), "pill-ok");
+assert.equal(getLabFlagToneClass("high"), "pill-warn");
+assert.equal(getLabFlagToneClass("low"), "pill-warn");
+assert.equal(getLabFlagToneClass("borderline"), "pill-warn");
+assert.equal(getLabFlagToneClass("abnormal"), "pill-danger");
+assert.equal(getLabFlagToneClass("critical"), "pill-danger");
+assert.equal(formatStatusLabel("paused"), "Paused");
+assert.equal(formatStatusLabel("archived"), "Archived");
+assert.equal(formatStatusLabel("playbook"), "Habit");
+"""
+    )
+    res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node badge helper check failed: {res.stderr}"
 
 
 

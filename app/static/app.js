@@ -329,6 +329,37 @@ function createMedScheduleBadge(slot, scheduleDay = "", status = "upcoming") {
   return badge;
 }
 
+const LAB_FLAG_LABELS = Object.freeze({
+  normal: "Normal",
+  high: "High",
+  low: "Low",
+  borderline: "Borderline",
+  abnormal: "Abnormal",
+  critical: "Critical",
+});
+
+function formatLabFlagLabel(rawFlag) {
+  const key = String(rawFlag || "").trim().toLowerCase();
+  if (!key) return "Normal";
+  if (Object.hasOwn(LAB_FLAG_LABELS, key)) return LAB_FLAG_LABELS[key];
+  const clean = key.replaceAll("_", " ").replace(/\s+/g, " ");
+  return clean.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function getLabFlagToneClass(rawFlag) {
+  const key = String(rawFlag || "").trim().toLowerCase();
+  if (key === "abnormal" || key === "critical") return "pill-danger";
+  if (key === "high" || key === "low" || key === "borderline") return "pill-warn";
+  return "pill-ok";
+}
+
+function formatStatusLabel(rawStatus) {
+  const key = String(rawStatus || "").trim().toLowerCase();
+  if (!key) return "";
+  if (key === "playbook") return "Habit";
+  return key.replaceAll("_", " ").replace(/\s+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 async function copyTextSafe(text) {
   if (navigator.clipboard?.writeText) {
     try {
@@ -1231,7 +1262,7 @@ async function refreshOfflineQueueBanner() {
     return;
   }
   pill.hidden = false;
-  pill.textContent = `${pending.length} queued`;
+  pill.textContent = `${pending.length} Queued`;
   banner.hidden = false;
   setText("offline-queue-title", `${pending.length} offline log${pending.length > 1 ? "s" : ""} waiting to sync`);
   setText("offline-queue-detail", "Saved safely on this device — will sync automatically when the server is awake.");
@@ -2555,7 +2586,7 @@ function renderTimeline() {
         if (e.needs_review) {
           const nr = document.createElement("span");
           nr.className = "pill pill-warn";
-          nr.textContent = "Needs review";
+          nr.textContent = "Needs Review";
           left.append(nr);
         }
 
@@ -2717,7 +2748,7 @@ function renderTimeline() {
         if (v.needs_review) {
           const nr = document.createElement("span");
           nr.className = "pill pill-warn";
-          nr.textContent = "Needs review";
+          nr.textContent = "Needs Review";
           left.append(nr);
         }
 
@@ -2852,12 +2883,13 @@ function renderPlaybookTab(interventions) {
     pills.className = "row-inline";
     if (iv.proven_effect_summary) {
       const p1 = document.createElement("span");
-      p1.className = "pill pill-ok";
+      p1.className = "pill pill-ok pill-wrap";
       p1.textContent = iv.proven_effect_summary;
       pills.append(p1);
     }
     const p2 = document.createElement("span");
-    p2.className = "pill num";
+    p2.className = "muted num";
+    p2.style.fontSize = "0.78rem";
     p2.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total} · 30d: ${iv.adherence_30d_done}/${iv.adherence_30d_total} · Streak: ${iv.streak_days}d`;
     pills.append(p2);
     stats.append(pills, buildDots7d(iv.recent_dots, iv.id));
@@ -2945,7 +2977,7 @@ function renderPlaybookTab(interventions) {
     const deltaLine = document.createElement("div");
     deltaLine.className = "row-between";
     const deltaPill = document.createElement("span");
-    deltaPill.className = `pill num ${iv.improving === true ? "pill-ok" : iv.improving === false ? "pill-warn" : ""}`;
+    deltaPill.className = `pill pill-wrap num ${iv.improving === true ? "pill-ok" : iv.improving === false ? "pill-warn" : ""}`;
     if (iv.baseline_avg !== null && iv.during_avg !== null) {
       const sign = iv.delta > 0 ? "+" : "";
       deltaPill.textContent = `${iv.metric_label}: Baseline ${iv.baseline_avg} → During ${iv.during_avg} ${iv.metric_unit} (${sign}${iv.delta})`;
@@ -2974,7 +3006,7 @@ function renderPlaybookTab(interventions) {
     const tag = document.createElement("span");
     tag.className = "pill";
     tag.style.marginInlineStart = "0.4rem";
-    tag.textContent = iv.status;
+    tag.textContent = formatStatusLabel(iv.status);
     const notes = document.createElement("div");
     notes.className = "muted";
     notes.style.fontSize = "0.82rem";
@@ -3254,7 +3286,7 @@ function renderTrendsTab(dash) {
       foot.className = "row-between";
       const conf = document.createElement("span");
       conf.className = "tag-chip";
-      conf.textContent = `${c.confidence} signal${c.lag_days ? ` · +${c.lag_days}d lag` : ""}`;
+      conf.textContent = `${formatStatusLabel(c.confidence)} Signal${c.lag_days ? ` · +${c.lag_days}d lag` : ""}`;
 
       const footActs = document.createElement("div");
       footActs.className = "row-inline";
@@ -3399,10 +3431,11 @@ function buildLabRangeBar(lb) {
 
   const outLow = hasLow && val < low;
   const outHigh = hasHigh && val > high;
+  const flagNorm = String(lb.flag || "").trim().toLowerCase();
   const tone =
-    lb.flag === "abnormal"
+    flagNorm === "abnormal" || flagNorm === "critical"
       ? "danger"
-      : outLow || outHigh || lb.flag === "high" || lb.flag === "low" || lb.flag === "borderline"
+      : outLow || outHigh || flagNorm === "high" || flagNorm === "low" || flagNorm === "borderline"
         ? "warn"
         : "ok";
 
@@ -3477,14 +3510,9 @@ function renderLabsTable() {
     if (hasLow) return `>${lb.ref_low}`;
     return "—";
   };
-  const flagClass = (flag) => {
-    if (flag === "abnormal") return "pill-danger";
-    if (flag === "high" || flag === "low" || flag === "borderline") return "pill-warn";
-    return "pill-ok";
-  };
   const makeLabActionWrap = (lb, allDraws = [lb]) => {
     const actWrap = document.createElement("div");
-    actWrap.className = "row-inline";
+    actWrap.className = "lab-actions-group";
     if (lb.attachment_name) {
       const pdfLink = document.createElement("a");
       pdfLink.className = "btn btn-ghost btn-sm";
@@ -3602,7 +3630,15 @@ function renderLabsTable() {
   for (const h of ["Biomarker", "Date", "Panel", "Value", "Ref Range", "Flag", ""]) {
     const th = document.createElement("th");
     th.scope = "col";
-    th.textContent = h;
+    if (!h) {
+      th.className = "lab-actions-col";
+      const sr = document.createElement("span");
+      sr.className = "visually-hidden";
+      sr.textContent = "Actions";
+      th.append(sr);
+    } else {
+      th.textContent = h;
+    }
     htr.append(th);
   }
   thead.append(htr);
@@ -3650,7 +3686,7 @@ function renderLabsTable() {
     }
 
     const tdDate = document.createElement("td");
-    tdDate.className = "num";
+    tdDate.className = "num lab-date-cell";
     tdDate.textContent = lb.test_date;
 
     const tdPanel = document.createElement("td");
@@ -3686,10 +3722,11 @@ function renderLabsTable() {
         .filter((d) => d.value_num !== null && d.value_num !== undefined)
         .map((d) => ({ date: d.test_date, value: d.value_num }));
       if (chronoPts.length >= 2) {
+        const flagNorm = String(lb.flag || "").trim().toLowerCase();
         const dotColor =
-          lb.flag === "abnormal"
+          flagNorm === "abnormal" || flagNorm === "critical"
             ? "var(--danger)"
-            : lb.flag && lb.flag !== "normal"
+            : flagNorm && flagNorm !== "normal"
               ? "var(--warm)"
               : "var(--ok)";
         const spark = renderMiniSparkline(chronoPts, {
@@ -3725,11 +3762,12 @@ function renderLabsTable() {
 
     const tdFlag = document.createElement("td");
     const pill = document.createElement("span");
-    pill.className = `pill ${flagClass(lb.flag)}`;
-    pill.textContent = lb.flag || "normal";
+    pill.className = `pill ${getLabFlagToneClass(lb.flag)}`;
+    pill.textContent = formatLabFlagLabel(lb.flag);
     tdFlag.append(pill);
 
     const tdAct = document.createElement("td");
+    tdAct.className = "lab-actions";
     tdAct.append(makeLabActionWrap(lb, draws));
 
     tr.append(thBio, tdDate, tdPanel, tdVal, tdRef, tdFlag, tdAct);
@@ -3774,8 +3812,8 @@ function renderLabsTable() {
         }
 
         const dp = document.createElement("span");
-        dp.className = `pill ${flagClass(d.flag)}`;
-        dp.textContent = d.flag || "normal";
+        dp.className = `pill ${getLabFlagToneClass(d.flag)}`;
+        dp.textContent = formatLabFlagLabel(d.flag);
         left.append(dp);
 
         const dBar = buildLabRangeBar(d);
@@ -3880,8 +3918,10 @@ function computeMedAdherence30d(med, medEvents) {
 
   const pct = Math.min(100, Math.round((distinctDays / daysActive) * 100));
   const cls =
-    daysActive < 3 && distinctDays === 0
-      ? ""
+    daysActive < 4
+      ? pct >= 85
+        ? "pill-ok"
+        : ""
       : pct >= 85
         ? "pill-ok"
         : pct >= 55
@@ -3917,7 +3957,7 @@ function renderMedsLabsProfile(prof) {
     if (m.active) {
       const adh = computeMedAdherence30d(m, state.medEvents);
       const adhPill = document.createElement("span");
-      adhPill.className = `pill num${adh.cls ? ` ${adh.cls}` : ""}`;
+      adhPill.className = `pill med-adherence-badge num${adh.cls ? ` ${adh.cls}` : ""}`;
       adhPill.textContent = adh.text;
       nameRow.append(adhPill);
     } else {
@@ -3929,11 +3969,9 @@ function renderMedsLabsProfile(prof) {
     const meta = document.createElement("div");
     meta.className = "muted";
     meta.style.fontSize = "0.8rem";
-    const schedLabel =
-      m.schedule_slot === "weekly" && m.schedule_day
-        ? `weekly (${m.schedule_day.replace(/^\w/, (c) => c.toUpperCase())})`
-        : m.schedule_slot;
-    meta.textContent = `${m.kind} · ${schedLabel} · started ${m.started_on}${m.ended_on ? ` · ended ${m.ended_on}` : ""}`;
+    const kindLabel = m.kind === "supplement" ? "Supplement" : "Medication";
+    const schedLabel = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
+    meta.textContent = `${kindLabel} · ${schedLabel} · Started ${m.started_on}${m.ended_on ? ` · Ended ${m.ended_on}` : ""}`;
     left.append(nameRow, meta);
 
     const actions = document.createElement("div");

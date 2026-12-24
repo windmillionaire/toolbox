@@ -657,13 +657,19 @@ kbd {
 }
 
 .step-chip {
-  font-size: 0.74rem;
-  padding: 0.15rem 0.45rem;
-  border-radius: 999px;
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  min-block-size: auto;
+  border-radius: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--muted);
-  text-box: trim-both cap alphabetic;
+  white-space: nowrap;
 }
 
 .proposal-card {
@@ -834,7 +840,6 @@ kbd {
 }
 .chat-model-pill {
   margin-inline-start: auto;
-  font-size: 0.72rem;
   color: var(--muted);
 }
 
@@ -968,12 +973,21 @@ kbd {
 }
 
 .tab-badge {
-  font-size: 0.72rem;
-  padding: 0.05rem 0.42rem;
+  display: inline-block;
+  text-align: center;
+  vertical-align: middle;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  min-width: 1.25rem;
+  min-height: auto;
+  min-block-size: auto;
+  padding: 0.12rem 0.4rem;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-fg);
-  text-box: trim-both cap alphabetic;
+  white-space: nowrap;
 }
 
 .tab-badge-warn {
@@ -1190,34 +1204,80 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 
 .pill {
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  min-block-size: auto;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.pill:has(.badge-dot, .tl-type-dot) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.3rem;
-  font-size: 0.78rem;
-  padding: 0.18rem 0.55rem;
-  border-radius: 999px;
+  gap: 0.35rem;
+}
+
+.model-pill {
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  min-block-size: auto;
+  border-radius: 6px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  text-box: trim-both cap alphabetic;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pill.muted,
+.pill.chat-model-pill {
+  color: var(--muted);
+}
+
+.pill.chat-model-pill {
+  margin-inline-start: auto;
+}
+
+.pill-wrap {
+  white-space: normal;
+  text-align: start;
 }
 
 .pill-ok {
-  background: color-mix(in srgb, var(--ok) 15%, var(--surface));
-  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
   color: var(--ok);
 }
 
 .pill-warn {
-  background: color-mix(in srgb, var(--warm) 16%, var(--surface));
-  border-color: color-mix(in srgb, var(--warm) 45%, var(--border));
+  background: color-mix(in srgb, var(--warm) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--warm) 32%, var(--border));
   color: var(--warm);
 }
 
 .pill-danger {
-  background: color-mix(in srgb, var(--danger) 15%, var(--surface));
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
   color: var(--danger);
+}
+
+.pill-accent {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  color: var(--accent);
 }
 
 /* ── Omni-Log Preview & Rating Pills ─────────────────────────────────────── */
@@ -1441,23 +1501,39 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  border-radius: 999px;
-  padding: 0.25rem 0.65rem;
-  font: inherit;
-  font-size: 0.82rem;
+  border-radius: 6px;
+  padding: 0.26rem 0.6rem;
+  font-family: inherit;
+  font-size: 0.8rem;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
-  text-box: trim-both cap alphabetic;
 }
 
 @supports (text-box: trim-both cap alphabetic) {
   .btn { padding-block: 0.72rem; }
   .btn-sm { padding-block: 0.55rem; }
   .btn-icon { padding-block: 0.48rem; }
-  .pill { padding-block: 0.42rem; }
-  .filter-pills button { padding-block: 0.52rem; }
-  .step-chip { padding-block: 0.32rem; }
-  .tab-badge { padding-block: 0.26rem; }
+  .pill,
+  .model-pill,
+  .step-chip {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .pill > span,
+  .model-pill > span,
+  .step-chip > span {
+    text-box: trim-both cap alphabetic;
+  }
+  .filter-pills button {
+    padding-block: 0.36rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .tab-badge {
+    padding-block: 0.22rem;
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .filter-pills button[aria-pressed="true"] {
@@ -1559,17 +1635,28 @@ button.dot-day-btn:hover {
 }
 
 .tag-chip {
+  display: inline-block;
+  vertical-align: middle;
   font-size: 0.75rem;
-  padding: 0.16rem 0.48rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.2rem 0.5rem;
+  min-height: auto;
+  min-block-size: auto;
   border-radius: 6px;
   background: var(--surface-2);
+  border: 1px solid var(--border);
   color: var(--muted);
-  text-box: trim-both cap alphabetic;
+  white-space: nowrap;
 }
 
 @supports (text-box: trim-both cap alphabetic) {
   .tag-chip {
-    padding-block: 0.32rem;
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .tag-chip > span {
+    text-box: trim-both cap alphabetic;
   }
 }
 
@@ -1583,7 +1670,7 @@ button.dot-day-btn:hover {
   align-items: center;
   justify-content: center;
   gap: 0.36rem;
-  padding: 0.2rem 0.55rem;
+  padding: 0.2rem 0.5rem;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -1640,7 +1727,8 @@ button.dot-day-btn:hover {
 
 @supports (text-box: trim-both cap alphabetic) {
   .tl-type-badge {
-    padding-block: 0.32rem;
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
   }
   .tl-type-label {
     text-box: trim-both cap alphabetic;
@@ -2034,6 +2122,31 @@ thead th {
   font-weight: 500;
 }
 
+.labs-table th.lab-actions-col,
+.labs-table td.lab-actions {
+  width: 1%;
+  white-space: nowrap;
+  text-align: end;
+}
+
+.labs-table td.lab-date-cell {
+  white-space: nowrap;
+}
+
+.lab-actions-group {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.lab-actions-group > .btn {
+  flex-shrink: 0;
+  padding-inline: 0.48rem;
+}
+
 .lab-note {
   font-size: 0.77rem;
   font-weight: 400;
@@ -2083,6 +2196,18 @@ thead th {
     border-bottom: 0;
   }
 
+  .labs-table td.lab-actions {
+    width: auto;
+    text-align: start;
+    white-space: nowrap;
+  }
+
+  .labs-table .lab-actions-group {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    overflow-x: auto;
+  }
+
   .labs-table td::before {
     font-weight: 600;
     color: var(--muted);
@@ -2114,7 +2239,7 @@ thead th {
 }
 
 @media (pointer: coarse) {
-  .btn, input, select, textarea, .rating-pills button {
+  .btn, input, select, textarea, .rating-pills button, .filter-pills button {
     min-height: 44px;
   }
   .rating-pills button {
@@ -2325,15 +2450,15 @@ thead th {
   display: inline-flex;
   align-items: center;
   gap: 0.36rem;
-  padding: 0.24rem 0.58rem;
-  border-radius: 999px;
+  padding: 0.24rem 0.56rem;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
   font-family: inherit;
   font-size: 0.79rem;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.2;
   cursor: pointer;
   max-width: 100%;
   transition: border-color 120ms ease, background-color 120ms ease;
@@ -2387,9 +2512,8 @@ thead th {
 }
 
 .kpi-stage-pill {
-  font-size: 0.72rem;
   font-weight: 700;
-  padding: 0.14rem 0.48rem;
+  flex-shrink: 0;
 }
 
 .chart-card-head {
@@ -2400,7 +2524,7 @@ thead th {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   gap: 2px;
@@ -2414,8 +2538,8 @@ thead th {
   font-family: inherit;
   font-size: 0.75rem;
   font-weight: 600;
-  padding: 0.2rem 0.56rem;
-  border-radius: 999px;
+  padding: 0.2rem 0.54rem;
+  border-radius: 6px;
   cursor: pointer;
   min-block-size: 24px;
   line-height: 1.2;
@@ -2429,6 +2553,21 @@ thead th {
 .segmented-pills button[aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-fg);
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .frequent-chip {
+    padding-block: 0.34rem;
+  }
+  .frequent-chip-title,
+  .frequent-chip-meta,
+  .frequent-chip-count {
+    text-box: trim-both cap alphabetic;
+  }
+  .segmented-pills button {
+    padding-block: 0.28rem;
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 /* H4: Today's Live Daily Guardrails Strip (Modern Web Guidance <progress>) */
@@ -2724,13 +2863,29 @@ thead th {
 }
 
 .lab-delta {
+  display: inline-block;
+  vertical-align: middle;
   font-size: 0.74rem;
   font-weight: 600;
+  line-height: 1.2;
   color: var(--muted);
-  padding: 0.06rem 0.34rem;
-  border-radius: 5px;
+  padding: 0.14rem 0.4rem;
+  min-height: auto;
+  border-radius: 6px;
   background: var(--surface-2);
+  border: 1px solid var(--border);
   white-space: nowrap;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .lab-delta {
+    padding-block: 0.22rem;
+    text-box: trim-both cap alphabetic;
+  }
+  .lab-history-toggle {
+    padding-block: 0.24rem;
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .lab-spark-btn {
