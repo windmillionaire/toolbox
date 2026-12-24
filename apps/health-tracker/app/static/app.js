@@ -41,6 +41,7 @@ const state = {
   meds: [],
   medEvents: [],
   labs: [],
+  protocols: [],
   doctorSummary: null,
   reviews: [],
   threads: [],
@@ -899,6 +900,136 @@ const METRIC_LABELS = {
   glucose_mg_dl: "Blood Glucose (mg/dL)",
 };
 
+const AUTO_RULE_LABELS = Object.freeze({
+  no_caffeine_after_13: "checks caffeine logs (before 1 PM)",
+  no_caffeine_after_14: "checks caffeine logs (before 2 PM)",
+  no_alcohol: "checks alcohol logs",
+  walk_30m: "≥25m walk logged",
+  activity_30m: "≥25m activity logged",
+  dinner_before_1930: "checks dinner time (before 7:30 PM)",
+  protein_100g: "≥100g protein logged",
+  sodium_under_2300: "checks daily sodium (<2,300mg)",
+  sleep_7h: "≥7h sleep logged",
+});
+
+const SLEEP_LAG_AUTO_RULES = new Set([
+  "no_alcohol",
+  "no_caffeine_after_13",
+  "no_caffeine_after_14",
+  "dinner_before_1930",
+  "walk_30m",
+  "activity_30m",
+]);
+
+const BP_LAG_AUTO_RULES = new Set(["sodium_under_2300", "walk_30m", "activity_30m", "no_alcohol"]);
+
+function inferOutcomeLagDaysClient({
+  target_metric = "",
+  auto_detect_rule = "",
+  title = "",
+  rule_text = "",
+  hypothesis = "",
+} = {}) {
+  const m = String(target_metric || "").trim().toLowerCase();
+  const r = String(auto_detect_rule || "").trim().toLowerCase();
+  if (m === "sleep_hours" || m === "sleep_quality") {
+    if (SLEEP_LAG_AUTO_RULES.has(r)) return 1;
+    if (/\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|caffeine|coffee|dinner|wind[- ]?down|brain\s*dump)\b/i.test(`${title} ${rule_text} ${hypothesis}`)) {
+      return 1;
+    }
+  }
+  if ((m === "bp_systolic" || m === "bp_diastolic") && BP_LAG_AUTO_RULES.has(r)) {
+    return 1;
+  }
+  return 0;
+}
+
+function formatHabitTimingLine(iv) {
+  const rule = String(iv?.auto_detect_rule || "").trim();
+  const autoPart =
+    rule && Object.hasOwn(AUTO_RULE_LABELS, rule)
+      ? `Auto: ${AUTO_RULE_LABELS[rule]}`
+      : "Manual check-off";
+  const lag = Number(iv?.outcome_lag_days || 0);
+  const metric = String(iv?.target_metric || "").toLowerCase();
+  let timingPart = "Same-day metric";
+  if (lag >= 1) {
+    if (metric === "sleep_hours" || metric === "sleep_quality") {
+      const textBlob = `${iv?.title || ""} ${iv?.rule_text || ""} ${rule}`;
+      const isEvening = /\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|dinner|wind[- ]?down|brain\s*dump|no_alcohol|dinner_before_1930)\b/i.test(textBlob);
+      timingPart = `${isEvening ? "Tonight" : "Today"} → tomorrow's sleep (+${lag}d lag)`;
+    } else if (metric === "bp_systolic" || metric === "bp_diastolic") {
+      timingPart = `Today → next-morning BP (+${lag}d lag)`;
+    } else {
+      const mLbl = (iv?.metric_label || METRIC_LABELS[metric] || "metric").replace(/\s*\([^)]*\)/g, "").toLowerCase();
+      timingPart = `Today → next-day ${mLbl} (+${lag}d lag)`;
+    }
+  }
+  return `${autoPart} · ${timingPart}`;
+}
+
+function addIsoDays(isoDate, deltaDays) {
+  const base = String(isoDate || localIsoDate()).slice(0, 10);
+  const [y, m, d] = base.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return base;
+  dt.setDate(dt.getDate() + Number(deltaDays || 0));
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function weekdayMetaForIso(isoDate) {
+  const [y, m, d] = String(isoDate || "").slice(0, 10).split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return { letter: "?", short: "" };
+  const letters = ["S", "M", "T", "W", "T", "F", "S"];
+  const shorts = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const idx = dt.getDay();
+  return { letter: letters[idx], short: shorts[idx] };
+}
+
+function extractDefaultTitleFromMarkdown(rawText, fallback = "Saved Note") {
+  const src = String(rawText || "").trim();
+  if (!src) return fallback;
+  const headingMatch = src.match(/^#{1,6}\s+(.+)$/m);
+  let candidate = headingMatch ? headingMatch[1] : "";
+  if (!candidate) {
+    for (const line of src.split(/\r?\n/)) {
+      const cleaned = line.trim();
+      if (cleaned && !/^[-*_]{3,}$/.test(cleaned)) {
+        candidate = cleaned;
+        break;
+      }
+    }
+  }
+  candidate = candidate
+    .replace(/^[-*•]\s+/, "")
+    .replace(/^\d+[.)]\s+/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[:;.\s]+$/, "")
+    .trim();
+  if (!candidate) return fallback;
+  return candidate.length > 88 ? `${candidate.slice(0, 85).trimEnd()}…` : candidate;
+}
+
+function getBubbleSelectedText(bodyEl) {
+  try {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return "";
+    const txt = sel.toString().trim();
+    if (!txt) return "";
+    const range = sel.getRangeAt(0);
+    if (bodyEl && (bodyEl.contains(range.commonAncestorContainer) || range.intersectsNode(bodyEl))) {
+      return txt;
+    }
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
 function parseInterventionQuickFill(rawText) {
   const src = String(rawText || "").trim();
   if (!src) return null;
@@ -985,9 +1116,13 @@ function parseInterventionQuickFill(rawText) {
   }
 
   // 4. Clean title & rule text
-  let status = /\b(proven|playbook|already\s+works)\b/i.test(low) ? "playbook" : "testing";
+  let status = /\b(proven|playbook|already\s+works)\b/i.test(low)
+    ? "playbook"
+    : /\b(idea|backlog|up\s+next|later)\b/i.test(low)
+      ? "idea"
+      : "testing";
   const cleanedCore = work
-    .replace(/\b(proven\s+habit|playbook|experiment|trial)\b/gi, " ")
+    .replace(/\b(proven\s+habit|playbook|experiment|trial|idea|backlog)\b/gi, " ")
     .replace(/^[\s,;:\-–—]+/g, "")
     .replace(/[\s,;:\-–—]+$/g, "")
     .replace(/\s+/g, " ")
@@ -1001,6 +1136,14 @@ function parseInterventionQuickFill(rawText) {
     hypothesis = `Target: ${target_direction} ${METRIC_LABELS[target_metric]}`;
   }
 
+  const outcome_lag_days = inferOutcomeLagDaysClient({
+    target_metric,
+    auto_detect_rule,
+    title: formattedTitle,
+    rule_text,
+    hypothesis,
+  });
+
   return {
     title: formattedTitle,
     rule_text,
@@ -1008,6 +1151,7 @@ function parseInterventionQuickFill(rawText) {
     target_metric,
     target_direction,
     auto_detect_rule,
+    outcome_lag_days,
     duration_days: duration_days ?? 14,
     hypothesis,
   };
@@ -1470,7 +1614,11 @@ async function loadAllData() {
     if (dash?.interventions) {
       dash.interventions = dash.interventions.filter((i) => !pendingDeletes.has(`intervention:${i.id}`));
     }
+    if (dash?.protocols) {
+      dash.protocols = dash.protocols.filter((p) => !pendingDeletes.has(`protocol:${p.id}`));
+    }
     state.dashboard = dash;
+    state.protocols = dash?.protocols || [];
     state.entries = (entRes.entries || []).filter((e) => !pendingDeletes.has(`entry:${e.id}`));
     state.vitals = (vitRes.vitals || []).filter((v) => !pendingDeletes.has(`vital:${v.id}`));
     state.meds = (medRes.meds || []).filter((m) => !pendingDeletes.has(`med:${m.id}`));
@@ -1534,7 +1682,7 @@ function renderAll() {
   renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
   renderCheckinPills(dash.today_checkin || {});
   renderTimeline();
-  renderPlaybookTab(dash.interventions || []);
+  renderPlaybookTab(dash.interventions || [], state.protocols || []);
   renderTrendsTab(dash);
   renderMedsLabsProfile(prof);
 }
@@ -1805,11 +1953,33 @@ function renderDailyGuardrails(kpis, interventions, isEmpty) {
   const caf = Math.round(Number(kpis.today_caffeine_mg || 0));
   const drinks = Number(kpis.today_std_drinks || 0);
   const lateCaf = Boolean(kpis.today_late_caffeine_13);
-  const highSod = Boolean(kpis.today_high_sodium);
+  const highSodMeal = Boolean(kpis.today_has_high_sodium_meal);
+  const highSodMealCount = Number(kpis.today_high_sodium_meal_count || (highSodMeal ? 1 : 0));
 
   const actGoal = activeRules.has("walk_30m") || activeRules.has("activity_30m") ? 25 : 30;
   const noAlcRule = activeRules.has("no_alcohol");
   const noLateCafRule = activeRules.has("no_caffeine_after_13");
+
+  let sodTone = "ok";
+  let sodNote = "";
+  let sodNoteTone = "ok";
+  if (sod >= 2300) {
+    sodTone = "danger";
+    sodNote = "Over limit";
+    sodNoteTone = "danger";
+  } else if (sod >= 1725) {
+    sodTone = "warm";
+    sodNote = "Nearing cap";
+    sodNoteTone = "warm";
+  } else if (sod === 0 && highSodMeal) {
+    sodTone = "warm";
+    sodNote = highSodMealCount > 1 ? `${highSodMealCount} high-Na meals` : "High-Na meal";
+    sodNoteTone = "warm";
+  } else if (sod > 0 && highSodMeal) {
+    sodTone = "ok";
+    sodNote = highSodMealCount > 1 ? `${highSodMealCount} high-Na meals` : "1 high-Na meal";
+    sodNoteTone = "muted";
+  }
 
   const items = [
     {
@@ -1841,8 +2011,9 @@ function renderDailyGuardrails(kpis, interventions, isEmpty) {
       valText: `${sod.toLocaleString()} / 2,300mg`,
       value: Math.min(sod, 2300),
       max: 2300,
-      tone: sod >= 2300 || highSod ? "danger" : sod >= 1725 ? "warm" : "ok",
-      note: sod >= 2300 || highSod ? "Over limit" : sod >= 1725 ? "Nearing cap" : "",
+      tone: sodTone,
+      note: sodNote,
+      noteTone: sodNoteTone,
     },
     {
       label: "Caffeine",
@@ -1896,7 +2067,7 @@ function renderDailyGuardrails(kpis, interventions, isEmpty) {
     cell.append(head, prog);
     if (g.note) {
       const note = document.createElement("div");
-      note.className = `guardrail-note guardrail-note-${g.tone}`;
+      note.className = `guardrail-note guardrail-note-${g.noteTone || g.tone}`;
       note.textContent = g.note;
       cell.append(note);
     }
@@ -1904,30 +2075,101 @@ function renderDailyGuardrails(kpis, interventions, isEmpty) {
   }
 }
 
+const DOT_STATUS_WORDS = Object.freeze({
+  done: "Done",
+  missed: "Missed",
+  partial: "Partial",
+  on_track: "On track",
+  pre_start: "Before start date",
+  none: "Not logged",
+});
+
 function buildDots7d(dots, interventionId = "") {
   const wrap = document.createElement("div");
   wrap.className = "dots-7d";
-  wrap.title = interventionId ? "Last 7 days adherence — click any day to toggle" : "Last 7 days adherence";
+  wrap.title = interventionId ? "Last 7 days adherence — tap any active day to toggle" : "Last 7 days adherence";
+  const todayStr = state.dashboard?.today || localIsoDate();
+
   for (const d of dots || []) {
-    if (interventionId) {
+    const cur = d.status || "none";
+    const isToday = d.date === todayStr;
+    const wd = weekdayMetaForIso(d.date);
+    const dayDesc = isToday ? "Today" : wd.short || d.date;
+    const statusWord = DOT_STATUS_WORDS[cur] || cur;
+    const sourceTag = d.source ? ` (${d.source})` : "";
+
+    const col = document.createElement("div");
+    col.className = `dot-day-col${isToday ? " is-today" : ""}`;
+
+    if (cur === "pre_start") {
+      const el = document.createElement("span");
+      el.className = "dot-day pre_start";
+      const tip = `${d.date} (${dayDesc}): Before start date`;
+      el.title = tip;
+      el.setAttribute("aria-label", tip);
+      col.append(el);
+    } else if (interventionId) {
       const btn = document.createElement("button");
       btn.type = "button";
-      const cur = d.status || "none";
-      const nextStatus = cur === "done" ? "missed" : cur === "missed" ? "clear" : "done";
-      const actionDesc = nextStatus === "clear" ? "clear" : `mark ${nextStatus}`;
-      btn.className = `dot-day dot-day-btn ${cur}`;
-      btn.title = `${d.date}: ${cur}${d.source ? ` (${d.source})` : ""} — click to ${actionDesc}`;
-      btn.setAttribute("aria-label", `${d.date}: ${cur}. Click to ${actionDesc}`);
+      const nextStatus =
+        cur === "done"
+          ? "missed"
+          : cur === "missed"
+            ? d.source === "auto"
+              ? "done"
+              : "clear"
+            : "done";
+      const actionDesc = nextStatus === "clear" ? "clear override" : `mark ${nextStatus}`;
+      btn.className = `dot-day dot-day-btn ${cur}${isToday ? " is-today" : ""}`;
+      const tip = `${d.date} (${dayDesc}): ${statusWord}${sourceTag} — tap to ${actionDesc}`;
+      btn.title = tip;
+      btn.setAttribute("aria-label", tip);
       btn.addEventListener("click", () => toggleInterventionOnDate(interventionId, d.date, nextStatus));
-      wrap.append(btn);
+      col.append(btn);
     } else {
       const el = document.createElement("span");
-      el.className = `dot-day ${d.status || "none"}`;
-      el.title = `${d.date}: ${d.status}${d.source ? ` (${d.source})` : ""}`;
-      wrap.append(el);
+      el.className = `dot-day ${cur}${isToday ? " is-today" : ""}`;
+      el.title = `${d.date} (${dayDesc}): ${statusWord}${sourceTag}`;
+      col.append(el);
     }
+
+    const lbl = document.createElement("span");
+    lbl.className = "dot-day-lbl";
+    lbl.setAttribute("aria-hidden", "true");
+    lbl.textContent = isToday ? "Today" : wd.letter;
+    col.append(lbl);
+    wrap.append(col);
   }
   return wrap;
+}
+
+function buildTodayStatusBadge(iv) {
+  const autoDesc =
+    iv.auto_detect_rule && Object.hasOwn(AUTO_RULE_LABELS, iv.auto_detect_rule)
+      ? AUTO_RULE_LABELS[iv.auto_detect_rule]
+      : "today's logs";
+  if (iv.today_status === "on_track") {
+    const b = document.createElement("span");
+    b.className = "pill pill-accent";
+    b.textContent = "On track (Auto)";
+    b.title = `Auto-rule (${autoDesc}) has no violations yet today — tap Done tonight to confirm.`;
+    return b;
+  }
+  if (iv.today_source === "auto" && iv.today_status === "done") {
+    const b = document.createElement("span");
+    b.className = "pill";
+    b.textContent = "Auto-detected";
+    b.title = `Auto-detected as done (${autoDesc}).`;
+    return b;
+  }
+  if (iv.today_source === "auto" && iv.today_status === "missed") {
+    const b = document.createElement("span");
+    b.className = "pill pill-warn";
+    b.textContent = "Auto-flagged";
+    b.title = `Flagged from today's logs (${autoDesc}) — tap Done to override if needed.`;
+    return b;
+  }
+  return null;
 }
 
 function renderDailyPlaybook(interventions) {
@@ -1958,43 +2200,61 @@ function renderDailyPlaybook(interventions) {
     badge.className = `pill ${iv.status === "playbook" ? "pill-ok" : ""}`;
     badge.textContent = iv.status === "playbook" ? "Habit" : "Testing";
     badges.append(badge);
-    if (iv.today_source === "auto") {
-      const autoB = document.createElement("span");
-      autoB.className = "pill";
-      autoB.textContent = "Auto";
-      badges.append(autoB);
-    }
+    const statusBadge = buildTodayStatusBadge(iv);
+    if (statusBadge) badges.append(statusBadge);
     titleWrap.append(title, badges);
 
     const actions = document.createElement("div");
     actions.className = "row-inline habit-row-actions";
+    const isDone = iv.today_status === "done";
+    const isMissed = iv.today_status === "missed";
+    const isManualDone = isDone && iv.today_source === "manual";
+    const isManualMiss = isMissed && iv.today_source === "manual";
+
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
-    doneBtn.className = iv.today_status === "done" ? "btn btn-ok btn-sm" : "btn btn-sm";
-    doneBtn.textContent = iv.today_status === "done" ? "✓ Done" : "Done";
+    doneBtn.className = isDone ? "btn btn-ok btn-sm" : "btn btn-sm";
+    doneBtn.textContent = isDone ? "✓ Done" : "Done";
+    doneBtn.title = isManualDone
+      ? "Marked done manually — tap again to clear override"
+      : iv.today_status === "on_track"
+        ? "Confirm done for today"
+        : "Mark done for today";
     doneBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, iv.today_status === "done" ? "clear" : "done"),
+      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done"),
     );
 
     const missBtn = document.createElement("button");
     missBtn.type = "button";
-    missBtn.className = iv.today_status === "missed" ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm";
+    missBtn.className = isMissed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm";
     missBtn.textContent = "Miss";
+    missBtn.title = isManualMiss
+      ? "Marked missed manually — tap again to clear override"
+      : "Mark missed for today";
     missBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, iv.today_status === "missed" ? "clear" : "missed"),
+      toggleInterventionToday(iv.id, isManualMiss ? "clear" : "missed"),
     );
     actions.append(doneBtn, missBtn);
     top.append(titleWrap, actions);
 
     const meta = document.createElement("div");
-    meta.className = "row-between muted";
-    meta.style.fontSize = "0.8rem";
-    const leftMeta = document.createElement("span");
-    leftMeta.textContent = iv.proven_effect_summary || iv.rule_text;
+    meta.className = "habit-meta-row";
+    const leftMeta = document.createElement("div");
+    leftMeta.className = "habit-meta-left";
+    const ruleLine = document.createElement("span");
+    ruleLine.className = "muted";
+    ruleLine.style.fontSize = "0.8rem";
+    ruleLine.textContent = iv.proven_effect_summary || iv.rule_text;
+    const timingLine = document.createElement("span");
+    timingLine.className = "habit-timing-line";
+    timingLine.textContent = formatHabitTimingLine(iv);
+    leftMeta.append(ruleLine, timingLine);
+
     const rightMeta = document.createElement("div");
-    rightMeta.className = "row-inline";
+    rightMeta.className = "habit-meta-right";
     const adhTxt = document.createElement("span");
-    adhTxt.className = "num";
+    adhTxt.className = "muted num";
+    adhTxt.style.fontSize = "0.78rem";
     adhTxt.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total}`;
     rightMeta.append(buildDots7d(iv.recent_dots, iv.id), adhTxt);
     meta.append(leftMeta, rightMeta);
@@ -2806,20 +3066,22 @@ function renderTimeline() {
   }
 }
 
-function renderPlaybookTab(interventions) {
+function renderPlaybookTab(interventions, protocols = state.protocols || []) {
   const activeEl = $("playbook-active-list");
   const testEl = $("playbook-testing-list");
+  const ideasEl = $("playbook-ideas-list");
   const archEl = $("playbook-archived-list");
   activeEl.replaceChildren();
   testEl.replaceChildren();
+  if (ideasEl) ideasEl.replaceChildren();
   archEl.replaceChildren();
 
   const playbook = interventions.filter((i) => i.status === "playbook");
   const testing = interventions.filter((i) => i.status === "testing");
+  const ideas = interventions.filter((i) => i.status === "idea");
   const archived = interventions.filter((i) => i.status === "archived" || i.status === "paused");
 
   if (!playbook.length) {
-    activeEl.innerHTML = "";
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent = "No proven habits yet. When an experiment works, click 'Keep as Habit' to track it permanently.";
@@ -2832,22 +3094,31 @@ function renderPlaybookTab(interventions) {
     const top = document.createElement("div");
     top.className = "row-between";
     const left = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "row-inline";
     const h = document.createElement("strong");
     h.textContent = iv.title;
+    titleRow.append(h);
+    const stBadge = buildTodayStatusBadge(iv);
+    if (stBadge) titleRow.append(stBadge);
     const rule = document.createElement("div");
     rule.className = "muted";
     rule.style.fontSize = "0.84rem";
     rule.textContent = iv.rule_text;
-    left.append(h, rule);
+    const timing = document.createElement("div");
+    timing.className = "habit-timing-line";
+    timing.textContent = formatHabitTimingLine(iv);
+    left.append(titleRow, rule, timing);
 
     const actions = document.createElement("div");
     actions.className = "row-inline";
+    const isManualDone = iv.today_status === "done" && iv.today_source === "manual";
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = iv.today_status === "done" ? "btn btn-ok btn-sm" : "btn btn-sm";
     doneBtn.textContent = iv.today_status === "done" ? "✓ Done Today" : "Mark Done";
     doneBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, iv.today_status === "done" ? "clear" : "done"),
+      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done"),
     );
 
     const editBtn = document.createElement("button");
@@ -2873,7 +3144,7 @@ function renderPlaybookTab(interventions) {
     top.append(left, actions);
 
     const stats = document.createElement("div");
-    stats.className = "row-between";
+    stats.className = "habit-meta-row";
     const pills = document.createElement("div");
     pills.className = "row-inline";
     if (iv.proven_effect_summary) {
@@ -2913,13 +3184,21 @@ function renderPlaybookTab(interventions) {
     const top = document.createElement("div");
     top.className = "row-between";
     const left = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "row-inline";
     const h = document.createElement("strong");
     h.textContent = iv.title;
+    titleRow.append(h);
+    const stBadge = buildTodayStatusBadge(iv);
+    if (stBadge) titleRow.append(stBadge);
     const sub = document.createElement("div");
     sub.className = "muted";
     sub.style.fontSize = "0.84rem";
     sub.textContent = `${iv.rule_text} · Day ${iv.days_active}/${iv.planned_days} (started ${iv.start_date})`;
-    left.append(h, sub);
+    const timing = document.createElement("div");
+    timing.className = "habit-timing-line";
+    timing.textContent = formatHabitTimingLine(iv);
+    left.append(titleRow, sub, timing);
 
     const actions = document.createElement("div");
     actions.className = "row-inline";
@@ -2970,19 +3249,139 @@ function renderPlaybookTab(interventions) {
     top.append(left, actions);
 
     const deltaLine = document.createElement("div");
-    deltaLine.className = "row-between";
+    deltaLine.className = "habit-meta-row";
+    const deltaLeft = document.createElement("div");
+    deltaLeft.className = "row-inline";
     const deltaPill = document.createElement("span");
     deltaPill.className = `pill pill-wrap num ${iv.improving === true ? "pill-ok" : iv.improving === false ? "pill-warn" : ""}`;
+    const lagNote = Number(iv.outcome_lag_days || 0) >= 1 ? ` · +${iv.outcome_lag_days}d lag` : "";
     if (iv.baseline_avg !== null && iv.during_avg !== null) {
       const sign = iv.delta > 0 ? "+" : "";
-      deltaPill.textContent = `${iv.metric_label}: Baseline ${iv.baseline_avg} → During ${iv.during_avg} ${iv.metric_unit} (${sign}${iv.delta})`;
+      deltaPill.textContent = `${iv.metric_label}: Baseline ${iv.baseline_avg} → During ${iv.during_avg} ${iv.metric_unit} (${sign}${iv.delta}${lagNote})`;
     } else {
-      deltaPill.textContent = `${iv.metric_label}: Gathering baseline & trial data`;
+      deltaPill.textContent = `${iv.metric_label}: Gathering baseline & trial data${lagNote}`;
     }
-    deltaLine.append(deltaPill, buildDots7d(iv.recent_dots, iv.id));
+    const adhTxt = document.createElement("span");
+    adhTxt.className = "muted num";
+    adhTxt.style.fontSize = "0.78rem";
+    adhTxt.textContent = `7d: ${iv.adherence_7d_done}/${iv.adherence_7d_total}`;
+    deltaLeft.append(deltaPill, adhTxt);
+    deltaLine.append(deltaLeft, buildDots7d(iv.recent_dots, iv.id));
     card.append(top, deltaLine);
     testEl.append(card);
   }
+
+  // Ideas / Up Next Backlog Lane
+  if (ideasEl) {
+    if (!ideas.length) {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "No saved ideas yet. Add one manually or tap + Idea on any AI Advisor reply.";
+      ideasEl.append(p);
+    }
+    for (const iv of ideas) {
+      const card = document.createElement("div");
+      card.className = "idea-card";
+
+      const head = document.createElement("div");
+      head.className = "idea-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "idea-title-wrap";
+      const h = document.createElement("strong");
+      h.textContent = iv.title;
+      const metricPill = document.createElement("span");
+      metricPill.className = "pill";
+      metricPill.textContent = iv.metric_label || METRIC_LABELS[iv.target_metric] || iv.target_metric || "Sleep";
+      titleWrap.append(h, metricPill);
+
+      const trialDays = Math.max(3, Number(iv.planned_days || 14));
+      const actions = document.createElement("div");
+      actions.className = "row-inline";
+      const startBtn = document.createElement("button");
+      startBtn.type = "button";
+      startBtn.className = "btn btn-primary btn-sm";
+      startBtn.textContent = `Start ${trialDays}-Day Trial`;
+      startBtn.addEventListener("click", async () => {
+        startBtn.disabled = true;
+        try {
+          const today = localIsoDate();
+          await apiJson(`/api/interventions/${iv.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              status: "testing",
+              start_date: today,
+              planned_end_date: addIsoDays(today, trialDays),
+            }),
+          });
+          showToast(`Started ${trialDays}-day trial: "${iv.title}"`, { tone: "ok" });
+          await loadAllData();
+        } catch (err) {
+          startBtn.disabled = false;
+          showToast(`Could not start trial: ${err.message}`, { tone: "danger" });
+        }
+      });
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => openEditInterventionDialog(iv));
+
+      const remBtn = document.createElement("button");
+      remBtn.type = "button";
+      remBtn.className = "btn btn-ghost btn-sm text-danger";
+      remBtn.textContent = "Remove";
+      remBtn.addEventListener("click", () => {
+        const snapshot = iv;
+        scheduleUndoableDelete({
+          key: `intervention:${iv.id}`,
+          label: `idea "${iv.title}"`,
+          deleteUrl: `/api/interventions/${iv.id}`,
+          removeLocal: () => {
+            if (state.dashboard?.interventions) {
+              state.dashboard.interventions = state.dashboard.interventions.filter((x) => x.id !== iv.id);
+            }
+            renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
+          },
+          restoreLocal: () => {
+            if (state.dashboard?.interventions && !state.dashboard.interventions.some((x) => x.id === snapshot.id)) {
+              state.dashboard.interventions = [...state.dashboard.interventions, snapshot];
+            }
+            renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
+          },
+          onCommitted: () => loadAllData(),
+        });
+      });
+
+      actions.append(startBtn, editBtn, remBtn);
+      head.append(titleWrap, actions);
+      card.append(head);
+
+      if ((iv.rule_text || "").trim() && iv.rule_text.trim() !== iv.title.trim()) {
+        const ruleEl = document.createElement("div");
+        ruleEl.className = "idea-rule";
+        ruleEl.textContent = iv.rule_text.trim();
+        card.append(ruleEl);
+      }
+      if ((iv.hypothesis || "").trim()) {
+        const hypEl = document.createElement("div");
+        hypEl.className = "idea-hyp";
+        hypEl.textContent = iv.hypothesis.trim();
+        card.append(hypEl);
+      }
+      if (iv.auto_detect_rule || Number(iv.outcome_lag_days || 0) >= 1) {
+        const timingEl = document.createElement("div");
+        timingEl.className = "habit-timing-line";
+        timingEl.textContent = formatHabitTimingLine(iv);
+        card.append(timingEl);
+      }
+      ideasEl.append(card);
+    }
+  }
+
+  // Protocols & Guides Reference Section
+  renderProtocolsSection(protocols);
 
   if (!archived.length) {
     const p = document.createElement("p");
@@ -3049,14 +3448,14 @@ function renderPlaybookTab(interventions) {
           if (state.dashboard?.interventions) {
             state.dashboard.interventions = state.dashboard.interventions.filter((x) => x.id !== iv.id);
           }
-          renderPlaybookTab(state.dashboard?.interventions || []);
+          renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
           renderDailyPlaybook(state.dashboard?.interventions || []);
         },
         restoreLocal: () => {
           if (state.dashboard?.interventions && !state.dashboard.interventions.some((x) => x.id === snapshot.id)) {
             state.dashboard.interventions = [...state.dashboard.interventions, snapshot];
           }
-          renderPlaybookTab(state.dashboard?.interventions || []);
+          renderPlaybookTab(state.dashboard?.interventions || [], state.protocols || []);
           renderDailyPlaybook(state.dashboard?.interventions || []);
         },
         onCommitted: () => loadAllData(),
@@ -3066,6 +3465,128 @@ function renderPlaybookTab(interventions) {
     top.append(left, actions);
     row.append(top);
     archEl.append(row);
+  }
+}
+
+function renderProtocolsSection(protocols = []) {
+  const listEl = $("protocols-list");
+  if (!listEl) return;
+  listEl.replaceChildren();
+  const visible = (protocols || []).filter((p) => !pendingDeletes.has(`protocol:${p.id}`));
+  if (!visible.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No protocols saved yet. Add a situational guide manually or tap + Protocol on any AI Advisor reply.";
+    listEl.append(p);
+    return;
+  }
+
+  for (const proto of visible) {
+    const card = document.createElement("article");
+    card.className = "protocol-card";
+
+    const head = document.createElement("div");
+    head.className = "protocol-head";
+
+    const copy = document.createElement("div");
+    copy.className = "protocol-head-copy";
+    const title = document.createElement("strong");
+    title.className = "protocol-title";
+    title.textContent = proto.title;
+    copy.append(title);
+
+    if ((proto.when_to_use || "").trim()) {
+      const when = document.createElement("div");
+      when.className = "protocol-when";
+      const lbl = document.createElement("span");
+      lbl.className = "protocol-when-label";
+      lbl.textContent = "When to use: ";
+      when.append(lbl, document.createTextNode(proto.when_to_use.trim()));
+      copy.append(when);
+    }
+
+    const tags = Array.isArray(proto.tags) ? proto.tags.filter(Boolean) : [];
+    if (tags.length) {
+      const tagWrap = document.createElement("div");
+      tagWrap.className = "tag-list";
+      const ACRONYMS = { cbti: "CBT-I", bp: "BP", hrv: "HRV", rem: "REM", rhr: "RHR", na: "Na" };
+      for (const t of tags) {
+        const chip = document.createElement("span");
+        chip.className = "tag-chip";
+        const words = String(t).replaceAll("_", " ").trim().split(/\s+/);
+        chip.textContent = words
+          .map((w, idx) => {
+            const low = w.toLowerCase();
+            if (Object.hasOwn(ACRONYMS, low)) return ACRONYMS[low];
+            if (idx > 0 && (low === "of" || low === "and" || low === "the" || low === "to")) return low;
+            return low.charAt(0).toUpperCase() + low.slice(1);
+          })
+          .join(" ");
+        tagWrap.append(chip);
+      }
+      copy.append(tagWrap);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "row-inline";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openEditProtocolDialog(proto));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-sm text-danger";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+      const snapshot = proto;
+      scheduleUndoableDelete({
+        key: `protocol:${proto.id}`,
+        label: `"${proto.title}"`,
+        deleteUrl: `/api/protocols/${proto.id}`,
+        removeLocal: () => {
+          state.protocols = (state.protocols || []).filter((x) => x.id !== proto.id);
+          if (state.dashboard) state.dashboard.protocols = state.protocols;
+          renderProtocolsSection(state.protocols);
+        },
+        restoreLocal: () => {
+          if (!state.protocols.some((x) => x.id === snapshot.id)) {
+            state.protocols = [snapshot, ...state.protocols];
+          }
+          if (state.dashboard) state.dashboard.protocols = state.protocols;
+          renderProtocolsSection(state.protocols);
+        },
+        onCommitted: () => loadAllData(),
+      });
+    });
+    actions.append(editBtn, delBtn);
+    head.append(copy, actions);
+    card.append(head);
+
+    const bodyText = String(proto.body_md || "").trim();
+    if (bodyText) {
+      const isLong = bodyText.length > 900 || bodyText.split(/\r?\n/).length > 14;
+      if (isLong) {
+        const det = document.createElement("details");
+        det.className = "protocol-disclosure";
+        if (visible.length <= 2) det.open = true;
+        const sum = document.createElement("summary");
+        sum.textContent = "Protocol steps & notes";
+        const body = document.createElement("div");
+        body.className = "md-body protocol-body";
+        renderMarkdown(body, bodyText);
+        det.append(sum, body);
+        card.append(det);
+      } else {
+        const body = document.createElement("div");
+        body.className = "md-body protocol-body";
+        renderMarkdown(body, bodyText);
+        card.append(body);
+      }
+    }
+
+    listEl.append(card);
   }
 }
 
@@ -3149,6 +3670,16 @@ function openPrefilledInterventionDialog(corr) {
   $("if-metric").value = base.target_metric;
   $("if-dir").value = base.target_direction;
   $("if-auto").value = base.auto_detect_rule || "";
+  $("if-lag").value = String(
+    corr?.lag_days
+      ? Math.min(1, Number(corr.lag_days))
+      : inferOutcomeLagDaysClient({
+          target_metric: base.target_metric,
+          auto_detect_rule: base.auto_detect_rule || "",
+          title: base.title,
+          rule_text: base.rule_text,
+        }),
+  );
   $("if-days").value = String(base.duration_days || 14);
   $("if-days-wrap").hidden = false;
   $("if-edit-extras").hidden = true;
@@ -4486,6 +5017,10 @@ function applyInterventionQuickFill(rawText) {
     $("if-auto").value = parsed.auto_detect_rule;
     if (parsed.auto_detect_rule) touched.push($("if-auto"));
   }
+  if (parsed.outcome_lag_days !== undefined && $("if-lag")) {
+    $("if-lag").value = String(parsed.outcome_lag_days ? 1 : 0);
+    touched.push($("if-lag"));
+  }
   if (parsed.duration_days && !$("if-days-wrap").hidden) {
     $("if-days").value = String(parsed.duration_days);
     touched.push($("if-days"));
@@ -4564,6 +5099,7 @@ function openEditInterventionDialog(iv) {
   $("if-metric").value = iv.target_metric || "sleep_hours";
   $("if-dir").value = iv.target_direction || "higher";
   $("if-auto").value = iv.auto_detect_rule || "";
+  if ($("if-lag")) $("if-lag").value = String(Number(iv.outcome_lag_days || 0) >= 1 ? 1 : 0);
   $("if-days").value = iv.planned_days || 14;
   $("if-days-wrap").hidden = true;
   $("if-hyp").value = iv.hypothesis || "";
@@ -4571,6 +5107,74 @@ function openEditInterventionDialog(iv) {
   $("if-outcome").value = iv.outcome_notes || "";
   $("if-edit-extras").hidden = false;
   $("intervention-dialog").showModal();
+}
+
+function openNewProtocolDialog({ title = "", when_to_use = "", tags = "", body_md = "", source = "manual" } = {}) {
+  $("protocol-form").reset();
+  $("protocol-modal-title").textContent = "New Protocol / Guide";
+  $("pf-submit-btn").textContent = "Save Protocol";
+  $("pf-id").value = "";
+  $("pf-source").value = source || "manual";
+  $("pf-title").value = title || "";
+  $("pf-when").value = when_to_use || "";
+  $("pf-tags").value = Array.isArray(tags) ? tags.join(", ") : String(tags || "");
+  $("pf-body").value = body_md || "";
+  $("protocol-modal").showModal();
+  if (title || body_md) {
+    flashAutofilled([$("pf-title"), $("pf-body")]);
+  }
+}
+
+function openEditProtocolDialog(proto) {
+  $("protocol-form").reset();
+  $("protocol-modal-title").textContent = "Edit Protocol / Guide";
+  $("pf-submit-btn").textContent = "Save Changes";
+  $("pf-id").value = proto.id || "";
+  $("pf-source").value = proto.source || "manual";
+  $("pf-title").value = proto.title || "";
+  $("pf-when").value = proto.when_to_use || "";
+  $("pf-tags").value = Array.isArray(proto.tags) ? proto.tags.join(", ") : "";
+  $("pf-body").value = proto.body_md || "";
+  $("protocol-modal").showModal();
+}
+
+function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "", rawText = "" } = {}) {
+  $("intervention-form").reset();
+  if ($("if-quickfill")) $("if-quickfill").value = "";
+  setQuickFillStatus("if-quickfill-status", rawText ? "Prefilled from Advisor reply — review & save to Ideas / Up Next." : "");
+  $("int-dialog-title").textContent = "New Experiment Idea";
+  $("if-submit-btn").textContent = "Save Idea";
+  $("if-id").value = "";
+  $("if-days-wrap").hidden = false;
+  $("if-edit-extras").hidden = true;
+
+  const parsed = rawText ? parseInterventionQuickFill(title || rawText.slice(0, 220)) : null;
+  const finalTitle = title || parsed?.title || "";
+  const finalRule = rule_text || finalTitle;
+  const finalMetric = parsed?.target_metric || "sleep_hours";
+  const finalDir = parsed?.target_direction || (LOWER_IS_BETTER_METRICS.has(finalMetric) ? "lower" : "higher");
+  const finalAuto = parsed?.auto_detect_rule || "";
+  const finalLag = inferOutcomeLagDaysClient({
+    target_metric: finalMetric,
+    auto_detect_rule: finalAuto,
+    title: finalTitle,
+    rule_text: finalRule,
+    hypothesis: hypothesis || rawText.slice(0, 300),
+  });
+
+  $("if-title").value = finalTitle;
+  $("if-rule").value = finalRule;
+  $("if-status").value = "idea";
+  $("if-metric").value = finalMetric;
+  $("if-dir").value = finalDir;
+  $("if-auto").value = finalAuto;
+  if ($("if-lag")) $("if-lag").value = String(finalLag);
+  $("if-days").value = String(parsed?.duration_days || 14);
+  $("if-hyp").value = hypothesis || "";
+  $("intervention-dialog").showModal();
+  if (rawText) {
+    flashAutofilled([$("if-title"), $("if-rule"), $("if-status"), $("if-hyp")]);
+  }
 }
 
 function openEditMedDialog(med) {
@@ -4948,15 +5552,23 @@ async function loadThreadDetail(threadId) {
 function buildProposalPreview(pr) {
   const p = pr.payload || {};
   const rows = [];
-  if (pr.action === "start_experiment") {
+  if (pr.action === "start_experiment" || pr.action === "save_experiment_idea") {
+    if (pr.action === "save_experiment_idea") rows.push(["Destination", "Ideas / Up Next backlog"]);
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
     if (p.target_metric) {
       const metricName = METRIC_LABELS[p.target_metric] || p.target_metric.replaceAll("_", " ");
       rows.push(["Target", `${metricName} (${p.target_direction || "higher"} is better)`]);
     }
     if (p.duration_days) rows.push(["Trial", `${p.duration_days} days`]);
-    if (p.auto_detect_rule) rows.push(["Auto-detect", p.auto_detect_rule.replaceAll("_", " ")]);
+    if (p.auto_detect_rule) rows.push(["Auto-detect", AUTO_RULE_LABELS[p.auto_detect_rule] || p.auto_detect_rule.replaceAll("_", " ")]);
+    if (Number(p.outcome_lag_days || 0) >= 1) rows.push(["Timing", `Next-morning / overnight (+${p.outcome_lag_days}d lag)`]);
     if (p.hypothesis) rows.push(["Hypothesis", p.hypothesis]);
+  } else if (pr.action === "save_protocol") {
+    rows.push(["Destination", "Protocols & Guides"]);
+    if (p.when_to_use) rows.push(["When to use", p.when_to_use]);
+    if (Array.isArray(p.tags) && p.tags.length) rows.push(["Tags", p.tags.join(", ")]);
+    const bodyTxt = String(p.body_md || p.body || "").trim();
+    if (bodyTxt) rows.push(["Guide", bodyTxt.length > 180 ? `${bodyTxt.slice(0, 177).trimEnd()}…` : bodyTxt]);
   } else if (pr.action === "graduate_intervention" || pr.action === "update_intervention") {
     const targetIv = (state.dashboard?.interventions || []).find((i) => i.id === p.intervention_id);
     if (targetIv) rows.push(["Habit", targetIv.title]);
@@ -5195,6 +5807,48 @@ function renderAdvisorMessages() {
         }
       });
       actBar.append(copyBtn);
+
+      let capturedBubbleSelection = "";
+      const captureSelection = () => {
+        capturedBubbleSelection = getBubbleSelectedText(body);
+      };
+
+      const saveProtoBtn = document.createElement("button");
+      saveProtoBtn.type = "button";
+      saveProtoBtn.className = "chat-action-btn";
+      saveProtoBtn.textContent = "+ Protocol";
+      saveProtoBtn.title = "Save this reply (or highlighted text) to Protocols & Guides";
+      saveProtoBtn.addEventListener("pointerdown", captureSelection);
+      saveProtoBtn.addEventListener("click", () => {
+        const chosen = capturedBubbleSelection || getBubbleSelectedText(body) || cleanCopyText;
+        capturedBubbleSelection = "";
+        openNewProtocolDialog({
+          title: extractDefaultTitleFromMarkdown(chosen, "Saved Advisor Protocol"),
+          body_md: chosen,
+          source: "advisor_chat",
+        });
+      });
+
+      const saveIdeaBtn = document.createElement("button");
+      saveIdeaBtn.type = "button";
+      saveIdeaBtn.className = "chat-action-btn";
+      saveIdeaBtn.textContent = "+ Idea";
+      saveIdeaBtn.title = "Save this reply (or highlighted text) to Ideas / Up Next";
+      saveIdeaBtn.addEventListener("pointerdown", captureSelection);
+      saveIdeaBtn.addEventListener("click", () => {
+        const chosen = capturedBubbleSelection || getBubbleSelectedText(body) || cleanCopyText;
+        capturedBubbleSelection = "";
+        const defaultTitle = extractDefaultTitleFromMarkdown(chosen, "New Experiment Idea");
+        const cleanHyp = chosen.replace(/\s+/g, " ").trim().slice(0, 500);
+        openNewIdeaDialog({
+          title: defaultTitle,
+          rule_text: defaultTitle,
+          hypothesis: cleanHyp,
+          rawText: chosen,
+        });
+      });
+
+      actBar.append(saveProtoBtn, saveIdeaBtn);
 
       if (idx === lastAssistantIdx) {
         let prevUserText = "";
@@ -6055,11 +6709,25 @@ function wireEvents() {
       applyInterventionQuickFill($("if-quickfill")?.value || "");
     }
   });
+  const syncInferredLag = () => {
+    if ($("if-id").value || !$("if-lag")) return;
+    $("if-lag").value = String(
+      inferOutcomeLagDaysClient({
+        target_metric: $("if-metric").value,
+        auto_detect_rule: $("if-auto").value,
+        title: $("if-title").value,
+        rule_text: $("if-rule").value,
+        hypothesis: $("if-hyp").value,
+      }),
+    );
+  };
   $("if-metric")?.addEventListener("change", () => {
     if (!$("if-id").value) {
       $("if-dir").value = LOWER_IS_BETTER_METRICS.has($("if-metric").value) ? "lower" : "higher";
+      syncInferredLag();
     }
   });
+  $("if-auto")?.addEventListener("change", syncInferredLag);
   $("new-intervention-btn").addEventListener("click", () => {
     $("intervention-form").reset();
     if ($("if-quickfill")) $("if-quickfill").value = "";
@@ -6067,14 +6735,47 @@ function wireEvents() {
     $("int-dialog-title").textContent = "New Intervention";
     $("if-submit-btn").textContent = "Save Intervention";
     $("if-id").value = "";
+    if ($("if-lag")) $("if-lag").value = "0";
     $("if-days-wrap").hidden = false;
     $("if-edit-extras").hidden = true;
     $("intervention-dialog").showModal();
+  });
+  $("new-idea-btn")?.addEventListener("click", () => openNewIdeaDialog());
+  $("new-protocol-btn")?.addEventListener("click", () => openNewProtocolDialog());
+  $("protocol-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const editId = $("pf-id").value.trim();
+    const tags = $("pf-tags")
+      .value.split(",")
+      .map((t) => t.trim().toLowerCase().replaceAll(" ", "_"))
+      .filter(Boolean);
+    const payload = {
+      title: $("pf-title").value.trim(),
+      when_to_use: $("pf-when").value.trim(),
+      tags,
+      body_md: $("pf-body").value.trim(),
+    };
+    if (!editId) {
+      payload.source = $("pf-source").value.trim() || "manual";
+    }
+    try {
+      await apiJson(editId ? `/api/protocols/${editId}` : "/api/protocols", {
+        method: editId ? "PATCH" : "POST",
+        body: JSON.stringify(payload),
+      });
+      $("protocol-modal").close();
+      showToast(editId ? "Saved protocol changes" : "Saved to Protocols & Guides", { tone: "ok" });
+      await loadAllData();
+    } catch (err) {
+      showToast(`Could not save protocol: ${err.message}`, { tone: "danger" });
+    }
   });
   $("intervention-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("if-id").value.trim();
     const fd = new FormData(e.target);
+    const lagDays = Number(fd.get("outcome_lag_days") || 0);
+    const statusVal = String(fd.get("status") || "testing");
     try {
       if (editId) {
         await apiJson(`/api/interventions/${editId}`, {
@@ -6082,10 +6783,11 @@ function wireEvents() {
           body: JSON.stringify({
             title: String(fd.get("title") || "").trim(),
             rule_text: String(fd.get("rule_text") || "").trim(),
-            status: String(fd.get("status") || "testing"),
+            status: statusVal,
             target_metric: String(fd.get("target_metric") || "sleep_hours"),
             target_direction: String(fd.get("target_direction") || "higher"),
             auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
+            outcome_lag_days: lagDays,
             hypothesis: String(fd.get("hypothesis") || "").trim(),
             proven_effect_summary: String(fd.get("proven_effect_summary") || "").trim(),
             outcome_notes: String(fd.get("outcome_notes") || "").trim(),
@@ -6098,16 +6800,20 @@ function wireEvents() {
           body: JSON.stringify({
             title: String(fd.get("title") || "").trim(),
             rule_text: String(fd.get("rule_text") || "").trim(),
-            status: String(fd.get("status") || "testing"),
+            status: statusVal,
             target_metric: String(fd.get("target_metric") || "sleep_hours"),
             target_direction: String(fd.get("target_direction") || "higher"),
             auto_detect_rule: String(fd.get("auto_detect_rule") || ""),
+            outcome_lag_days: lagDays,
             duration_days: Number(fd.get("duration_days") || 14),
             hypothesis: String(fd.get("hypothesis") || "").trim(),
             start_date: localIsoDate(),
           }),
         });
-        showToast("Created habit / experiment", { tone: "ok" });
+        showToast(
+          statusVal === "idea" ? "Saved to Ideas / Up Next" : "Created habit / experiment",
+          { tone: "ok" },
+        );
       }
       $("intervention-dialog").close();
       await loadAllData();

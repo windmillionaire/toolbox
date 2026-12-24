@@ -89,6 +89,7 @@ def build_daily_series(
             "late_dinner": False,
             "dinner_after_1930": False,
             "high_sodium_tag": False,
+            "high_sodium_meal_count": 0,
             "active_min": 0.0,
             "walk_min": 0.0,
             "meal_count": 0,
@@ -159,6 +160,7 @@ def build_daily_series(
             rec["sodium_mg"] += float(m.get("sodium_mg") or 0)
             if "high_sodium" in tags:
                 rec["high_sodium_tag"] = True
+                rec["high_sodium_meal_count"] += 1
             if e.get("meal_slot") == "dinner" or mins_of_day >= 18 * 60:
                 if mins_of_day >= 20 * 60:
                     rec["late_dinner"] = True
@@ -228,7 +230,9 @@ def build_daily_series(
                 "protein_g": round(r["protein_g"], 1),
                 "fiber_g": round(r["fiber_g"], 1),
                 "sodium_mg": round(r["sodium_mg"]),
-                "high_sodium_day": bool(r["sodium_mg"] >= 2300 or r["high_sodium_tag"]),
+                "has_high_sodium_meal": bool(r["high_sodium_tag"]),
+                "high_sodium_meal_count": int(r["high_sodium_meal_count"]),
+                "high_sodium_day": bool(r["sodium_mg"] >= 2300 or (r["sodium_mg"] == 0 and r["high_sodium_tag"])),
                 "caffeine_mg": round(r["caffeine_mg"]),
                 "late_caffeine_13": r["late_caffeine_13"],
                 "late_caffeine_14": r["late_caffeine_14"],
@@ -247,32 +251,68 @@ def build_daily_series(
     return series
 
 
-def auto_detect_intervention_status(rule: str, day_rec: dict[str, Any]) -> str | None:
-    """Infer daily adherence ('done' / 'missed' / None) from Omni-Log & vitals."""
-    if not rule or not day_rec or not day_rec.get("has_any_log"):
+ABSENCE_AUTO_RULES = frozenset(
+    {
+        "no_alcohol",
+        "no_caffeine_after_13",
+        "no_caffeine_after_14",
+        "dinner_before_1930",
+        "sodium_under_2300",
+    }
+)
+
+
+def auto_detect_intervention_status(
+    rule: str, day_rec: dict[str, Any] | None, *, is_today: bool = False
+) -> str | None:
+    """Infer daily adherence ('done' / 'on_track' / 'missed' / None) from Omni-Log & vitals."""
+    if not rule or not day_rec:
+        return None
+    has_log = bool(day_rec.get("has_any_log"))
+    if not has_log and not (is_today and rule in ABSENCE_AUTO_RULES):
         return None
     if rule == "no_caffeine_after_13":
-        return "missed" if day_rec.get("late_caffeine_13") else "done"
+        if day_rec.get("late_caffeine_13"):
+            return "missed"
+        return "on_track" if is_today else "done"
     if rule == "no_caffeine_after_14":
-        return "missed" if day_rec.get("late_caffeine_14") else "done"
+        if day_rec.get("late_caffeine_14"):
+            return "missed"
+        return "on_track" if is_today else "done"
     if rule == "no_alcohol":
-        return "missed" if day_rec.get("had_alcohol") else "done"
+        if day_rec.get("had_alcohol"):
+            return "missed"
+        return "on_track" if is_today else "done"
     if rule == "walk_30m":
-        return "done" if (day_rec.get("walk_min") or 0) >= 25 else "missed"
+        if (day_rec.get("walk_min") or 0) >= 25:
+            return "done"
+        return None if is_today else "missed"
     if rule == "activity_30m":
-        return "done" if (day_rec.get("active_min") or 0) >= 25 else "missed"
+        if (day_rec.get("active_min") or 0) >= 25:
+            return "done"
+        return None if is_today else "missed"
     if rule == "dinner_before_1930":
+        if day_rec.get("dinner_after_1930"):
+            return "missed"
+        if is_today:
+            return "on_track"
         if day_rec.get("meal_count", 0) == 0:
             return None
-        return "missed" if day_rec.get("dinner_after_1930") else "done"
+        return "done"
     if rule == "protein_100g":
-        if day_rec.get("meal_count", 0) == 0:
+        if (day_rec.get("protein_g") or 0) >= 100:
+            return "done"
+        if is_today or day_rec.get("meal_count", 0) == 0:
             return None
-        return "done" if (day_rec.get("protein_g") or 0) >= 100 else "missed"
+        return "missed"
     if rule == "sodium_under_2300":
+        if day_rec.get("high_sodium_day"):
+            return "missed"
+        if is_today:
+            return "on_track"
         if day_rec.get("meal_count", 0) == 0:
             return None
-        return "missed" if day_rec.get("high_sodium_day") else "done"
+        return "done"
     if rule == "sleep_7h":
         sh = day_rec.get("sleep_hours")
         if sh is None:
@@ -477,18 +517,58 @@ def evaluate_interventions(
         meta = METRIC_META.get(metric_key, {"label": metric_key, "unit": "", "good_dir": "higher", "digits": 2})
         target_dir = item.get("target_direction") or meta["good_dir"]
         auto_rule = item.get("auto_detect_rule") or ""
+        lag = max(0, min(3, int(item.get("outcome_lag_days") or 0)))
         start_s = str(item.get("start_date") or today_str)[:10]
         try:
             start_dt = date.fromisoformat(start_s)
         except ValueError:
             start_dt = ref
         baseline_days = max(5, int(item.get("baseline_days") or 14))
+        planned_days = 14
+        if item.get("planned_end_date"):
+            try:
+                planned_days = max(1, (date.fromisoformat(item["planned_end_date"]) - start_dt).days)
+            except ValueError:
+                planned_days = 14
 
-        def _day_status(ds: str, _iid: str = iid, _rule: str = auto_rule) -> tuple[str | None, str]:
+        if status == "idea":
+            rec = dict(item)
+            rec.update(
+                {
+                    "metric_label": meta["label"],
+                    "metric_unit": meta["unit"],
+                    "outcome_lag_days": lag,
+                    "today_status": "idea",
+                    "today_source": "",
+                    "recent_dots": [],
+                    "adherence_7d_done": 0,
+                    "adherence_7d_total": 0,
+                    "adherence_30d_done": 0,
+                    "adherence_30d_total": 0,
+                    "streak_days": 0,
+                    "days_active": 0,
+                    "planned_days": planned_days,
+                    "baseline_avg": None,
+                    "baseline_n": 0,
+                    "during_avg": None,
+                    "during_n": 0,
+                    "delta": None,
+                    "improving": None,
+                    "regression_alert": None,
+                }
+            )
+            evaluated.append(rec)
+            continue
+
+        def _day_status(
+            ds: str, _iid: str = iid, _rule: str = auto_rule, _start: str = start_s
+        ) -> tuple[str | None, str]:
+            if ds < _start:
+                return "pre_start", ""
             man = manual_by_int.get(_iid, {}).get(ds)
             if man:
                 return str(man["status"]), str(man.get("source") or "manual")
-            auto = auto_detect_intervention_status(_rule, series_by_date.get(ds))
+            auto = auto_detect_intervention_status(_rule, series_by_date.get(ds), is_today=(ds == today_str))
             if auto:
                 return auto, "auto"
             return None, ""
@@ -523,15 +603,17 @@ def evaluate_interventions(
         streak = 0
         for k in range(60):
             ds = (ref - timedelta(days=k)).isoformat()
+            if ds < start_s:
+                break
             st, _ = _day_status(ds)
             if st == "done":
                 streak += 1
-            elif k == 0 and st is None:
+            elif k == 0 and st in (None, "on_track"):
                 continue
             else:
                 break
 
-        # Baseline vs. During experiment comparison
+        # Baseline vs. During experiment comparison (lag-aware: day D pairs with day D + lag)
         base_start = (start_dt - timedelta(days=baseline_days)).isoformat()
         base_end = (start_dt - timedelta(days=1)).isoformat()
         base_vals: list[float] = []
@@ -540,12 +622,25 @@ def evaluate_interventions(
         recent7_metric_vals: list[float] = []
         recent7_set = set(last7_days)
 
+        def _lagged_metric(ds: str, _lag: int = lag, _mkey: str = metric_key) -> float | None:
+            if _lag == 0:
+                target_ds = ds
+            else:
+                try:
+                    target_ds = (date.fromisoformat(ds) + timedelta(days=_lag)).isoformat()
+                except ValueError:
+                    return None
+            rec_t = series_by_date.get(target_ds)
+            if not rec_t:
+                return None
+            val = rec_t.get(_mkey)
+            return float(val) if val is not None else None
+
         for d in series:
             ds = d["date"]
-            val = d.get(metric_key)
-            if val is None:
+            fval = _lagged_metric(ds)
+            if fval is None:
                 continue
-            fval = float(val)
             if base_start <= ds <= base_end:
                 base_vals.append(fval)
             if ds >= start_s:
@@ -594,18 +689,13 @@ def evaluate_interventions(
                 regression_alerts.append(regression_alert)
 
         days_active = max(0, (ref - start_dt).days + 1)
-        planned_days = 14
-        if item.get("planned_end_date"):
-            try:
-                planned_days = max(1, (date.fromisoformat(item["planned_end_date"]) - start_dt).days)
-            except ValueError:
-                planned_days = 14
 
         rec = dict(item)
         rec.update(
             {
                 "metric_label": meta["label"],
                 "metric_unit": meta["unit"],
+                "outcome_lag_days": lag,
                 "today_status": today_status or "pending",
                 "today_source": today_source,
                 "recent_dots": recent_dots,
@@ -954,6 +1044,8 @@ def compute_dashboard(
             "today_fiber_g": today_rec.get("fiber_g", 0),
             "today_sodium_mg": today_rec.get("sodium_mg", 0),
             "today_high_sodium": bool(today_rec.get("high_sodium_day", False)),
+            "today_has_high_sodium_meal": bool(today_rec.get("has_high_sodium_meal", False)),
+            "today_high_sodium_meal_count": int(today_rec.get("high_sodium_meal_count") or 0),
             "today_active_min": today_rec.get("active_min", 0),
             "today_caffeine_mg": today_rec.get("caffeine_mg", 0),
             "today_late_caffeine_13": bool(today_rec.get("late_caffeine_13", False)),
@@ -961,6 +1053,7 @@ def compute_dashboard(
             "needs_review_count": needs_review_count,
             "playbook_count": sum(1 for i in eval_interventions if i["status"] == "playbook"),
             "testing_count": sum(1 for i in eval_interventions if i["status"] == "testing"),
+            "ideas_count": sum(1 for i in eval_interventions if i["status"] == "idea"),
             "regression_count": len(regression_alerts),
         },
         "urgent_bp": urgent_bp,

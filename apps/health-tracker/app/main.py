@@ -221,6 +221,7 @@ class InterventionCreateRequest(BaseModel):
     target_metric: str = "sleep_hours"
     target_direction: str = "higher"
     auto_detect_rule: str = ""
+    outcome_lag_days: int | None = Field(default=None, ge=0, le=3)
     start_date: str = ""
     planned_end_date: str = ""
     duration_days: int = Field(default=14, ge=3, le=180)
@@ -237,10 +238,26 @@ class InterventionUpdateRequest(BaseModel):
     target_metric: str | None = None
     target_direction: str | None = None
     auto_detect_rule: str | None = None
+    outcome_lag_days: int | None = Field(default=None, ge=0, le=3)
     start_date: str | None = None
     planned_end_date: str | None = None
     proven_effect_summary: str | None = None
     outcome_notes: str | None = None
+
+
+class ProtocolCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    when_to_use: str = Field(default="", max_length=240)
+    body_md: str = Field(default="", max_length=20000)
+    tags: list[str] = Field(default_factory=list)
+    source: str = Field(default="manual", max_length=40)
+
+
+class ProtocolUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    when_to_use: str | None = Field(default=None, max_length=240)
+    body_md: str | None = Field(default=None, max_length=20000)
+    tags: list[str] | None = None
 
 
 class InterventionCheckinRequest(BaseModel):
@@ -311,6 +328,7 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
     labs = db.list_labs(user_id, limit=300)
     interventions = db.list_interventions(user_id)
     checkins = db.list_intervention_checkins(user_id)
+    protocols = db.list_protocols(user_id)
 
     dashboard = compute_dashboard(
         profile=profile,
@@ -323,6 +341,7 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
         checkins=checkins,
         days=90,
     )
+    dashboard["protocols"] = protocols
     daily = build_daily_series(entries, vitals, med_events, days=180)
 
     # 1. health_daily.csv
@@ -427,6 +446,7 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
         json.dumps({"regimen": meds, "recent_med_events": med_events[:300], "labs": labs}, indent=2),
         encoding="utf-8",
     )
+    (ws / "protocols.json").write_text(json.dumps(protocols, indent=2), encoding="utf-8")
     (ws / "profile.json").write_text(json.dumps(profile, indent=2), encoding="utf-8")
     return ws, dashboard
 
@@ -678,6 +698,7 @@ def create_health_app(
             days=days,
         )
         dash["profile"] = profile
+        dash["protocols"] = db.list_protocols(uid)
         return dash
 
     @app.get("/api/doctor-summary")
@@ -734,6 +755,7 @@ def create_health_app(
                     "labs": db.list_labs(uid, limit=1000),
                     "interventions": db.list_interventions(uid),
                     "intervention_checkins": db.list_intervention_checkins(uid),
+                    "protocols": db.list_protocols(uid),
                     "weekly_reviews": db.list_weekly_reviews(uid, limit=100),
                 },
             }
@@ -1315,7 +1337,7 @@ def create_health_app(
         data = req.model_dump()
         start_s = data.get("start_date") or date.today().isoformat()
         data["start_date"] = start_s
-        if not data.get("planned_end_date") and data.get("status") == "testing":
+        if not data.get("planned_end_date") and data.get("status") in {"testing", "idea"}:
             data["planned_end_date"] = (
                 date.fromisoformat(start_s) + timedelta(days=int(data.get("duration_days") or 14))
             ).isoformat()
@@ -1379,6 +1401,37 @@ def create_health_app(
             updates["outcome_notes"] = req.outcome_notes.strip()
         updated = db.update_intervention(user["id"], intervention_id, updates)
         return {"ok": True, "intervention": updated}
+
+    # ── Saved Protocols & Reference Guides ────────────────────────────────────
+
+    @app.get("/api/protocols")
+    def list_protocols(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        return {"protocols": db.list_protocols(user["id"])}
+
+    @app.post("/api/protocols")
+    def create_protocol(
+        req: ProtocolCreateRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
+        return db.create_protocol(user["id"], req.model_dump())
+
+    @app.patch("/api/protocols/{protocol_id}")
+    def update_protocol(
+        protocol_id: str,
+        req: ProtocolUpdateRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        updated = db.update_protocol(user["id"], protocol_id, req.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Protocol not found.")
+        return updated
+
+    @app.delete("/api/protocols/{protocol_id}")
+    def delete_protocol(
+        protocol_id: str, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, bool]:
+        if not db.delete_protocol(user["id"], protocol_id):
+            raise HTTPException(status_code=404, detail="Protocol not found.")
+        return {"ok": True}
 
     # ── AI Health Advisor & Weekly Review ─────────────────────────────────────
 
@@ -1515,21 +1568,33 @@ def create_health_app(
         payload = prop.get("payload") or {}
         result: dict[str, Any] = {}
 
-        if action == "start_experiment":
+        if action in {"start_experiment", "save_experiment_idea"}:
             start_s = str(payload.get("start_date") or date.today().isoformat())[:10]
             dur = max(3, min(180, int(payload.get("duration_days") or 14)))
-            result["intervention"] = db.create_intervention(
+            iv_data: dict[str, Any] = {
+                "title": str(payload.get("title") or prop["title"]),
+                "rule_text": str(payload.get("rule_text") or payload.get("title") or prop["title"]),
+                "hypothesis": str(payload.get("hypothesis") or prop["summary"]),
+                "status": "idea" if action == "save_experiment_idea" else "testing",
+                "target_metric": str(payload.get("target_metric") or "sleep_hours"),
+                "target_direction": str(payload.get("target_direction") or "higher"),
+                "auto_detect_rule": str(payload.get("auto_detect_rule") or ""),
+                "start_date": start_s,
+                "planned_end_date": (date.fromisoformat(start_s) + timedelta(days=dur)).isoformat(),
+                "duration_days": dur,
+            }
+            if payload.get("outcome_lag_days") is not None and payload.get("outcome_lag_days") != "":
+                iv_data["outcome_lag_days"] = max(0, min(3, int(payload["outcome_lag_days"])))
+            result["intervention"] = db.create_intervention(uid, iv_data)
+        elif action == "save_protocol":
+            result["protocol"] = db.create_protocol(
                 uid,
                 {
                     "title": str(payload.get("title") or prop["title"]),
-                    "rule_text": str(payload.get("rule_text") or payload.get("title") or prop["title"]),
-                    "hypothesis": str(payload.get("hypothesis") or prop["summary"]),
-                    "status": "testing",
-                    "target_metric": str(payload.get("target_metric") or "sleep_hours"),
-                    "target_direction": str(payload.get("target_direction") or "higher"),
-                    "auto_detect_rule": str(payload.get("auto_detect_rule") or ""),
-                    "start_date": start_s,
-                    "planned_end_date": (date.fromisoformat(start_s) + timedelta(days=dur)).isoformat(),
+                    "when_to_use": str(payload.get("when_to_use") or prop["summary"]),
+                    "body_md": str(payload.get("body_md") or payload.get("body") or prop["summary"]),
+                    "tags": payload.get("tags") if payload.get("tags") is not None else [],
+                    "source": "advisor",
                 },
             )
         elif action == "graduate_intervention":
@@ -1550,9 +1615,15 @@ def create_health_app(
             iid = str(payload.get("intervention_id") or "")
             upd = {
                 k: payload[k]
-                for k in ("status", "outcome_notes", "proven_effect_summary", "rule_text")
+                for k in ("status", "outcome_notes", "proven_effect_summary", "rule_text", "outcome_lag_days")
                 if k in payload
             }
+            if upd.get("status") == "testing":
+                existing_iv = db.get_intervention(uid, iid)
+                if existing_iv and existing_iv.get("status") == "idea":
+                    today_s = date.today().isoformat()
+                    upd.setdefault("start_date", today_s)
+                    upd.setdefault("planned_end_date", (date.today() + timedelta(days=14)).isoformat())
             updated = db.update_intervention(uid, iid, upd)
             if not updated:
                 raise HTTPException(status_code=404, detail="Target intervention not found.")

@@ -1051,16 +1051,16 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v20 sync
-    assert '/static/styles.css?v=17"' in html
-    assert '/static/app.js?v=15"' in html
+    # Cache busting & SW v23 sync
+    assert '/static/styles.css?v=20"' in html
+    assert '/static/app.js?v=16"' in html
     assert 'from "./charts.js?v=4"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v20"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v23"' in sw_js
     for asset in (
-        '"/static/styles.css?v=17"',
+        '"/static/styles.css?v=20"',
         '"/static/markdown.js?v=3"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=15"',
+        '"/static/app.js?v=16"',
     ):
         assert asset in sw_js
 
@@ -1838,6 +1838,514 @@ assert.equal(formatStatusLabel("playbook"), "Habit");
     )
     res = subprocess.run(["node", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node badge helper check failed: {res.stderr}"
+
+
+def test_sodium_guardrail_high_sodium_day_fix(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from app.analytics import build_daily_series
+
+    ref = date(2026, 12, 24)
+    d_under = ref.isoformat()
+    d_over = (ref - timedelta(days=1)).isoformat()
+    d_unquant = (ref - timedelta(days=2)).isoformat()
+
+    entries = [
+        # 1,203mg total with one high_sodium-tagged sandwich -> MUST NOT be high_sodium_day!
+        {
+            "entry_type": "meal",
+            "local_date": d_under,
+            "occurred_at": f"{d_under}T08:15",
+            "title": "Oatmeal & berries",
+            "tags": ["whole_foods"],
+            "metrics": {"kcal": 320, "sodium_mg": 153},
+        },
+        {
+            "entry_type": "meal",
+            "local_date": d_under,
+            "occurred_at": f"{d_under}T12:30",
+            "title": "Turkey & cheese sandwich",
+            "tags": ["high_sodium", "lunch"],
+            "metrics": {"kcal": 580, "sodium_mg": 1050},
+        },
+        # 2,400mg total -> MUST be high_sodium_day
+        {
+            "entry_type": "meal",
+            "local_date": d_over,
+            "occurred_at": f"{d_over}T19:00",
+            "title": "Ramen bowl",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 900, "sodium_mg": 2400},
+        },
+        # 0mg logged + high_sodium tag -> MUST still flag high_sodium_day
+        {
+            "entry_type": "meal",
+            "local_date": d_unquant,
+            "occurred_at": f"{d_unquant}T13:00",
+            "title": "Salty takeout (unquantified)",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 700},
+        },
+    ]
+
+    series = {r["date"]: r for r in build_daily_series(entries, [], [], days=5, end_date=ref)}
+    assert series[d_under]["sodium_mg"] == 1203
+    assert series[d_under]["has_high_sodium_meal"] is True
+    assert series[d_under]["high_sodium_day"] is False
+
+    assert series[d_over]["sodium_mg"] == 2400
+    assert series[d_over]["has_high_sodium_meal"] is True
+    assert series[d_over]["high_sodium_day"] is True
+
+    assert series[d_unquant]["sodium_mg"] == 0
+    assert series[d_unquant]["has_high_sodium_meal"] is True
+    assert series[d_unquant]["high_sodium_day"] is True
+
+    # End-to-end API KPI check
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    today_s = date.today().isoformat()
+    client.post(
+        "/api/entries",
+        json={
+            "entry_type": "meal",
+            "title": "Turkey & cheese sandwich",
+            "local_date": today_s,
+            "occurred_at": f"{today_s}T12:20",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 540, "protein_g": 34, "sodium_mg": 1203},
+        },
+    )
+    kpis = client.get("/api/dashboard?days=14").json()["kpis"]
+    assert kpis["today_sodium_mg"] == 1203
+    assert kpis["today_high_sodium"] is False
+    assert kpis["today_has_high_sodium_meal"] is True
+    assert kpis["today_high_sodium_meal_count"] == 1
+
+    # Second high_sodium-tagged snack still under 1,725mg increments real count without flagging high_sodium_day
+    client.post(
+        "/api/entries",
+        json={
+            "entry_type": "meal",
+            "title": "Salted pretzels",
+            "local_date": today_s,
+            "occurred_at": f"{today_s}T15:30",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 180, "sodium_mg": 380},
+        },
+    )
+    kpis2 = client.get("/api/dashboard?days=14").json()["kpis"]
+    assert kpis2["today_sodium_mg"] == 1583
+    assert kpis2["today_high_sodium"] is False
+    assert kpis2["today_high_sodium_meal_count"] == 2
+
+    # Frontend regression guard: never trigger danger/Over limit solely from high_sodium tag when sod < 2300
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "sod >= 2300 || highSod" not in app_js
+    assert "today_has_high_sodium_meal" in app_js
+    assert "today_high_sodium_meal_count" in app_js
+
+
+def test_habits_on_track_pre_start_masking_and_positive_rules() -> None:
+    from datetime import date, timedelta
+
+    from app.analytics import build_daily_series, evaluate_interventions
+
+    ref = date(2026, 12, 24)
+    today_s = ref.isoformat()
+    yest_s = (ref - timedelta(days=1)).isoformat()
+    two_ago_s = (ref - timedelta(days=2)).isoformat()
+
+    entries = [
+        # Logs on past 2 days + today (no alcohol, walked 30m today)
+        {
+            "entry_type": "meal",
+            "local_date": two_ago_s,
+            "occurred_at": f"{two_ago_s}T12:00",
+            "title": "Lunch",
+            "tags": [],
+            "metrics": {"kcal": 500, "sodium_mg": 600},
+        },
+        {
+            "entry_type": "meal",
+            "local_date": yest_s,
+            "occurred_at": f"{yest_s}T12:00",
+            "title": "Lunch",
+            "tags": [],
+            "metrics": {"kcal": 500, "sodium_mg": 600},
+        },
+        {
+            "entry_type": "meal",
+            "local_date": today_s,
+            "occurred_at": f"{today_s}T12:00",
+            "title": "Turkey sandwich",
+            "tags": ["high_sodium"],
+            "metrics": {"kcal": 540, "sodium_mg": 1203},
+        },
+        {
+            "entry_type": "activity",
+            "local_date": today_s,
+            "occurred_at": f"{today_s}T07:30",
+            "title": "Morning brisk walk",
+            "tags": ["walking"],
+            "metrics": {"duration_min": 30},
+        },
+    ]
+    series = build_daily_series(entries, [], [], days=14, end_date=ref)
+
+    # 1. Brand-new Day 1 absence rule (no_alcohol) -> today is on_track, pre-start days are pre_start, 7d is 0/0!
+    iv_day1 = {
+        "id": "int_day1",
+        "title": "No alcohol + 10-min brain dump",
+        "rule_text": "Skip alcohol and write 10-min pre-bed brain dump",
+        "status": "testing",
+        "target_metric": "sleep_hours",
+        "target_direction": "higher",
+        "auto_detect_rule": "no_alcohol",
+        "outcome_lag_days": 1,
+        "start_date": today_s,
+        "planned_end_date": (ref + timedelta(days=14)).isoformat(),
+        "baseline_days": 14,
+    }
+    # 2. Multi-day absence rule started 2 days ago -> past days finalize as done, today is on_track -> 7d is 2/2
+    iv_multi = {
+        "id": "int_multi",
+        "title": "No alcohol (multi-day)",
+        "rule_text": "Alcohol-free evenings",
+        "status": "playbook",
+        "target_metric": "sleep_hours",
+        "target_direction": "higher",
+        "auto_detect_rule": "no_alcohol",
+        "outcome_lag_days": 1,
+        "start_date": two_ago_s,
+        "planned_end_date": (ref + timedelta(days=12)).isoformat(),
+        "baseline_days": 14,
+    }
+    # 3. Positive threshold rule (walk_30m) started today -> immediately auto-marks done once 30m walk logged!
+    iv_walk = {
+        "id": "int_walk",
+        "title": "30-min walk",
+        "rule_text": "Walk 30 minutes daily",
+        "status": "testing",
+        "target_metric": "bp_systolic",
+        "target_direction": "lower",
+        "auto_detect_rule": "walk_30m",
+        "outcome_lag_days": 1,
+        "start_date": today_s,
+        "planned_end_date": (ref + timedelta(days=14)).isoformat(),
+        "baseline_days": 14,
+    }
+
+    ev_list, _ = evaluate_interventions([iv_day1, iv_multi, iv_walk], [], series, today=ref)
+    by_id = {x["id"]: x for x in ev_list}
+
+    d1 = by_id["int_day1"]
+    assert d1["today_status"] == "on_track"
+    assert d1["today_source"] == "auto"
+    assert d1["adherence_7d_done"] == 0
+    assert d1["adherence_7d_total"] == 0
+    assert [dot["status"] for dot in d1["recent_dots"]] == [
+        "pre_start",
+        "pre_start",
+        "pre_start",
+        "pre_start",
+        "pre_start",
+        "pre_start",
+        "on_track",
+    ]
+
+    # Manual "done" check-in overrides today's on_track -> 1/1
+    ev_override, _ = evaluate_interventions(
+        [iv_day1],
+        [{"intervention_id": "int_day1", "local_date": today_s, "status": "done", "source": "manual"}],
+        series,
+        today=ref,
+    )
+    assert ev_override[0]["today_status"] == "done"
+    assert ev_override[0]["today_source"] == "manual"
+    assert ev_override[0]["adherence_7d_done"] == 1
+    assert ev_override[0]["adherence_7d_total"] == 1
+
+    # Past days finalize as "done" while today stays "on_track" and streak stays intact at 2
+    dm = by_id["int_multi"]
+    assert dm["today_status"] == "on_track"
+    assert dm["adherence_7d_done"] == 2
+    assert dm["adherence_7d_total"] == 2
+    assert dm["streak_days"] == 2
+    assert dm["recent_dots"][-3]["status"] == "done"
+    assert dm["recent_dots"][-2]["status"] == "done"
+    assert dm["recent_dots"][-1]["status"] == "on_track"
+
+    # Positive rule auto-marks done immediately today
+    dw = by_id["int_walk"]
+    assert dw["today_status"] == "done"
+    assert dw["today_source"] == "auto"
+    assert dw["adherence_7d_done"] == 1
+    assert dw["adherence_7d_total"] == 1
+
+    # Frontend guard: clicking an auto-missed past dot overrides to 'done' (not no-op 'clear')
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    dots_fn = app_js[app_js.index("function buildDots7d(") : app_js.index("function buildTodayStatusBadge(")]
+    assert 'd.source === "auto"' in dots_fn
+    assert '? "done"' in dots_fn
+
+
+def test_outcome_lag_days_pairing_and_inference(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from app.analytics import build_daily_series, evaluate_interventions
+    from app.db import infer_outcome_lag_days
+
+    assert infer_outcome_lag_days(target_metric="sleep_hours", auto_detect_rule="no_alcohol") == 1
+    assert infer_outcome_lag_days(target_metric="sleep_quality", title="Pre-bed 10-min brain dump") == 1
+    assert infer_outcome_lag_days(target_metric="bp_systolic", auto_detect_rule="sodium_under_2300") == 1
+    assert infer_outcome_lag_days(target_metric="energy", title="Morning sunlight walk") == 0
+
+    # Construct 12 days ending 2026-12-24; experiment starts 2026-12-20 (baseline_days=5 -> Dec 15..19).
+    # With outcome_lag_days=1:
+    # - Baseline habit days Dec 15..19 pair with outcomes on Dec 16..20 (all 6.0h -> baseline_avg = 6.0).
+    #   Crucially, Dec 20 morning sleep (6.0h, from night of Dec 19) is in BASELINE, NOT during!
+    # - During habit days Dec 20..23 pair with outcomes on Dec 21..24 (all 7.5h -> during_avg = 7.5, delta = +1.5).
+    ref = date(2026, 12, 24)
+    start_s = "2026-12-20"
+    vitals = []
+    for offset in range(11, -1, -1):
+        ds = (ref - timedelta(days=offset)).isoformat()
+        hrs = 6.0 if ds <= start_s else 7.5
+        vitals.append({"vital_type": "sleep", "local_date": ds, "recorded_at": f"{ds}T07:00", "sleep_hours": hrs})
+    series = build_daily_series([], vitals, [], days=14, end_date=ref)
+
+    iv = {
+        "id": "int_lag",
+        "title": "No alcohol before bed",
+        "rule_text": "No alcohol",
+        "status": "testing",
+        "target_metric": "sleep_hours",
+        "target_direction": "higher",
+        "auto_detect_rule": "",
+        "outcome_lag_days": 1,
+        "start_date": start_s,
+        "planned_end_date": "2027-01-03",
+        "baseline_days": 5,
+    }
+    ev_list, _ = evaluate_interventions([iv], [], series, today=ref)
+    ev = ev_list[0]
+    assert ev["outcome_lag_days"] == 1
+    assert ev["baseline_avg"] == 6.0
+    assert ev["baseline_n"] == 5
+    assert ev["during_avg"] == 7.5
+    assert ev["during_n"] == 4
+    assert ev["delta"] == 1.5
+    assert ev["improving"] is True
+
+    # Same-day (lag=0) would have pulled Dec 20's 6.0h into during_avg (averaging 6.0 + 4*7.5 = 7.2)
+    iv_same = {**iv, "id": "int_same", "outcome_lag_days": 0}
+    ev_same = evaluate_interventions([iv_same], [], series, today=ref)[0][0]
+    assert ev_same["during_avg"] == 7.2
+
+    # API auto-infers outcome_lag_days=1 when omitted on sleep evening habit
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    created = client.post(
+        "/api/interventions",
+        json={
+            "title": "No alcohol + brain dump",
+            "rule_text": "No alcohol and 10-min pre-bed brain dump",
+            "status": "testing",
+            "target_metric": "sleep_hours",
+            "auto_detect_rule": "no_alcohol",
+        },
+    ).json()
+    assert created["outcome_lag_days"] == 1
+
+
+def test_ideas_backlog_and_protocols_crud_proposals_and_legacy_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.db import Database
+    from app.prompts import build_advisor_prompt
+
+    # 1. Backwards-compatible migration from a legacy DB lacking outcome_lag_days & protocols table
+    legacy_db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy_db_path)
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL DEFAULT '',
+            picture TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'member',
+            created_at TEXT NOT NULL, last_login_at TEXT NOT NULL
+        );
+        CREATE TABLE interventions (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, rule_text TEXT NOT NULL,
+            hypothesis TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'testing',
+            target_metric TEXT NOT NULL DEFAULT 'sleep_hours', target_direction TEXT NOT NULL DEFAULT 'higher',
+            auto_detect_rule TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL,
+            planned_end_date TEXT NOT NULL DEFAULT '', graduated_at TEXT NOT NULL DEFAULT '',
+            archived_at TEXT NOT NULL DEFAULT '', baseline_days INTEGER NOT NULL DEFAULT 14,
+            proven_effect_summary TEXT NOT NULL DEFAULT '', outcome_notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        INSERT INTO users VALUES ('usr_legacy', 'legacy@example.com', 'Legacy', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO interventions (id, user_id, title, rule_text, status, start_date, created_at, updated_at)
+        VALUES ('int_old', 'usr_legacy', 'Old Walk', 'Walk 20m', 'testing', '2026-01-01', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = Database(legacy_db_path)
+    old_iv = migrated.get_intervention("usr_legacy", "int_old")
+    assert old_iv is not None and old_iv["outcome_lag_days"] == 0
+    assert migrated.list_protocols("usr_legacy") == []
+    p_mig = migrated.create_protocol("usr_legacy", {"title": "Migrated Protocol", "body_md": "Step 1"})
+    assert p_mig["title"] == "Migrated Protocol"
+
+    # 2. Full API flow: Ideas / Up Next, Start 14-Day Trial, Protocols CRUD, Proposals, Export & Workspace
+    advisor_reply = (
+        "Here is a 2:30 AM wake-up toolkit and a future experiment idea to queue up.\n\n"
+        "```health-proposal\n"
+        '{"action":"save_experiment_idea","title":"Queue idea: Morning bright light 15m",'
+        '"summary":"Test morning outdoor light once current sleep trial wraps.",'
+        '"payload":{"title":"Morning bright light 15 min","rule_text":"Get 15 min outdoor light within 30 min of waking",'
+        '"hypothesis":"Anchors circadian rhythm to prevent 2:30 AM wakeups.","target_metric":"sleep_quality",'
+        '"target_direction":"higher","outcome_lag_days":1,"duration_days":14}}\n'
+        "```\n"
+        "```health-proposal\n"
+        '{"action":"save_protocol","title":"Save 2:30 AM Circuit Breaker Protocol",'
+        '"summary":"CBT-I stimulus control checklist for middle-of-the-night awakenings.",'
+        '"payload":{"title":"2:30 AM Circuit Breaker Protocol (CBT-I)",'
+        '"when_to_use":"Wide awake >20 min in the middle of the night",'
+        '"body_md":"1. **Do not check the clock.**\\n2. Leave bed after ~20 min to a dim chair.\\n3. Read a dull paper book until drowsy.",'
+        '"tags":["sleep","cbti","middle_of_night"]}}\n'
+        "```"
+    )
+    runner = FakeRunner(advisor_text=advisor_reply)
+    cfg = make_settings(tmp_path)
+    app = create_health_app(cfg, runner=runner)
+    client = TestClient(app)
+    other = TestClient(app)
+    _login(client, "admin@example.com")
+    _login(other, "member@example.com")
+
+    # Chat creates both save_experiment_idea and save_protocol proposals
+    th = client.post("/api/advisor/threads", json={"title": "2:30 AM wakeups"}).json()
+    chat_r = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "What do I do when I wake at 2:30 AM?"})
+    assert chat_r.status_code == 200
+    detail = client.get(f"/api/advisor/threads/{th['id']}").json()
+    assert [p["action"] for p in detail["proposals"]] == ["save_experiment_idea", "save_protocol"]
+
+    for pr in detail["proposals"]:
+        ap = client.post(f"/api/advisor/proposals/{pr['id']}/apply")
+        assert ap.status_code == 200, ap.text
+        assert ap.json()["proposal"]["status"] == "applied"
+
+    dash = client.get("/api/dashboard?days=30").json()
+    ideas = [i for i in dash["interventions"] if i["status"] == "idea"]
+    assert len(ideas) == 1
+    idea = ideas[0]
+    assert idea["title"] == "Morning bright light 15 min"
+    assert idea["days_active"] == 0
+    assert idea["recent_dots"] == []
+    assert idea["regression_alert"] is None
+    assert dash["kpis"]["ideas_count"] == 1
+
+    # Start 14-Day Trial transition on the saved idea
+    started = client.patch(
+        f"/api/interventions/{idea['id']}",
+        json={"status": "testing", "start_date": "2026-12-24", "planned_end_date": "2027-01-07"},
+    )
+    assert started.status_code == 200
+    assert started.json()["status"] == "testing"
+
+    # Promoting an older Idea -> Testing via Edit modal (PATCH status='testing' without start_date) resets start_date to today!
+    from datetime import date, timedelta
+
+    old_start = (date.today() - timedelta(days=30)).isoformat()
+    old_end = (date.today() - timedelta(days=9)).isoformat()  # 21-day planned length
+    stale_idea = client.post(
+        "/api/interventions",
+        json={
+            "title": "Stale Backlog Idea",
+            "rule_text": "Test fresh start date on promotion",
+            "status": "idea",
+            "start_date": old_start,
+            "planned_end_date": old_end,
+        },
+    ).json()
+    promoted = client.patch(f"/api/interventions/{stale_idea['id']}", json={"status": "testing"}).json()
+    today_iso = date.today().isoformat()
+    assert promoted["status"] == "testing"
+    assert promoted["start_date"] == today_iso
+    assert promoted["planned_end_date"] == (date.today() + timedelta(days=21)).isoformat()
+    dash_promoted = client.get("/api/dashboard?days=30").json()
+    eval_promoted = next(i for i in dash_promoted["interventions"] if i["id"] == stale_idea["id"])
+    assert eval_promoted["days_active"] == 1
+    assert eval_promoted["planned_days"] == 21
+    # Clean up stale_idea so downstream counts stay exact
+    assert client.delete(f"/api/interventions/{stale_idea['id']}").status_code == 200
+
+    # Protocols CRUD + per-user isolation
+    protos = client.get("/api/protocols").json()["protocols"]
+    assert len(protos) == 1
+    proto = protos[0]
+    assert proto["title"] == "2:30 AM Circuit Breaker Protocol (CBT-I)"
+    assert proto["tags"] == ["sleep", "cbti", "middle_of_night"]
+    assert proto["source"] == "advisor"
+    assert len(dash["protocols"]) == 1
+
+    # Member cannot read or delete admin's protocol
+    assert other.get("/api/protocols").json()["protocols"] == []
+    assert other.delete(f"/api/protocols/{proto['id']}").status_code == 404
+
+    # PATCH & manual POST protocol
+    upd_p = client.patch(
+        f"/api/protocols/{proto['id']}",
+        json={"when_to_use": "Awake >20 min at 2–4 AM", "tags": ["sleep", "cbti"]},
+    )
+    assert upd_p.status_code == 200
+    assert upd_p.json()["when_to_use"] == "Awake >20 min at 2–4 AM"
+    assert upd_p.json()["tags"] == ["sleep", "cbti"]
+
+    manual_p = client.post(
+        "/api/protocols",
+        json={"title": "Travel Recovery Checklist", "when_to_use": "Flight days", "body_md": "- Hydrate\n- Walk 20m"},
+    )
+    assert manual_p.status_code == 200
+    assert client.delete(f"/api/protocols/{manual_p.json()['id']}").status_code == 200
+
+    # Export JSON includes protocols
+    exp = client.get("/api/export?format=json").json()
+    assert len(exp["data"]["protocols"]) == 1
+    assert exp["data"]["protocols"][0]["id"] == proto["id"]
+
+    # Create a new idea so Advisor snapshot & workspace export contain BOTH ideas and protocols
+    client.post(
+        "/api/interventions",
+        json={"title": "Magnesium 30m earlier", "rule_text": "Take Mg at 9:30 PM", "status": "idea"},
+    )
+    chat2 = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Check my saved ideas & protocols"})
+    assert chat2.status_code == 200
+    ws_dir = runner.turn_calls[-1]["workspace_dir"]
+    proto_ws = json.loads((ws_dir / "protocols.json").read_text(encoding="utf-8"))
+    assert len(proto_ws) == 1 and proto_ws[0]["title"] == "2:30 AM Circuit Breaker Protocol (CBT-I)"
+
+    dash_now = client.get("/api/dashboard?days=30").json()
+    prompt_txt = build_advisor_prompt(
+        user_message="Review my backlog",
+        profile=dash_now["profile"],
+        dashboard=dash_now,
+        is_followup=False,
+    )
+    assert "### Saved Experiment Ideas (Up Next)" in prompt_txt
+    assert "Magnesium 30m earlier" in prompt_txt
+    assert "### Saved Protocols & Reference Guides" in prompt_txt
+    assert "2:30 AM Circuit Breaker Protocol (CBT-I)" in prompt_txt
+    assert "/workspace/protocols.json" in prompt_txt
+    assert "save_experiment_idea" in prompt_txt
+    assert "save_protocol" in prompt_txt
+
 
 
 

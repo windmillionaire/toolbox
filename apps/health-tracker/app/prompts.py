@@ -297,7 +297,9 @@ def build_advisor_prompt(
     kpis = dashboard.get("kpis") or {}
     playbook = [i for i in (dashboard.get("interventions") or []) if i["status"] == "playbook"]
     testing = [i for i in (dashboard.get("interventions") or []) if i["status"] == "testing"]
+    ideas = [i for i in (dashboard.get("interventions") or []) if i["status"] == "idea"]
     archived = [i for i in (dashboard.get("interventions") or []) if i["status"] in {"archived", "paused"}]
+    protocols = dashboard.get("protocols") or []
     regressions = dashboard.get("regression_alerts") or []
     corrs = dashboard.get("correlations") or []
 
@@ -307,9 +309,21 @@ def build_advisor_prompt(
     ) or "- None yet."
 
     testing_lines = "\n".join(
-        f"- [{i['id']}] **{i['title']}** (since {i['start_date']}, target {i['metric_label']}: baseline={i['baseline_avg']} vs during={i['during_avg']}, delta={i['delta']} {i['metric_unit']}, 7d={i['adherence_7d_done']}/{i['adherence_7d_total']})"
+        f"- [{i['id']}] **{i['title']}** (since {i['start_date']}, target {i['metric_label']}{' +1d lag' if i.get('outcome_lag_days') else ''}: baseline={i['baseline_avg']} vs during={i['during_avg']}, delta={i['delta']} {i['metric_unit']}, 7d={i['adherence_7d_done']}/{i['adherence_7d_total']})"
         for i in testing
     ) or "- None currently testing."
+
+    ideas_lines = "\n".join(
+        f"- [{i['id']}] **{i['title']}** (target {i['metric_label']}; rule: {i.get('rule_text') or 'saved idea'})"
+        for i in ideas
+    ) or "- None queued yet."
+
+    protocols_lines = "\n".join(
+        f"- [{p['id']}] **{p['title']}**"
+        + (f" — _When to use:_ {p['when_to_use']}" if p.get("when_to_use") else "")
+        + (f" [{', '.join(p['tags'])}]" if p.get("tags") else "")
+        for p in protocols[:20]
+    ) or "- None saved yet."
 
     archived_lines = "\n".join(
         f"- [{i['id']}] **{i['title']}** ({i['status']}): {i.get('outcome_notes') or i.get('proven_effect_summary') or 'stopped'}"
@@ -323,21 +337,25 @@ def build_advisor_prompt(
 - `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol, active/walk minutes, energy/mood/stress)
 - `/workspace/health_entries.csv` (individual meals, activities, caffeine, alcohol, symptoms with timestamps & tags)
 - `/workspace/vitals.csv` (raw weight, BP, sleep, subjective check-in records)
-- `/workspace/interventions.json` (Playbook habits, running experiments, archived trials, and daily check-ins)
+- `/workspace/interventions.json` (Playbook habits, running experiments, saved experiment ideas, archived trials, and daily check-ins)
+- `/workspace/protocols.json` (user's saved situational Protocols & Reference Guides in Markdown)
 - `/workspace/meds_and_labs.json` (active & historical medications/supplements and bloodwork lab results)
 - `/workspace/profile.json` (goals, targets, Health Notes, and queued doctor questions)
 
 ## Clinical & Analytical Guardrails
 1. **Use real data:** When asked about sleep, weight, BP, or correlations, run a quick Python script over `/workspace/health_daily.csv` and `/workspace/health_entries.csv` to compute actual averages, lag effects, and before/after splits. Cite sample sizes (`n=...`) and distinguish solid patterns from noisy small-sample hints.
 2. **Lifestyle-first & safe medical framing:** Focus recommendations on evidence-based diet, sleep, exercise, timing, and habit interventions. **Never** tell the user to stop or change a prescription medication dose on their own — instead frame medication/lab observations as concrete **"questions to bring to your doctor"** (and offer an `add_doctor_question` proposal). If you see BP readings `≥180/120`, highlight them clearly as warranting prompt clinical evaluation.
-3. **Respect the Intervention Playbook:**
+3. **Respect the Intervention Playbook & Backlog:**
    - Celebrate and protect what's already in **Active Playbook ("What Works")**.
    - Call out any **Regression / Drift Alerts** gently and constructively.
    - **Never re-suggest** an intervention already listed in **Tried & Archived** unless the user explicitly asks to re-test it!
-   - When proposing a concrete new experiment (or graduating a winning one), emit a 1-click proposal block so the user can apply it straight from the chat!
+   - Check **Saved Experiment Ideas (Up Next)** so you avoid duplicating queued ideas and can suggest promoting a queued idea when ready.
+   - When proposing a primary new experiment (or graduating a winning one), emit a 1-click `start_experiment` / `graduate_intervention` proposal block.
+   - When offering **secondary experiment ideas** the user shouldn't activate all at once, proactively emit `save_experiment_idea` proposal card(s) so they can queue them in `Ideas / Up Next` without cluttering Today's checklist.
+   - When giving **multi-step situational advice** (such as a 2:30 AM CBT-I wake-up protocol, travel/illness recovery checklist, or pre-bed wind-down guide), proactively emit a `save_protocol` proposal card so the user can save it cleanly to `Protocols & Guides` in 1 click!
 
 ## 1-Click Proposal Format
-Whenever you recommend creating an experiment, graduating a winning experiment to the Playbook, updating Health Notes, or adding a Doctor Question, include a fenced `health-proposal` JSON block at the end of your reply:
+Whenever you recommend creating an experiment, saving a backlog idea, saving a situational protocol/guide, graduating a winning experiment to the Playbook, updating Health Notes, or adding a Doctor Question, include a fenced `health-proposal` JSON block at the end of your reply:
 ```health-proposal
 {
   "action": "start_experiment",
@@ -350,14 +368,17 @@ Whenever you recommend creating an experiment, graduating a winning experiment t
     "target_metric": "sleep_hours",
     "target_direction": "higher",
     "auto_detect_rule": "dinner_before_1930",
+    "outcome_lag_days": 1,
     "duration_days": 14
   }
 }
 ```
 Allowed `action` values and payload keys:
-- `start_experiment`: `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`energy`|`mood`|`stress`|`active_min`), `target_direction` (`higher`|`lower`), `auto_detect_rule` (`""`|`no_caffeine_after_13`|`no_caffeine_after_14`|`no_alcohol`|`walk_30m`|`activity_30m`|`dinner_before_1930`|`protein_100g`|`sodium_under_2300`|`sleep_7h`), `duration_days`
+- `start_experiment`: `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`energy`|`mood`|`stress`|`active_min`), `target_direction` (`higher`|`lower`), `auto_detect_rule` (`""`|`no_caffeine_after_13`|`no_caffeine_after_14`|`no_alcohol`|`walk_30m`|`activity_30m`|`dinner_before_1930`|`protein_100g`|`sodium_under_2300`|`sleep_7h`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`
+- `save_experiment_idea`: saves a backlog experiment idea to **Ideas / Up Next** without adding it to Today's checklist yet (`title`, `rule_text`, `hypothesis`, `target_metric`, `target_direction`, `auto_detect_rule`, `outcome_lag_days`, `duration_days`)
+- `save_protocol`: saves a reference card to **Protocols & Guides** (`title`, `when_to_use`, `body_md`, `tags`)
 - `graduate_intervention`: `intervention_id`, `proven_effect_summary`, `outcome_notes`
-- `update_intervention`: `intervention_id`, `status` (`testing`|`playbook`|`paused`|`archived`), `outcome_notes`
+- `update_intervention`: `intervention_id`, `status` (`testing`|`playbook`|`idea`|`paused`|`archived`), `outcome_notes`
 - `add_doctor_question`: `question`
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `notes`
@@ -383,6 +404,12 @@ Allowed `action` values and payload keys:
 ### Running Experiments (Testing Now)
 {testing_lines}
 
+### Saved Experiment Ideas (Up Next)
+{ideas_lines}
+
+### Saved Protocols & Reference Guides
+{protocols_lines}
+
 ### Tried & Archived (Do Not Blindly Re-Suggest)
 {archived_lines}
 
@@ -401,7 +428,7 @@ def build_weekly_review_prompt(*, profile: dict[str, Any], dashboard: dict[str, 
             "1. **Key Trends** (weight, BP, sleep, activity, ballpark nutrition/caffeine/alcohol)\n"
             "2. **Playbook & Regression Check** (celebrate consistent proven habits, highlight any slipping habit and its metric impact)\n"
             "3. **Active Experiment Check** (baseline vs. current delta — note if ready to graduate or adjust)\n"
-            "4. **One Focus for Next Week** (concrete, sustainable next step — emit a `health-proposal` card if an experiment or graduation makes sense).\n"
+            "4. **One Focus for Next Week** (concrete, sustainable next step — consider promoting an item from Saved Experiment Ideas if ready, and emit a `health-proposal` card when an experiment, idea, protocol, or graduation makes sense).\n"
             "Run Python on `/workspace/health_daily.csv` so every number is exact."
         ),
         profile=profile,
@@ -416,6 +443,8 @@ def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]
         return "", []
     allowed_actions = {
         "start_experiment",
+        "save_experiment_idea",
+        "save_protocol",
         "graduate_intervention",
         "update_intervention",
         "add_doctor_question",

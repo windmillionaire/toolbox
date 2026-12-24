@@ -45,6 +45,8 @@ Companion to `toolbox-hosting` (infrastructure/auth/allowlists). Always check mo
   @media (pointer: fine) { :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) { font-size: 0.9375rem; } }
   ```
   - **Pitfall:** Never use `font: inherit` on inputs/textareas (resets `font-size` to `0.9375rem`) or set unconditional `<1rem` font sizes outside `@media (pointer: fine)` — both break iOS Safari `1rem` anti-zoom; use `font-family: inherit; line-height: inherit;` instead. Use `font-variant-numeric: tabular-nums` (`.num`) on figures and timers.
+  - **Touch targets without visual bloat:** Never apply `min-block-size: var(--target-size)` (`44px`) directly to thin progress/allocation bars (`12–14px`) or compact inline chips — keep their sleek visual height and expand touch hit areas invisibly via `position: relative;` + `::after { content: ""; position: absolute; inset-block: -12px; inset-inline: -4px; }`.
+  - **Square `.btn-icon` / close `✕` buttons:** Standardize icon/close buttons across all apps as quiet squares: `min-inline-size: max(30px, var(--target-size)); min-block-size: max(30px, var(--target-size)); padding: 0; display: inline-grid; place-items: center; line-height: 1; font-weight: 400; font-size: 0.9rem; color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: var(--radius-sm); text-box: normal; flex-shrink: 0;` (hover `color: var(--text); background: var(--surface-2);`). Never let `text-box: trim-both` or `.btn` `padding-block` rules stretch `.btn-icon` into a tall pill.
 
 ### Editorial Badge & Pill Contract (`text-box: trim-both cap alphabetic`)
 
@@ -59,7 +61,7 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
    - **Surface:** Restrained soft tint (`color-mix(in srgb, var(--<tok>) 12%, var(--surface))` bg, `color-mix(in srgb, var(--<tok>) 32%, var(--border))` border, `var(--<tok>)` ink). Reserve solid `--accent`/`--accent-fg` fills for active filter buttons or urgent alert counters.
 3. **Type C — Compact Numeric Counter** (`.tab-badge`, `.count-pill` — strictly 1–3 digit counts on tabs/buttons):
    - **Geometry:** The **only** badge that uses `border-radius: 999px`: `font-size: 0.7rem`, `font-weight: 700`, `font-variant-numeric: tabular-nums`, `min-width: 1.25rem`, `padding: 0.12rem 0.4rem` (`padding-block: 0.22rem` with `text-box: trim-both cap alphabetic`).
-- **When NOT to use a badge:** Secondary descriptors or tag lists (e.g., `walking · cardio`, timestamps, metadata) belong in **quiet muted inline text** (`0.78rem`, `var(--muted)`, ` · ` separated), not wrapped in bordered capsules. Keep table row action cells `flex-wrap: nowrap; white-space: nowrap;` so buttons (`PDF`, `Edit`, `×`) never stack vertically.
+- **When NOT to use a badge & descender safety:** Secondary descriptors or tag lists (e.g., `walking · cardio`, timestamps, metadata) belong in **quiet muted inline text** (`0.78rem`, `var(--muted)`, ` · ` separated), not wrapped in bordered capsules. Never pair `text-box: trim-both cap alphabetic` with `overflow: hidden` / `text-overflow: ellipsis` on truncated text spans (chops `g`/`y`/`p`/`q` descenders — keep `text-box: normal` there). Keep table row action cells `flex-wrap: nowrap; white-space: nowrap;` so buttons (`PDF`, `Edit`, `×`) never stack vertically.
 
 ### Editorial Jewel Accent Registry
 
@@ -98,10 +100,10 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
 ## 3. AI Advisor & 3-Pane Split-Pane Standard
 
 ### Group A — Wider Left AI Advisor (`focus`, `health`, `portfolio`, `spending`)
-- **Shell & Grid:** `.app-shell` uses `height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden;`. `.workspace-layout` uses `--advisor-width: clamp(460px, 38vw, 640px)` and `grid-template-columns: var(--advisor-width) 6px minmax(0, 1fr)`. Give `.workspace-main` `container: main-pane / inline-size; overflow-y: auto;`.
-- **Resizer (`#advisor-resizer`):** `6px` `.pane-resizer` (`role="separator" aria-orientation="vertical" tabindex="0"`), pointer drag (`setPointerCapture` + `pointercancel`), `dblclick` reset, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`End`. Clamp drag width to `[340, max(460, min(floor(0.72 * W), W - 360))]`. Persist `<app>.advisorWidthPx` & `<app>.advisorOpen`.
-- **Shortcuts & mobile:** Toggle via `Cmd/Ctrl+.` or outside-input `a`. At `<=960px`, default closed and render `#advisor-pane` as a `position: fixed; z-index: 40;` left overlay drawer with `#advisor-scrim` (`z-index: 39`) and `Esc` dismiss.
-- **Pitfall guards:**
+- **Shell & Grid:** `.app-shell` uses `height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden;`. `.workspace-layout` uses `--advisor-width: clamp(460px, 38vw, 640px)` and `grid-template-columns: var(--advisor-width) 1px minmax(0, 1fr)`. Omit `border-right` on desktop `.advisor-pane` so the `1px` resizer track renders as a single hairline with zero top-border notch (keep `border-right: 1px solid var(--border)` inside `@media (max-width: 960px)` where `#advisor-pane` is an overlay drawer and `#advisor-resizer` is hidden). Give `.workspace-main` `container: main-pane / inline-size; overflow-y: auto;`.
+- **Resizer (`#advisor-resizer`):** `1px` `.pane-resizer` hairline track (`inline-size: 1px; z-index: 15; background: var(--border);` — above sticky `.tabs-bar` `z-index: 10`, below `.topbar` `z-index: 20–30` and `.drawer-scrim` `z-index: 39`) with a `9px` invisible `::before` hit target (`inset-inline: -4px`) and a centered `3px` `::after` accent highlight (`inset-inline: -1px; pointer-events: none;`) on `:hover` / `:focus-visible` / `.dragging` (`role="separator" aria-orientation="vertical" tabindex="0"`), pointer drag (`setPointerCapture` + `pointercancel`), `dblclick` reset, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`End`. Clamp drag width to `[340, max(460, min(floor(0.72 * W), W - 360))]`. Persist `<app>.advisorWidthPx` & `<app>.advisorOpen`.
+- **Shortcuts, z-index ladder & mobile:** Toggle via `Cmd/Ctrl+.` or outside-input `a`. Keep one consistent z-index ladder across all apps: `tabs-bar: 10` < `pane-resizer: 15` < `topbar: 20–30` < `drawer-scrim: 39` < overlay `#advisor-pane`/`#sidebar: 40`. At `<=960px`, default closed and render `#advisor-pane` as a full-height fixed left overlay (`position: fixed; inset-block: 0; inset-inline-start: 0; height: 100dvh; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); z-index: 40;`) with `#advisor-scrim` (`z-index: 39`) and `Esc` dismiss so `.topbar` never buries the header and the composer never clips off-screen.
+- **Pitfall guards & mobile chrome budget:**
   ```css
   /* REQUIRED: never use 0px 0px minmax(0, 1fr) when #advisor-pane & #advisor-resizer are display:none! */
   .workspace-layout.advisor-collapsed { grid-template-columns: minmax(0, 1fr); }
@@ -109,16 +111,17 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
   .workspace-layout.advisor-collapsed > #advisor-resizer { display: none; }
   ```
   - Dedupe async thread loaders with an in-flight promise (`_advisorThreadsInFlight`) so `openAdvisorWithPrompt()` + drawer `onOpen()` never race and spawn duplicate initial threads.
-  - `.tabs-bar` and all direct children of flex-column `.main-pane` MUST set `flex-shrink: 0` (plus `position: sticky; top: 0; z-index: 10;` on `.tabs-bar`) so `overflow-x: auto` tabs never flex-crush into a scrollbar sliver on tall panels.
+  - `.tabs-bar` and all direct children of flex-column `.main-pane` MUST set `flex-shrink: 0` (plus `position: sticky; top: 0; z-index: 10;` on `.tabs-bar`) so `overflow-x: auto` tabs never flex-crush into a scrollbar sliver on tall panels. When using edge-fade masks on sticky tabs, wrap `.tabs-bar` in a solid-backed `.tabs-bar-wrap` (`background: var(--surface)`) so scrolled cards don't bleed through faded edges, and center active mobile tabs with `scrollIntoView({ inline: "center" })`.
+  - **Mobile overflow & chrome rules:** Guard grid/flex containers with `minmax(0, 1fr)` / `minmax(min(Xpx, 100%), 1fr)`, `min-inline-size: 0` on children, and `max-inline-size: 100%` on `<select>`/`<input>`. Cap dedicated mobile topbars to 1 compact row (~55px) with secondary actions in a `popover="auto"` `⋯` menu. Never set **both** `scroll-padding-top` (on the scroll container) and `scroll-margin-top` (on anchor targets) for the same sticky header — they stack and double-offset jump links.
 
 ### Group B — 3-Pane Studio (`study`, `travel`)
-- **Grid & controls:** `[260px #sidebar] [chat pane] [6px #pane-resizer] [right pane]`. Persist `<app>.sidebarCollapsed` (`Cmd/Ctrl+B`) & `<app>.chatPanePct` (`32–68`; Study `50`, Travel `42`). At `<=1180px`, `#sidebar` becomes a fixed left overlay drawer with scrim & `Esc`. Auto-collapse empty right panes (`.artifact-collapsed`) with a header reopen button.
+- **Grid & controls:** `[260px #sidebar] [chat pane] [1px #pane-resizer] [right pane]`, using the same `1px` hairline track + `9px` `::before` invisible hit target (`inset-inline: -4px`) + `3px` `::after` hover/focus/drag accent highlight (`z-index: 15`, below `.topbar` `z-index: 20`, `#drawer-scrim` `z-index: 39`, and mobile `#sidebar` `z-index: 40`) with no redundant adjacent `border-right`/`border-left` next to `#pane-resizer`. Persist `<app>.sidebarCollapsed` (`Cmd/Ctrl+B`) & `<app>.chatPanePct` (`32–68`; Study `50`, Travel `42`). At `<=1180px`, `#sidebar` becomes a fixed left overlay drawer with scrim & `Esc`. Auto-collapse empty right panes (`.artifact-collapsed`) with a header reopen button.
 - **Pitfall guards:**
   ```css
   /* REQUIRED: when #sidebar is display:none OR position:fixed (<=1180px), drop the 1st track to 3 columns! */
-  .workspace.sidebar-collapsed { grid-template-columns: minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100)) 6px minmax(260px, 1fr); }
+  .workspace.sidebar-collapsed { grid-template-columns: minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100)) 1px minmax(260px, 1fr); }
   @media (max-width: 1180px) {
-    .workspace, .workspace.sidebar-collapsed { grid-template-columns: minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100)) 6px minmax(260px, 1fr); }
+    .workspace, .workspace.sidebar-collapsed { grid-template-columns: minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100)) 1px minmax(260px, 1fr); }
   }
   ```
   On mobile views where `#sidebar` renders inline (`position: static; z-index: 1`), close the scrim inside `setMobileView()` and no-op `#sidebar-toggle-btn` / `Cmd/Ctrl+B` so `#drawer-scrim` (`z-index: 39`) cannot cover the static sidebar.
@@ -138,14 +141,14 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
 ## 5. Dialogs, Undo Safety, Navigation & Shortcuts
 
 - **Zero native popups:** Never use `window.confirm()`, `window.prompt()`, or `window.alert()`.
-- **Confirmation modal (`<dialog id="confirm-dialog" closedby="any">`):** Open with `showModal()`, `autofocus` on Cancel, `overscroll-behavior: contain` on `:modal`/`::backdrop`, reset `dialog.returnValue = ""` on close, Safari backdrop-click fallback when `!("closedBy" in HTMLDialogElement.prototype)`.
+- **Confirmation & form modals (`<dialog id="confirm-dialog" closedby="any">`):** Open with `showModal()`, `autofocus` on Cancel, `overscroll-behavior: contain` on `:modal`/`::backdrop`, reset `dialog.returnValue = ""` on close, Safari backdrop-click fallback when `!("closedBy" in HTMLDialogElement.prototype)`. Give tall form dialogs a flex-column layout (`max-height: min(90dvh, 720px)`) with scrollable `.modal-body` and pinned `.modal-foot` so Submit/Cancel stay visible on short viewports and mobile.
 - **5-second Undo toasts (`popover="manual"`):** Pause on hover/focus, defer while `dialog:modal` is open, `keepalive: true` on deferred `DELETE`, snapshot & clear `pendingDeletes` **before** dismissing toast and flush before logout/topic switch.
 - **URL hash persistence & shortcuts:** Use `URLSearchParams` in `location.hash`, pass `{ resetDefaults: true }` on `hashchange`, and guard every global `keydown` handler with `if (appShell?.hidden) return;` and `if (document.querySelector("dialog:modal")) return;`.
 
 ## 6. Charts, Responsive Tables, Multimodal Capture, Export & PWA
 
-- **Interactive charts:** WCAG 1.4.13 hover, touch tap-toggle (`if (lastPointerType === "touch") return;` on focus), and keyboard popovers; measure width & clamp pixels instead of `% + translateX(-50%)`.
-- **Responsive tables:** `.table-wrapper` (`container-type: inline-size`, sticky `thead`/`tbody th`) + `.stackable` `td[data-label]` card morphing (never self-query `@container`).
+- **Interactive charts & swatch labels:** WCAG 1.4.13 hover, touch tap-toggle (`if (lastPointerType === "touch") return;` on focus), and keyboard popovers; measure width & clamp pixels instead of `% + translateX(-50%)`. Reserve explicit right padding (`padR`) on SVG charts for rightmost date labels and average-line callouts (never overlap the last bar), use rounded ticks (`niceBarMax` / integer ticks on 1–5 rating scales), and paint goal labels with a surface halo above data lines. Always group `.swatch` + label text inside an `inline-flex; align-items: flex-start; gap: 0.4rem; min-inline-size: 0;` wrapper (with `.swatch { flex-shrink: 0; margin-top: 0.24rem; }`) so swatches never strand alone above wrapped multi-line titles or float between lines.
+- **Responsive tables:** `.table-wrapper` (`container-type: inline-size`, sticky `thead`/`tbody th`) + `.stackable` `td[data-label]` card morphing (never self-query `@container`). Scope uppercase/muted/`nowrap` table-header rules strictly to **`thead th`** (never bare `th`, which breaks `<th scope="row">`). Inside `@container` `.stackable` mobile card rules, explicitly reset `tbody th` (and `tbody th.num`) to `min-width: 0; max-width: none; text-align: left;` so stacked card header bands span 100% width cleanly.
 - **Multimodal capture & export:** Pillow/HEIC→PNG/JPEG with EXIF transpose, user-scoped `GET /api/export?format=json`, `@media print` rules.
 - **Wake-Portal-aware offline PWA:** Serve `/sw.js` & `/manifest.json`, treat `opaqueredirect` / `530` / `>=500` / `0` as sleeping host, queue writes in IndexedDB (`offline_queue.js`), purge caches + queue on Sign Out.
 
@@ -161,4 +164,4 @@ Run all checks inside any modified app before finishing:
 for f in app/static/*.js; do node --check "$f"; done
 .venv/bin/pytest -v   # must include tests/test_autofill_hygiene.py
 ```
-Plus verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, and zero personal domains/emails/project IDs/secrets in tracked files.
+Plus verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, zero personal domains/emails/project IDs/secrets in tracked files, and for substantial UI changes run an isolated Playwright visual sweep (`1440×900` desktop + `390×844` touch mobile, light & dark, synthetic sample data via `*_DEV_BYPASS_EMAIL`) verifying `0` console/page errors and `0` horizontal overflows (`scrollWidth <= clientWidth`).

@@ -89,17 +89,17 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v25" in sw_text
-    assert "spending-tracker-data-v25" in sw_text
+    assert "spending-tracker-shell-v27" in sw_text
+    assert "spending-tracker-data-v27" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
     for asset in (
-        "/static/styles.css?v=25",
-        "/static/markdown.js?v=25",
-        "/static/charts.js?v=25",
-        "/static/offline_queue.js?v=25",
-        "/static/app.js?v=25",
+        "/static/styles.css?v=27",
+        "/static/markdown.js?v=27",
+        "/static/charts.js?v=27",
+        "/static/offline_queue.js?v=27",
+        "/static/app.js?v=27",
     ):
         assert asset in sw_text
 
@@ -244,13 +244,13 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=25 with zero stale ?v=24, ?v=23, ?v=22, ?v=21, ?v=20, or ?v=19
-    for stale in ("?v=19", "?v=20", "?v=21", "?v=22", "?v=23", "?v=24"):
+    # Cache-bust bumped cleanly to ?v=27 with zero stale ?v=26, ?v=25, ?v=24, ?v=23, ?v=22, ?v=21, ?v=20, or ?v=19
+    for stale in ("?v=19", "?v=20", "?v=21", "?v=22", "?v=23", "?v=24", "?v=25", "?v=26"):
         assert stale not in html
         assert stale not in js
         assert stale not in sw
-    assert "/static/styles.css?v=25" in html
-    assert "/static/app.js?v=25" in html
+    assert "/static/styles.css?v=27" in html
+    assert "/static/app.js?v=27" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html

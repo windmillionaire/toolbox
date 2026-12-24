@@ -1282,8 +1282,8 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     # Stage 3+ asset version & UI smoke check
     idx = client.get("/")
     assert idx.status_code == 200
-    assert "/static/styles.css?v=7" in idx.text
-    assert "/static/app.js?v=7" in idx.text
+    assert "/static/styles.css?v=8" in idx.text
+    assert "/static/app.js?v=8" in idx.text
     assert 'id="composer" class="composer" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
     assert 'id="sidebar-test-mastery"' in idx.text

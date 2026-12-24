@@ -9,7 +9,7 @@
   <title>Spending Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=25">
+  <link rel="stylesheet" href="/static/styles.css?v=27">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -764,7 +764,7 @@
           </div>
           <p id="inspect-rows-sub" class="muted">Exact uncategorized rows in this group — edits save immediately.</p>
         </div>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <div id="inspect-merchant-stats" class="inspect-stats-strip" hidden></div>
       <div tabindex="0" role="region" aria-label="Exact matching transactions" class="table-wrapper cat-review-wrapper">
@@ -796,7 +796,7 @@
       <input id="acc-id-input" type="hidden" value="">
       <div class="dialog-head">
         <h2 id="account-dialog-title">Add Account</h2>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <div class="stack-form">
         <label class="field">
@@ -845,7 +845,7 @@
       <input id="cat-id-input" type="hidden" value="">
       <div class="dialog-head">
         <h2 id="category-dialog-title">Add Category</h2>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <div class="stack-form">
         <label class="field">
@@ -879,7 +879,7 @@
       <input id="delete-cat-id-input" type="hidden" value="">
       <div class="dialog-head">
         <h2 id="delete-cat-title">Delete Category</h2>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <p id="delete-cat-body" class="muted" style="margin-bottom:0.85rem;"></p>
       <label class="field">
@@ -901,7 +901,7 @@
       <input id="rule-id-input" type="hidden" value="">
       <div class="dialog-head">
         <h2 id="rule-dialog-title">Add Merchant Rule</h2>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <div class="stack-form">
         <label class="field">
@@ -955,7 +955,7 @@
     <form id="transaction-form" method="dialog" autocomplete="off">
       <div class="dialog-head">
         <h2 id="tx-dialog-title">Add Manual Transaction</h2>
-        <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close dialog">✕</button>
       </div>
       <div class="stack-form">
         <div class="tx-quick-capture">
@@ -1055,6 +1055,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=25"></script>
+  <script type="module" src="/static/app.js?v=27"></script>
 </body>
 </html>

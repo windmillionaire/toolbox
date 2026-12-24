@@ -1,12 +1,12 @@
-import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=11";
-import { renderMarkdown } from "/static/markdown.js?v=11";
+import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=13";
+import { renderMarkdown } from "/static/markdown.js?v=13";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=11";
+} from "/static/offline_queue.js?v=13";
 
 const $ = (id) => document.getElementById(id);
 

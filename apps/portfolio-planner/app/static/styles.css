@@ -500,7 +500,19 @@ button.badge:hover:not(:disabled) {
   padding: 0;
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
+  line-height: 1;
+  font-weight: 400;
+  font-size: 0.9rem;
+  color: var(--muted);
+  background: transparent;
   border-radius: var(--radius-sm);
+  text-box: normal;
+}
+
+.btn-icon:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .swatch {
@@ -951,7 +963,7 @@ kbd {
   --advisor-width: clamp(460px, 38vw, 640px);
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: var(--advisor-width) 6px minmax(0, 1fr);
+  grid-template-columns: var(--advisor-width) 1px minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
 }
@@ -1393,6 +1405,7 @@ label.row-inline:has(> input[type="radio"]) > input[type="radio"] {
   display: flex;
   height: 14px;
   min-block-size: 14px;
+  margin-bottom: 0.75rem;
   border-radius: 999px;
   overflow: hidden;
   background: var(--surface-2);
@@ -1438,11 +1451,15 @@ label.row-inline:has(> input[type="radio"]) > input[type="radio"] {
 
 .tax-legend-label {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.4rem;
   min-width: 0;
   flex-wrap: nowrap;
   line-height: 1.25;
+}
+
+.tax-legend-label .swatch {
+  margin-top: 0.24rem;
 }
 
 .tax-legend-btn {
@@ -2147,7 +2164,6 @@ dialog.dialog-wide {
 
 /* AI Advisor Left Split-Pane & Accessible Drag Resizer */
 .advisor-pane {
-  border-right: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
@@ -2159,9 +2175,10 @@ dialog.dialog-wide {
 
 .pane-resizer {
   position: relative;
-  inline-size: 6px;
+  inline-size: 1px;
+  z-index: 15;
   cursor: col-resize;
-  background: transparent;
+  background: var(--border);
   touch-action: none;
   user-select: none;
 }
@@ -2170,16 +2187,24 @@ dialog.dialog-wide {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline: 2px;
-  background: var(--border);
-  transition: background-color 120ms ease, inset-inline 120ms ease;
+  inset-inline: -4px;
+  background: transparent;
 }
 
-.pane-resizer:hover::before,
-.pane-resizer:focus-visible::before,
-.pane-resizer.dragging::before {
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -1px;
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer.dragging::after {
   background: var(--accent);
-  inset-inline: 1px;
 }
 
 @media (max-width: 960px) {

@@ -7,8 +7,8 @@ import {
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=8";
-import { renderMarkdown } from "./markdown.js?v=8";
+} from "./charts.js?v=10";
+import { renderMarkdown } from "./markdown.js?v=10";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 

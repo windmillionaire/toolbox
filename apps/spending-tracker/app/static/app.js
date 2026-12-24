@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=25";
-import { renderMarkdown } from "/static/markdown.js?v=25";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=27";
+import { renderMarkdown } from "/static/markdown.js?v=27";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=25";
+} from "/static/offline_queue.js?v=27";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 

@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=7";
+import { renderMarkdown } from "/static/markdown.js?v=8";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -524,7 +524,7 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
     const calcPctFromPointer = (clientX) => {
       const wsRect = ws.getBoundingClientRect();
       const sidebarW = isTablet() || ws.classList.contains("sidebar-collapsed") ? 0 : 260;
-      const avail = Math.max(1, wsRect.width - sidebarW - 6);
+      const avail = Math.max(1, wsRect.width - sidebarW - 1);
       return ((clientX - wsRect.left - sidebarW) / avail) * 100;
     };
 

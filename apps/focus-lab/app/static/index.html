@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=11">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -108,7 +108,7 @@
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-secondary btn-compact">+ New</button>
-            <button type="button" id="chat-close-btn" class="btn btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
+            <button type="button" id="chat-close-btn" class="btn btn-icon icon-btn" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
           </div>
         </div>
 
@@ -779,7 +779,7 @@
         <h2 id="verdict-dialog-title">Review experiment</h2>
         <p id="verdict-exp-name" class="muted tiny"></p>
       </div>
-      <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
     </div>
     <form id="verdict-form" class="modal-body" autocomplete="off">
       <div id="verdict-stats-box" class="sub-panel"></div>
@@ -839,7 +839,7 @@
   <dialog id="custom-exp-dialog" class="modal-dialog" closedby="any" aria-labelledby="custom-exp-title">
     <div class="modal-head">
       <h2 id="custom-exp-title">Custom experiment</h2>
-      <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
     </div>
     <form id="custom-exp-form" class="modal-body" autocomplete="off">
       <div class="field-row">
@@ -918,7 +918,7 @@
   <dialog id="edit-pulse-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-pulse-title">
     <div class="modal-head">
       <h2 id="edit-pulse-title">Edit entry</h2>
-      <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
     </div>
     <form id="edit-pulse-form" class="modal-body" autocomplete="off">
       <div class="two-col compact-two-col">
@@ -1042,7 +1042,7 @@
   <dialog id="edit-med-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-med-title">
     <div class="modal-head">
       <h2 id="edit-med-title">Edit medication</h2>
-      <button type="button" class="btn btn-icon dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
     </div>
     <form id="edit-med-form" class="modal-body" autocomplete="off">
       <div class="two-col compact-two-col">
@@ -1152,6 +1152,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=11"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

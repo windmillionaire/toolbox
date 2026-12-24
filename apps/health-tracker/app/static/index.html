@@ -11,7 +11,7 @@
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=17">
+  <link rel="stylesheet" href="/static/styles.css?v=20">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -119,7 +119,7 @@
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New</button>
-            <button type="button" id="chat-close-btn" class="btn btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
+            <button type="button" id="chat-close-btn" class="btn btn-icon icon-btn" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
           </div>
         </div>
 
@@ -303,7 +303,7 @@
               <div class="row-between card-head">
                 <div>
                   <h3>Daily Habits</h3>
-                  <p class="muted" style="font-size:0.82rem;">1-tap check-offs + auto-detection from your logs</p>
+                  <p class="muted" style="font-size:0.82rem;">1-tap check-offs + auto-detection · Tap any day to check off</p>
                 </div>
                 <button type="button" class="btn btn-ghost btn-sm" data-jump-tab="playbook">Manage</button>
               </div>
@@ -406,7 +406,7 @@
           <div class="card">
             <div class="row-between">
               <h3>Proven</h3>
-              <span class="muted" style="font-size:0.82rem;">Protected by automatic Regression Watch</span>
+              <span class="muted" style="font-size:0.82rem;">Protected by automatic Regression Watch · Tap any day to check off</span>
             </div>
             <div id="playbook-active-list" class="stack-md"></div>
           </div>
@@ -414,9 +414,31 @@
           <div class="card">
             <div class="row-between">
               <h3>Active</h3>
-              <span class="muted" style="font-size:0.82rem;">Baseline vs. During-Experiment deltas</span>
+              <span class="muted" style="font-size:0.82rem;">Baseline vs. During-Experiment deltas · Tap any day to check off</span>
             </div>
             <div id="playbook-testing-list" class="stack-md"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between card-head">
+              <div>
+                <h3>Ideas / Up Next</h3>
+                <p class="muted" style="font-size:0.82rem;">Saved ideas to test next — kept out of Today's checklist until you start them</p>
+              </div>
+              <button type="button" id="new-idea-btn" class="btn btn-sm">+ Add Idea</button>
+            </div>
+            <div id="playbook-ideas-list" class="stack-md"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between card-head">
+              <div>
+                <h3>Protocols &amp; Guides</h3>
+                <p class="muted" style="font-size:0.82rem;">Situational toolkits &amp; saved advice — pull up whenever you need them</p>
+              </div>
+              <button type="button" id="new-protocol-btn" class="btn btn-primary btn-sm">+ New Protocol</button>
+            </div>
+            <div id="protocols-list" class="stack-md"></div>
           </div>
 
           <div class="card">
@@ -662,7 +684,7 @@
     <form id="entry-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="entry-dialog-title" class="dialog-title">Edit Entry</h1>
-        <button type="button" class="btn btn-icon" data-close-dialog="entry-dialog" aria-label="Close">✕</button>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="entry-dialog" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="ef-id">
       <div class="form-grid">
@@ -722,7 +744,7 @@
     <form id="edit-vital-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="edit-vital-dialog-title" class="dialog-title">Edit Vital</h1>
-        <button type="button" class="btn btn-icon" data-close-dialog="edit-vital-dialog" aria-label="Close">✕</button>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="edit-vital-dialog" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="vf-id">
       <input type="hidden" id="vf-type">
@@ -801,7 +823,7 @@
     <form id="intervention-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="int-dialog-title" class="dialog-title">New Intervention</h1>
-        <button type="button" class="btn btn-icon" data-close-dialog="intervention-dialog" aria-label="Close">✕</button>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="intervention-dialog" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="if-id">
       <div id="if-quickfill-box" class="quickfill-box">
@@ -836,8 +858,9 @@
         <div class="field">
           <label for="if-status">Stage</label>
           <select id="if-status" name="status" autocomplete="off" data-1p-ignore="true">
-            <option value="testing">Testing (Experiment)</option>
-            <option value="playbook">Proven Habit (Already works)</option>
+            <option value="testing">Active Experiment (Testing)</option>
+            <option value="playbook">Proven Habit (Playbook)</option>
+            <option value="idea">Idea / Backlog (Save for later)</option>
             <option value="paused">Paused</option>
             <option value="archived">Archived</option>
           </select>
@@ -879,6 +902,13 @@
             <option value="sleep_7h">7+ hours sleep</option>
           </select>
         </div>
+        <div class="field">
+          <label for="if-lag">Outcome Timing</label>
+          <select id="if-lag" name="outcome_lag_days" autocomplete="off" data-1p-ignore="true">
+            <option value="0">Same-day (0d)</option>
+            <option value="1">Next-morning / overnight (+1d lag)</option>
+          </select>
+        </div>
         <div class="field" id="if-days-wrap">
           <label for="if-days">Trial Length (days)</label>
           <input id="if-days" name="duration_days" type="number" min="5" max="90" value="14" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -910,7 +940,7 @@
     <form id="med-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="med-dialog-title" class="dialog-title">Add Medication / Supplement</h1>
-        <button type="button" class="btn btn-icon" data-close-dialog="med-dialog" aria-label="Close">✕</button>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="med-dialog" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="mf-id">
       <div id="med-quickfill-box" class="quickfill-box">
@@ -1001,7 +1031,7 @@
     <form id="lab-form" class="dialog-form" autocomplete="off">
       <div class="row-between">
         <h1 id="lab-dialog-title" class="dialog-title">Add Lab Result</h1>
-        <button type="button" class="btn btn-icon" data-close-dialog="lab-dialog" aria-label="Close">✕</button>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="lab-dialog" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="lf-id">
       <div class="form-grid">
@@ -1055,6 +1085,40 @@
     </form>
   </dialog>
 
+  <!-- MODAL: Add / Edit Protocol or Reference Guide -->
+  <dialog id="protocol-modal" class="protocol-dialog" closedby="any" aria-labelledby="protocol-modal-title">
+    <form id="protocol-form" class="dialog-form protocol-dialog-form" autocomplete="off">
+      <div class="row-between">
+        <h1 id="protocol-modal-title" class="dialog-title">New Protocol / Guide</h1>
+        <button type="button" class="btn btn-icon icon-btn" data-close-dialog="protocol-modal" aria-label="Close">✕</button>
+      </div>
+      <input type="hidden" id="pf-id">
+      <input type="hidden" id="pf-source" value="manual">
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="pf-title">Title</label>
+          <input id="pf-title" name="title" type="text" required maxlength="160" placeholder="e.g. 2:30 AM Circuit Breaker Protocol (CBT-I)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+        </div>
+        <div class="field field-full">
+          <label for="pf-when">When to use</label>
+          <input id="pf-when" name="when_to_use" type="text" maxlength="240" placeholder="e.g. Awake in the middle of the night unable to drift back off" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="pf-tags">Tags (comma separated)</label>
+          <input id="pf-tags" name="tags" type="text" maxlength="240" placeholder="e.g. sleep, cbti, middle_of_night" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="pf-body">Protocol / Notes (Markdown)</label>
+          <textarea id="pf-body" name="body_md" rows="9" maxlength="20000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Write crisp step-by-step instructions, checklists, or key reminders..."></textarea>
+        </div>
+      </div>
+      <div class="row-between dialog-sticky-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="protocol-modal">Cancel</button>
+        <button type="submit" id="pf-submit-btn" class="btn btn-primary">Save Protocol</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- MODAL: Shared Confirmation Dialog -->
   <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
     <form method="dialog" autocomplete="off" class="suite-dialog-form">
@@ -1070,6 +1134,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=15"></script>
+  <script type="module" src="/static/app.js?v=16"></script>
 </body>
 </html>

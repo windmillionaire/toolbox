@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -183,6 +184,7 @@ CREATE TABLE IF NOT EXISTS interventions (
     target_metric TEXT NOT NULL DEFAULT 'sleep_hours',
     target_direction TEXT NOT NULL DEFAULT 'higher',
     auto_detect_rule TEXT NOT NULL DEFAULT '',
+    outcome_lag_days INTEGER NOT NULL DEFAULT 0,
     start_date TEXT NOT NULL,
     planned_end_date TEXT NOT NULL DEFAULT '',
     graduated_at TEXT NOT NULL DEFAULT '',
@@ -195,6 +197,19 @@ CREATE TABLE IF NOT EXISTS interventions (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_interventions_user_status ON interventions(user_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS protocols (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    when_to_use TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_protocols_user ON protocols(user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS intervention_checkins (
     id TEXT PRIMARY KEY,
@@ -327,6 +342,71 @@ def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+def _row_to_protocol(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["tags"] = _json_loads(d.pop("tags_json", "[]"), [])
+    return d
+
+
+VALID_INTERVENTION_STATUSES = frozenset({"playbook", "testing", "idea", "paused", "archived"})
+_SLEEP_LAG_RULES = frozenset(
+    {
+        "no_alcohol",
+        "no_caffeine_after_13",
+        "no_caffeine_after_14",
+        "dinner_before_1930",
+        "walk_30m",
+        "activity_30m",
+    }
+)
+_BP_LAG_RULES = frozenset({"sodium_under_2300", "walk_30m", "activity_30m", "no_alcohol"})
+_SLEEP_LAG_TEXT_RE = re.compile(
+    r"\b(night|evening|bed|bedtime|pre[- ]?bed|alcohol|caffeine|coffee|dinner|wind[- ]?down|brain\s*dump)\b",
+    re.IGNORECASE,
+)
+
+
+def infer_outcome_lag_days(
+    *,
+    target_metric: str,
+    auto_detect_rule: str = "",
+    title: str = "",
+    rule_text: str = "",
+    hypothesis: str = "",
+) -> int:
+    metric = str(target_metric or "").strip().lower()
+    rule = str(auto_detect_rule or "").strip().lower()
+    if metric in {"sleep_hours", "sleep_quality"}:
+        if rule in _SLEEP_LAG_RULES:
+            return 1
+        combined = f"{title} {rule_text} {hypothesis}"
+        if _SLEEP_LAG_TEXT_RE.search(combined):
+            return 1
+    if metric in {"bp_systolic", "bp_diastolic"} and rule in _BP_LAG_RULES:
+        return 1
+    return 0
+
+
+def _clean_tags(raw_tags: Any) -> list[str]:
+    if isinstance(raw_tags, str):
+        items = raw_tags.split(",")
+    elif isinstance(raw_tags, list):
+        items = raw_tags
+    else:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        t = str(item or "").strip().lower().replace(" ", "_")[:36]
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+        if len(out) >= 12:
+            break
+    return out
+
+
 class Database:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -355,6 +435,9 @@ class Database:
             med_cols = {r["name"] for r in conn.execute("PRAGMA table_info(med_regimen)").fetchall()}
             if "schedule_day" not in med_cols:
                 conn.execute("ALTER TABLE med_regimen ADD COLUMN schedule_day TEXT NOT NULL DEFAULT ''")
+            int_cols = {r["name"] for r in conn.execute("PRAGMA table_info(interventions)").fetchall()}
+            if "outcome_lag_days" not in int_cols:
+                conn.execute("ALTER TABLE interventions ADD COLUMN outcome_lag_days INTEGER NOT NULL DEFAULT 0")
             for tbl in _SAMPLE_TABLES:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "is_sample" not in cols:
@@ -1084,35 +1167,54 @@ class Database:
         now = utc_now()
         iid = data.get("id") or new_id("int")
         start_dt = str(data.get("start_date") or date.today().isoformat())[:10]
-        status = str(data.get("status") or "testing")
+        raw_status = str(data.get("status") or "testing").strip().lower()
+        status = raw_status if raw_status in VALID_INTERVENTION_STATUSES else "testing"
         planned_end = str(data.get("planned_end_date") or "")[:10]
-        if not planned_end and status == "testing":
+        if not planned_end and status in {"testing", "idea"}:
+            dur = max(3, min(180, int(data.get("duration_days") or 14)))
             try:
-                planned_end = (date.fromisoformat(start_dt) + timedelta(days=14)).isoformat()
+                planned_end = (date.fromisoformat(start_dt) + timedelta(days=dur)).isoformat()
             except ValueError:
                 planned_end = ""
         graduated_at = str(data.get("graduated_at") or (now if status == "playbook" else ""))
         archived_at = str(data.get("archived_at") or (now if status == "archived" else ""))
+        title = str(data.get("title") or "").strip()[:140]
+        rule_text = str(data.get("rule_text") or data.get("title") or "").strip()[:240]
+        hypothesis = str(data.get("hypothesis") or "")[:600]
+        target_metric = str(data.get("target_metric") or "sleep_hours")
+        auto_detect_rule = str(data.get("auto_detect_rule") or "")
+        raw_lag = data.get("outcome_lag_days")
+        if raw_lag is None or raw_lag == "":
+            outcome_lag_days = infer_outcome_lag_days(
+                target_metric=target_metric,
+                auto_detect_rule=auto_detect_rule,
+                title=title,
+                rule_text=rule_text,
+                hypothesis=hypothesis,
+            )
+        else:
+            outcome_lag_days = max(0, min(3, int(raw_lag)))
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO interventions (
                     id, user_id, title, rule_text, hypothesis, status,
-                    target_metric, target_direction, auto_detect_rule,
+                    target_metric, target_direction, auto_detect_rule, outcome_lag_days,
                     start_date, planned_end_date, graduated_at, archived_at,
                     baseline_days, proven_effect_summary, outcome_notes, is_sample, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     iid,
                     user_id,
-                    str(data.get("title") or "").strip()[:140],
-                    str(data.get("rule_text") or data.get("title") or "").strip()[:240],
-                    str(data.get("hypothesis") or "")[:600],
+                    title,
+                    rule_text,
+                    hypothesis,
                     status,
-                    str(data.get("target_metric") or "sleep_hours"),
+                    target_metric,
                     str(data.get("target_direction") or "higher"),
-                    str(data.get("auto_detect_rule") or ""),
+                    auto_detect_rule,
+                    outcome_lag_days,
                     start_dt,
                     planned_end,
                     graduated_at,
@@ -1139,8 +1241,9 @@ class Database:
                   CASE status
                     WHEN 'playbook' THEN 0
                     WHEN 'testing' THEN 1
-                    WHEN 'paused' THEN 2
-                    ELSE 3
+                    WHEN 'idea' THEN 2
+                    WHEN 'paused' THEN 3
+                    ELSE 4
                   END,
                   updated_at DESC
                 """,
@@ -1166,6 +1269,7 @@ class Database:
             "target_metric",
             "target_direction",
             "auto_detect_rule",
+            "outcome_lag_days",
             "start_date",
             "planned_end_date",
             "graduated_at",
@@ -1176,23 +1280,60 @@ class Database:
         }
         now = utc_now()
         data = dict(updates)
+        if "status" in data:
+            norm_status = str(data["status"] or "").strip().lower()
+            if norm_status in VALID_INTERVENTION_STATUSES:
+                data["status"] = norm_status
+            else:
+                data.pop("status", None)
+        if "outcome_lag_days" in data and data["outcome_lag_days"] is not None:
+            data["outcome_lag_days"] = max(0, min(3, int(data["outcome_lag_days"])))
         if data.get("status") == "playbook" and "graduated_at" not in data:
             data["graduated_at"] = now
         if data.get("status") == "archived" and "archived_at" not in data:
             data["archived_at"] = now
-        cols: list[str] = []
-        vals: list[Any] = []
-        for k, v in data.items():
-            if k not in allowed:
-                continue
-            cols.append(f"{k} = ?")
-            vals.append(v)
-        if not cols:
-            return self.get_intervention(user_id, intervention_id)
-        cols.append("updated_at = ?")
-        vals.append(now)
-        vals.extend([intervention_id, user_id])
         with self.connect() as conn:
+            if data.get("status") == "testing":
+                existing = conn.execute(
+                    "SELECT status, start_date, planned_end_date FROM interventions WHERE id = ? AND user_id = ?",
+                    (intervention_id, user_id),
+                ).fetchone()
+                if existing and existing["status"] == "idea":
+                    planned_days = 14
+                    if existing["start_date"] and existing["planned_end_date"]:
+                        try:
+                            diff = (
+                                date.fromisoformat(str(existing["planned_end_date"])[:10])
+                                - date.fromisoformat(str(existing["start_date"])[:10])
+                            ).days
+                            if 3 <= diff <= 180:
+                                planned_days = diff
+                        except ValueError:
+                            planned_days = 14
+                    if not str(data.get("start_date") or "").strip():
+                        data["start_date"] = date.today().isoformat()
+                    if not str(data.get("planned_end_date") or "").strip():
+                        try:
+                            data["planned_end_date"] = (
+                                date.fromisoformat(str(data["start_date"])[:10]) + timedelta(days=planned_days)
+                            ).isoformat()
+                        except ValueError:
+                            data["planned_end_date"] = (date.today() + timedelta(days=planned_days)).isoformat()
+            cols: list[str] = []
+            vals: list[Any] = []
+            for k, v in data.items():
+                if k not in allowed:
+                    continue
+                cols.append(f"{k} = ?")
+                vals.append(v)
+            if not cols:
+                row = conn.execute(
+                    "SELECT * FROM interventions WHERE id = ? AND user_id = ?", (intervention_id, user_id)
+                ).fetchone()
+                return dict(row) if row else None
+            cols.append("updated_at = ?")
+            vals.append(now)
+            vals.extend([intervention_id, user_id])
             cur = conn.execute(
                 f"UPDATE interventions SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals
             )
@@ -1287,6 +1428,89 @@ class Database:
                 params,
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ── Saved Protocols & Reference Guides ────────────────────────────────────
+
+    def create_protocol(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        pid = data.get("id") or new_id("pro")
+        tags = _clean_tags(data.get("tags"))
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO protocols (
+                    id, user_id, title, when_to_use, body_md, tags_json, source, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    user_id,
+                    str(data.get("title") or "Saved Protocol").strip()[:160],
+                    str(data.get("when_to_use") or "").strip()[:240],
+                    str(data.get("body_md") or "").strip()[:20000],
+                    _json_dumps(tags),
+                    str(data.get("source") or "manual").strip()[:40],
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM protocols WHERE id = ? AND user_id = ?", (pid, user_id)).fetchone()
+            return _row_to_protocol(row)
+
+    def list_protocols(self, user_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM protocols WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+                (user_id, max(1, min(limit, 500))),
+            ).fetchall()
+            return [_row_to_protocol(r) for r in rows]
+
+    def get_protocol(self, user_id: str, protocol_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM protocols WHERE id = ? AND user_id = ?", (protocol_id, user_id)
+            ).fetchone()
+            return _row_to_protocol(row) if row else None
+
+    def update_protocol(
+        self, user_id: str, protocol_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        allowed = {"title", "when_to_use", "body_md", "tags"}
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in updates.items():
+            if k not in allowed:
+                continue
+            if k == "tags":
+                cols.append("tags_json = ?")
+                vals.append(_json_dumps(_clean_tags(v)))
+            elif k == "title":
+                cols.append("title = ?")
+                vals.append(str(v or "").strip()[:160])
+            elif k == "when_to_use":
+                cols.append("when_to_use = ?")
+                vals.append(str(v or "").strip()[:240])
+            elif k == "body_md":
+                cols.append("body_md = ?")
+                vals.append(str(v or "").strip()[:20000])
+        if not cols:
+            return self.get_protocol(user_id, protocol_id)
+        cols.append("updated_at = ?")
+        vals.append(utc_now())
+        vals.extend([protocol_id, user_id])
+        with self.connect() as conn:
+            cur = conn.execute(f"UPDATE protocols SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM protocols WHERE id = ? AND user_id = ?", (protocol_id, user_id)
+            ).fetchone()
+            return _row_to_protocol(row) if row else None
+
+    def delete_protocol(self, user_id: str, protocol_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM protocols WHERE id = ? AND user_id = ?", (protocol_id, user_id))
+            return cur.rowcount > 0
 
     # ── Advisor Threads, Messages, Proposals & Weekly Reviews ─────────────────
 
@@ -1411,7 +1635,7 @@ class Database:
     def list_proposals(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM advisor_proposals WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC",
+                "SELECT * FROM advisor_proposals WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC, rowid ASC",
                 (user_id, thread_id),
             ).fetchall()
             return [_row_to_proposal(r) for r in rows]
