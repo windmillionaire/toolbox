@@ -1,0 +1,19 @@
+# Copy to /etc/systemd/system/focus.service and replace YOUR_USER / /path/to/focus
+[Unit]
+Description=Focus Lab — Personal Focus, Mood & Experiment Tracker
+After=network-online.target docker.service study-sandbox-firewall.service
+Requires=docker.service study-sandbox-firewall.service
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_GROUP
+WorkingDirectory=/path/to/focus
+RuntimeDirectory=focus
+Environment=FOCUS_ACTIVITY_FILE=/run/focus/last-active
+ExecStart=/path/to/focus/.venv/bin/python -m app.run_server
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
