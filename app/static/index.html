@@ -9,7 +9,7 @@
   <title>Spending Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=20">
+  <link rel="stylesheet" href="/static/styles.css?v=21">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -504,7 +504,7 @@
             </div>
           </div>
 
-          <div class="two-col-grid">
+          <div class="two-col-grid two-col-cards">
             <!-- Accounts List -->
             <div class="card">
               <div class="card-header">
@@ -643,7 +643,7 @@
                     <th scope="col" aria-sort="none">
                       <button type="button" class="sort-btn" data-rule-sort="created_at">Added</button>
                     </th>
-                    <th scope="col">Actions</th>
+                    <th scope="col" class="col-act">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="rules-tbody"></tbody>
@@ -987,6 +987,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=20"></script>
+  <script type="module" src="/static/app.js?v=21"></script>
 </body>
 </html>

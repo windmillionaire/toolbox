@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=20";
-import { renderMarkdown } from "/static/markdown.js?v=20";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=21";
+import { renderMarkdown } from "/static/markdown.js?v=21";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=20";
+} from "/static/offline_queue.js?v=21";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -2938,23 +2938,25 @@ function renderSettingsTab() {
       const item = document.createElement("div");
       item.className = "list-item";
       const left = document.createElement("div");
+      left.className = "list-item-main";
       const top = document.createElement("div");
-      top.className = "row-inline";
+      top.className = "list-item-top";
       const nm = document.createElement("strong");
+      nm.className = "list-item-title";
       nm.textContent = a.name;
+      nm.title = a.name;
       const pill = document.createElement("span");
       pill.className = `pill ${a.entity_scope === "llc" ? "pill-llc" : ""}`;
       pill.textContent = scopeLabel(a.entity_scope);
       top.append(nm, pill);
       const sub = document.createElement("div");
-      sub.className = "muted";
-      sub.style.fontSize = "0.78rem";
+      sub.className = "muted list-item-sub";
       sub.textContent = `${a.institution} · ${a.account_type.replace("_", " ")} · ${a.tx_count || 0} txs` +
         (a.last_tx_date ? ` (${a.first_tx_date} to ${a.last_tx_date})` : "");
       left.append(top, sub);
 
       const actBtns = document.createElement("div");
-      actBtns.className = "row-inline";
+      actBtns.className = "list-item-actions";
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn btn-sm";
@@ -3000,11 +3002,13 @@ function renderSettingsTab() {
       const item = document.createElement("div");
       item.className = "list-item";
       const left = document.createElement("div");
+      left.className = "list-item-main";
       const nm = document.createElement("strong");
+      nm.className = "list-item-title";
       nm.textContent = imp.filename;
+      nm.title = imp.filename;
       const sub = document.createElement("div");
-      sub.className = "muted";
-      sub.style.fontSize = "0.78rem";
+      sub.className = "muted list-item-sub";
       sub.textContent = `${imp.account_name} · +${imp.rows_inserted} new, ${imp.rows_duplicate} dupes · ${imp.date_min || "—"} to ${imp.date_max || "—"}`;
       left.append(nm, sub);
 
@@ -3033,7 +3037,7 @@ function renderSettingsTab() {
     }
   }
 
-  // Categories grid (compact)
+  // Categories grid
   const catList = $("categories-manager-list");
   catList.replaceChildren();
   for (const c of state.categories) {
@@ -3049,27 +3053,23 @@ function renderSettingsTab() {
     nm.textContent = c.name;
     nm.title = c.name;
     const sc = document.createElement("span");
-    sc.className = `pill ${c.entity_scope === "llc" ? "pill-llc" : ""}`;
-    sc.style.fontSize = "0.7rem";
-    sc.style.padding = "0.1rem 0.42rem";
+    sc.className = `pill cat-chip-scope ${c.entity_scope === "llc" ? "pill-llc" : ""}`;
     sc.textContent = scopeLabel(c.entity_scope);
     left.append(sw, nm, sc);
 
     const catActs = document.createElement("div");
-    catActs.className = "row-inline";
-    catActs.style.gap = "0.2rem";
+    catActs.className = "cat-chip-actions";
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.style.padding = "0.14rem 0.36rem";
+    editBtn.className = "btn btn-ghost btn-sm cat-chip-edit-btn";
     editBtn.textContent = "Edit";
     editBtn.title = `Edit category "${c.name}"`;
     editBtn.addEventListener("click", () => openCategoryDialog(c));
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger tx-del-btn";
+    delBtn.className = "btn btn-ghost btn-sm text-danger tx-del-btn cat-chip-del-btn";
     delBtn.title = `Delete category "${c.name}"`;
     delBtn.setAttribute("aria-label", `Delete category ${c.name}`);
     delBtn.append(makeSvgIcon("x"));
@@ -3517,6 +3517,7 @@ function renderRulesManager() {
 
     // Actions
     const tdAct = document.createElement("td");
+    tdAct.className = "col-act";
     tdAct.dataset.label = "Actions";
     const actWrap = document.createElement("div");
     actWrap.className = "tx-act-row";

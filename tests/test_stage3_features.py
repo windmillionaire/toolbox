@@ -89,12 +89,12 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v20" in sw_text
-    assert "spending-tracker-data-v20" in sw_text
+    assert "spending-tracker-shell-v21" in sw_text
+    assert "spending-tracker-data-v21" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
-    assert "/static/offline_queue.js?v=20" in sw_text
+    assert "/static/offline_queue.js?v=21" in sw_text
 
     r_manifest = client.get("/manifest.json")
     assert r_manifest.status_code == 200
@@ -229,24 +229,34 @@ def test_extract_receipt_with_mocked_extractor_and_normalizer(tmp_path: Path) ->
     assert norm_edge["entity_scope"] == "llc"
 
 
-def test_stage3_frontend_contracts_and_v20_assets() -> None:
+def test_stage3_frontend_contracts_and_v21_assets() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     charts = (static_dir / "charts.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=20 with zero stale ?v=19
-    assert "?v=19" not in html
-    assert "?v=19" not in js
-    assert "/static/styles.css?v=20" in html
-    assert "/static/app.js?v=20" in html
+    # Cache-bust bumped cleanly to ?v=21 with zero stale ?v=20 or ?v=19
+    for stale in ("?v=19", "?v=20"):
+        assert stale not in html
+        assert stale not in js
+        assert stale not in sw
+    assert "/static/styles.css?v=21" in html
+    assert "/static/app.js?v=21" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html
     assert 'id="offline-queue-banner"' in html
     assert 'id="overview-ask-advisor-btn"' in html
     assert 'id="tx-ask-advisor-btn"' in html
+
+    # Settings Categories grid + Accounts / Rules non-wrapping action rows
+    assert "repeat(auto-fill, minmax(min(340px, 100%), 1fr))" in css
+    assert ".cat-chip-actions" in css
+    assert '"cat-chip-actions"' in js
+    assert ".list-item-actions" in css
+    assert '"list-item-actions"' in js
 
     # Interactive donut chart tooltip & keyboard/click accessibility contract
     assert "donut-slice" in charts
