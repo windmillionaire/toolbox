@@ -248,6 +248,47 @@
         "exclude_globs": ["data/users/**"]
       },
       "customization_hooks": ["context_tags_and_experiment_deck"]
+    },
+    "language": {
+      "name": "Language Lab",
+      "tagline": "Mobile-first AI language PWA with FSRS flashcards, Gemini Neon accent coaching, curated YouTube shadowing, and an AI Tutor",
+      "category": "learning",
+      "path": "apps/language-lab",
+      "group": "advisor",
+      "accent": {
+        "name": "Ochre Bronze",
+        "light": "#8f510c",
+        "dark": "#f0b35c"
+      },
+      "ports": {
+        "main": 8140
+      },
+      "subdomains": {
+        "main": "language"
+      },
+      "env_prefix": "LANGUAGE",
+      "origin_env": "LANGUAGE_ORIGIN",
+      "port_env": "LANGUAGE_PORT",
+      "run_module": "app.run_server",
+      "service_name": "language-lab",
+      "runtime_dir": "language-lab",
+      "activity_env": "LANGUAGE_ACTIVITY_FILE",
+      "dev_bypass_env": "LANGUAGE_DEV_BYPASS_EMAIL",
+      "agent_image_env": "LANGUAGE_AGENT_IMAGE",
+      "sandbox_network_env": "LANGUAGE_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["YOUTUBE_API_KEY"],
+      "backup": {
+        "sqlite_db": "data/language.db",
+        "include_globs": [],
+        "exclude_globs": [
+          "data/users/*/workspace/**",
+          "data/users/*/gemini-state/**",
+          "data/users/*/tts/**",
+          "data/users/*/recordings/**"
+        ]
+      },
+      "customization_hooks": ["language_profiles", "starter_decks"]
     }
   }
 }

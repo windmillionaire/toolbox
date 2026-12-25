@@ -39,6 +39,8 @@
   --jewel-study-dark: #6cb2eb;
   --jewel-travel-light: #a84624;
   --jewel-travel-dark: #f09471;
+  --jewel-language-light: #8f510c;
+  --jewel-language-dark: #f0b35c;
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -60,6 +62,7 @@
   --jewel-spending: var(--jewel-spending-light);
   --jewel-study: var(--jewel-study-light);
   --jewel-travel: var(--jewel-travel-light);
+  --jewel-language: var(--jewel-language-light);
 
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-dark);
@@ -82,6 +85,7 @@
     --jewel-spending: var(--jewel-spending-dark);
     --jewel-study: var(--jewel-study-dark);
     --jewel-travel: var(--jewel-travel-dark);
+    --jewel-language: var(--jewel-language-dark);
   }
 
   @supports (color: light-dark(white, black)) {
@@ -105,6 +109,7 @@
     --jewel-spending: light-dark(var(--jewel-spending-light), var(--jewel-spending-dark));
     --jewel-study: light-dark(var(--jewel-study-light), var(--jewel-study-dark));
     --jewel-travel: light-dark(var(--jewel-travel-light), var(--jewel-travel-dark));
+    --jewel-language: light-dark(var(--jewel-language-light), var(--jewel-language-dark));
   }
 
   color-scheme: light dark;
@@ -433,6 +438,10 @@ a {
 
 [data-app-key="travel"] {
   --app-accent: var(--jewel-travel);
+}
+
+[data-app-key="language"] {
+  --app-accent: var(--jewel-language);
 }
 
 .app-card-desc {

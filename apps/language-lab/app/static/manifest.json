@@ -1,0 +1,18 @@
+{
+  "name": "Language Lab — FSRS, Accent Coach & Immersion",
+  "short_name": "Language",
+  "description": "Mobile-first AI language learning PWA with FSRS flashcards, Gemini Neon accent coaching, and curated YouTube shadowing.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#8f510c",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

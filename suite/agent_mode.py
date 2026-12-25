@@ -71,6 +71,7 @@ _ALLOWED_NON_SECRET_KEYS = frozenset(
         "enable_portfolio_spending_bridge",
         "local_dev_bypass",
         "tiingo_enabled",
+        "youtube_enabled",
         "sentry_enabled",
         "sentry_environment",
         "build_image",
@@ -380,8 +381,9 @@ def _collect_shared_vault_credentials(
     need_gemini_key: bool,
     need_google_client_id: bool,
     need_tiingo_key: bool,
-    need_sentry_backend: bool,
-    need_sentry_frontend: bool,
+    need_youtube_key: bool = False,
+    need_sentry_backend: bool = False,
+    need_sentry_frontend: bool = False,
     open_browser: bool,
     json_output: bool,
     vault_runner: Callable[..., VaultSubmitResult] = run_secret_vault,
@@ -392,6 +394,7 @@ def _collect_shared_vault_credentials(
         need_gemini_key=need_gemini_key,
         need_google_client_id=need_google_client_id,
         need_tiingo_key=need_tiingo_key,
+        need_youtube_key=need_youtube_key,
         need_sentry_backend=need_sentry_backend,
         need_sentry_frontend=need_sentry_frontend,
     )
@@ -401,6 +404,7 @@ def _collect_shared_vault_credentials(
     def _on_submit(values: Mapping[str, str]) -> VaultSubmitResult:
         shared_updates: dict[str, str] = {}
         portfolio_only: dict[str, str] = {}
+        language_only: dict[str, str] = {}
         summary: list[str] = []
         field_errors: dict[str, str] = {}
 
@@ -433,6 +437,12 @@ def _collect_shared_vault_credentials(
                 portfolio_only["TIINGO_API_KEY"] = tkey
                 summary.append("Tiingo API token saved to Portfolio Planner.")
 
+        if need_youtube_key:
+            ykey = values.get("youtube_api_key", "").strip()
+            if ykey:
+                language_only["YOUTUBE_API_KEY"] = ykey
+                summary.append("YouTube Data API v3 key saved to Language Lab.")
+
         if need_sentry_backend:
             dsn = values.get("sentry_backend_dsn", "").strip()
             if dsn and not SENTRY_DSN_RE.match(dsn):
@@ -461,6 +471,8 @@ def _collect_shared_vault_credentials(
             per_app = dict(shared_updates)
             if app_key == "portfolio" and portfolio_only:
                 per_app.update(portfolio_only)
+            if app_key == "language" and language_only:
+                per_app.update(language_only)
             generated, _ = upsert_env_file(path, per_app, ensure_app_secret=True)
             if generated:
                 gen_count += 1
@@ -601,6 +613,7 @@ def run_agent_install(
         local_dev_bypass = hosting_mode == "local" and _parse_bool(answers.get("local_dev_bypass"), default=False)
         enable_bridge = _parse_bool(answers.get("enable_portfolio_spending_bridge"), default=True)
         tiingo_enabled = _parse_bool(answers.get("tiingo_enabled"), default=False)
+        youtube_enabled = _parse_bool(answers.get("youtube_enabled"), default=False)
         sentry_enabled = _parse_bool(answers.get("sentry_enabled"), default=False)
         open_browser = _parse_bool(answers.get("open_browser"), default=True)
         rotate_secrets = _parse_bool(answers.get("rotate_secrets"), default=False)
@@ -785,6 +798,11 @@ def run_agent_install(
             and "portfolio" in refreshed_envs
             and (rotate_secrets or not is_configured_value(refreshed_envs["portfolio"].get("TIINGO_API_KEY")))
         )
+        need_youtube = (
+            youtube_enabled
+            and "language" in refreshed_envs
+            and (rotate_secrets or not is_configured_value(refreshed_envs["language"].get("YOUTUBE_API_KEY")))
+        )
         need_sentry_be = sentry_enabled and (
             rotate_secrets or any(not is_configured_value(e.get("SENTRY_BACKEND_DSN")) for e in refreshed_envs.values())
         )
@@ -798,6 +816,7 @@ def run_agent_install(
             need_gemini_key=need_gemini,
             need_google_client_id=need_oauth,
             need_tiingo_key=need_tiingo,
+            need_youtube_key=need_youtube,
             need_sentry_backend=need_sentry_be,
             need_sentry_frontend=need_sentry_fe,
             open_browser=open_browser,
@@ -961,6 +980,7 @@ def run_agent_secrets(
     open_browser: bool = True,
     json_output: bool = False,
     include_tiingo: bool = False,
+    include_youtube: bool = False,
     include_sentry: bool = False,
     vault_runner: Callable[..., VaultSubmitResult] = run_secret_vault,
     key_prober: Callable[[str], tuple[bool, str]] = probe_gemini_api_key,
@@ -988,6 +1008,7 @@ def run_agent_secrets(
             need_gemini_key=True,
             need_google_client_id=True,
             need_tiingo_key=include_tiingo and "portfolio" in keys,
+            need_youtube_key=include_youtube and "language" in keys,
             need_sentry_backend=include_sentry,
             need_sentry_frontend=include_sentry,
             open_browser=open_browser,

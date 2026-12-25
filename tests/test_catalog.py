@@ -9,9 +9,9 @@ from suite.catalog import build_catalog_report, load_catalog
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_catalog_loads_all_six_apps_and_paths_exist() -> None:
+def test_catalog_loads_all_seven_apps_and_paths_exist() -> None:
     cat = load_catalog(ROOT)
-    assert set(cat.apps.keys()) == {"study", "travel", "portfolio", "spending", "health", "focus"}
+    assert set(cat.apps.keys()) == {"study", "travel", "portfolio", "spending", "health", "focus", "language"}
     for key, spec in cat.apps.items():
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
         assert (spec.app_dir(ROOT) / "pyproject.toml").is_file()
@@ -32,7 +32,7 @@ def test_catalog_accent_keys_match_portal_static_assets() -> None:
 def test_catalog_report_lists_modules_and_bridges() -> None:
     report = build_catalog_report(ROOT, check_runtime=False)
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 6
+    assert len(report["apps"]) == 7
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridge_from"] == "portfolio"
 

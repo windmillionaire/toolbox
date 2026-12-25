@@ -54,6 +54,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open localhost browser vault.")
     parser.add_argument("--include-sentry", action="store_true", help="Include Sentry DSNs in vault.")
     parser.add_argument("--include-tiingo", action="store_true", help="Include Tiingo API token in vault.")
+    parser.add_argument("--include-youtube", action="store_true", help="Include YouTube Data API key in vault.")
     parser.add_argument("--backend", default=None, help="Backup backend: gcs, rsync, rclone, local.")
     parser.add_argument("--target", default=None, help="Backup target URI or path.")
     parser.add_argument("--from", dest="restore_from", default=None, help="Backup source URI or path for restore.")
@@ -163,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=not args.no_browser,
             json_output=args.json_output,
             include_tiingo=args.include_tiingo,
+            include_youtube=args.include_youtube,
             include_sentry=args.include_sentry,
         )
         emit_agent_result(payload, json_output=args.json_output)

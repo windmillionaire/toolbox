@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Language">
+  <title>Language Lab</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Auth Gate -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span>Language Lab</span>
+      </div>
+      <p class="muted">
+        Mobile-first FSRS flashcards, two-pass Gemini Neon accent &amp; intelligibility coaching,
+        curated YouTube shadowing, and your sandboxed AI Language Tutor.
+      </p>
+      <div id="google-signin-slot" class="auth-btn-slot"></div>
+      <div id="dev-login-wrap" hidden>
+        <button id="dev-login-btn" type="button" class="btn btn-primary full-width">
+          Sign in (Local Dev Bypass)
+        </button>
+      </div>
+      <p id="auth-error" class="text-danger" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="icon-btn suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="Personal Suite and app menu"
+          title="Personal Suite &amp; app menu"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
+              <span class="suite-action-label">AI Language Tutor</span>
+              <span class="muted" aria-hidden="true">›</span>
+            </button>
+            <button id="suite-accent-mode-btn" type="button" class="suite-action-row">
+              <span class="suite-action-label" id="suite-accent-mode-label">Coach: Neon 2-Pass</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section" hidden>
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">Sign Out</button>
+          </div>
+        </nav>
+
+        <div class="brand-title">
+          <span class="brand-name">Language<span class="brand-sub"> Lab</span></span>
+        </div>
+
+        <span id="profile-chip" class="badge badge-quiet topbar-profile-chip" title="Active language profile"></span>
+        <span id="countdown-chip" class="pill pill-accent topbar-countdown-chip" hidden></span>
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm desktop-only-btn" aria-expanded="false" title="Toggle AI Tutor (Cmd/Ctrl+. or A)">
+          AI Tutor
+        </button>
+        <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          id="accent-mode-btn"
+          type="button"
+          class="btn btn-sm desktop-only-btn"
+          title="Switch between Two-Pass Gemini Neon (deep accent check) and Fast Helium (~1s)"
+        >
+          Neon 2-Pass
+        </button>
+        <button
+          id="shortcuts-btn"
+          type="button"
+          class="icon-btn desktop-only-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Cmd/Ctrl</kbd>+<kbd>.</kbd> or <kbd>A</kbd></dt><dd>Toggle AI Tutor</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch tabs (or rate flipped card)</dd></div>
+            <div><dt><kbd>Space</kbd></dt><dd>Reveal flashcard answer</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer, popover, or dialog</dd></div>
+          </dl>
+        </div>
+        <button id="mobile-tutor-btn" type="button" class="btn btn-primary btn-sm mobile-only-btn" aria-expanded="false">
+          Tutor
+        </button>
+        <span id="user-pill" class="muted user-pill desktop-only-btn"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm desktop-only-btn" title="Sign Out">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="workspace-layout" class="workspace-layout">
+      <!-- Left Collapsible & Resizable AI Language Tutor Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Language Tutor">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong>AI Language Tutor</strong>
+            <div class="muted advisor-subtitle">Sandboxed agy · Profile, Trouble Log &amp; Deck proposals</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Tutor" aria-label="Close AI Tutor">✕</button>
+          </div>
+        </div>
+
+        <div class="advisor-thread-bar">
+          <select id="chat-thread-select" aria-label="Switch saved tutor thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-ghost btn-sm text-danger" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div class="advisor-prompts">
+          <button type="button" class="btn btn-sm" data-quick-prompt="Look at my Accent Trouble Log and recent speaking attempts. Propose a targeted 4-phrase minimal-pair or scenario speaking drill plus 5 flashcards to fix my #1 recurring sound issue.">Drill trouble spots</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Create 6 practical Barcelona tapas bar & café flashcards that respect my Mexican Spanish speaking style while preparing my ear for Spain Spanish phrases and Catalan menu words.">Tapas &amp; café deck</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Let's do a quick live-text Barcelona tapas bar roleplay! Play a friendly waiter in El Born using natural Spain Spanish (including occasional vosotros). Start with one short opening line and wait for my reply.">Barcelona roleplay</button>
+          <button type="button" class="btn btn-sm" data-quick-prompt="Quiz me on the top 5 Mexico-to-Spain vocabulary swaps and Catalan survival signs I'll actually see walking around Barcelona, one question at a time.">Spain/Catalan quiz</button>
+        </div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Ask AI Language Tutor">
+          <label for="advisor-input" class="visually-hidden">Ask the AI Language Tutor</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            name="message"
+            rows="1"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            placeholder="Ask for cards, Barcelona drills, grammar tips, or roleplay... (Enter to send)"
+          ></textarea>
+          <div class="row-between">
+            <span id="advisor-status" class="muted status-text" role="status" aria-live="polite">Ready</span>
+            <div class="row-inline">
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Tutor panel"
+        aria-valuemin="340"
+        aria-valuemax="900"
+        aria-valuenow="480"
+        tabindex="0"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
+      ></div>
+      <div id="advisor-scrim" class="drawer-scrim" hidden></div>
+
+      <!-- Main Tabbed Workspace -->
+      <main id="workspace-main" class="workspace-main">
+        <div class="tabs-bar-wrap no-print">
+          <div id="main-tablist" class="tabs-bar" role="tablist" aria-label="Language Lab sections">
+            <button type="button" role="tab" id="tab-review" class="tab-btn" data-tab="review" aria-selected="true">
+              <span>Review</span>
+              <span id="tab-due-badge" class="count-pill" hidden>0</span>
+            </button>
+            <button type="button" role="tab" id="tab-watch" class="tab-btn" data-tab="watch" aria-selected="false">
+              <span>Watch</span>
+            </button>
+            <button type="button" role="tab" id="tab-speak" class="tab-btn" data-tab="speak" aria-selected="false">
+              <span>Speak</span>
+            </button>
+            <button type="button" role="tab" id="tab-decks" class="tab-btn" data-tab="decks" aria-selected="false">
+              <span>Decks<span class="brand-sub"> &amp; Profile</span></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="main-inner">
+          <!-- ═══ TAB 1: REVIEW (FSRS Daily Queue) ═══ -->
+          <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="tab-panel">
+            <div class="kpi-strip">
+              <div class="kpi-card">
+                <div class="kpi-label">Due Now</div>
+                <div id="kpi-due" class="kpi-value num">0</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Reviewed Today</div>
+                <div id="kpi-reviewed" class="kpi-value num">0</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Streak</div>
+                <div id="kpi-streak" class="kpi-value num">0d</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label" id="kpi-goal-label">Goal</div>
+                <div id="kpi-goal-value" class="kpi-value num">—</div>
+              </div>
+            </div>
+
+            <div id="review-deck-chips" class="chip-bar" aria-label="Filter review queue by deck"></div>
+
+            <div id="review-card-host" class="flashcard-stage"></div>
+
+            <div id="review-empty" class="card empty-state" hidden>
+              <h2>All caught up for now</h2>
+              <p class="muted">You've cleared every due card in this deck. Ready for a 5-minute Barcelona clip or a live speaking drill?</p>
+              <div class="row-inline wrap-center">
+                <button type="button" class="btn btn-primary" data-jump-tab="watch">Open Watch Immersion</button>
+                <button type="button" class="btn" data-jump-tab="speak">Practice Speaking</button>
+                <button type="button" id="review-practice-more-btn" class="btn btn-ghost">Review All Decks</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ═══ TAB 2: WATCH (Curated YouTube Immersion) ═══ -->
+          <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="tab-panel" hidden>
+            <div class="card watch-controls-card">
+              <div class="section-head">
+                <div>
+                  <h2>YouTube Immersion &amp; Shadowing</h2>
+                  <p class="muted small-copy">Curate real-speed local clips, extract timestamped phrases with Gemini, loop-shadow, and mine straight to FSRS flashcards.</p>
+                </div>
+                <span id="yt-status-pill" class="badge">Paste URL Ready</span>
+              </div>
+
+              <form id="video-paste-form" class="inline-form" autocomplete="off">
+                <label for="video-url-input" class="visually-hidden">Paste a YouTube video URL</label>
+                <input
+                  id="video-url-input"
+                  type="text"
+                  placeholder="Paste any public YouTube URL (e.g. https://youtu.be/...)"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  required
+                >
+                <button type="submit" id="video-paste-btn" class="btn btn-primary">+ Add Video</button>
+              </form>
+
+              <div id="video-curate-row" class="curate-row">
+                <div id="video-curate-chips" class="chip-bar"></div>
+                <form id="video-search-form" class="inline-form compact-form" autocomplete="off">
+                  <label for="video-search-input" class="visually-hidden">Search curated YouTube videos</label>
+                  <input
+                    id="video-search-input"
+                    type="text"
+                    placeholder="Custom YouTube topic (e.g. Barcelona tapas vlog español)..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <button type="submit" id="video-curate-btn" class="btn">Curate</button>
+                </form>
+              </div>
+            </div>
+
+            <!-- Active Video Theater & Timestamped Study Sheet -->
+            <div id="video-theater" class="card video-theater" hidden>
+              <div class="theater-head">
+                <div class="min-w-0">
+                  <div class="row-inline wrap">
+                    <h3 id="theater-title" class="theater-title"></h3>
+                    <span id="theater-dialect-badge" class="badge" hidden></span>
+                    <span id="theater-cefr-badge" class="pill pill-accent" hidden></span>
+                    <span id="theater-pace-badge" class="badge" hidden></span>
+                  </div>
+                  <div id="theater-meta" class="muted small-copy"></div>
+                </div>
+                <div class="row-inline">
+                  <button type="button" id="theater-analyze-btn" class="btn btn-primary btn-sm">Break Down with Gemini</button>
+                  <button type="button" id="theater-watched-btn" class="btn btn-sm">Mark Watched</button>
+                  <button type="button" id="theater-close-btn" class="btn-icon" aria-label="Close video player">✕</button>
+                </div>
+              </div>
+
+              <div class="theater-grid">
+                <div class="player-col">
+                  <div class="video-frame-wrap">
+                    <div id="yt-player-mount"></div>
+                  </div>
+                  <div id="loop-status-bar" class="loop-bar" hidden>
+                    <span id="loop-status-text" class="small-copy"></span>
+                    <button type="button" id="loop-stop-btn" class="btn btn-sm">Stop Loop</button>
+                  </div>
+                  <div id="shadow-feedback-host" class="shadow-feedback-host" hidden></div>
+                </div>
+
+                <div class="study-sheet-col">
+                  <div id="theater-study-sheet"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="row-between section-subhead">
+              <div class="chip-bar" id="video-status-filters">
+                <button type="button" class="chip active" data-video-status="all">All</button>
+                <button type="button" class="chip" data-video-status="queued">Queued</button>
+                <button type="button" class="chip" data-video-status="watched">Watched</button>
+              </div>
+              <span id="video-count-meta" class="muted small-copy"></span>
+            </div>
+
+            <div id="video-grid" class="video-grid"></div>
+          </section>
+
+          <!-- ═══ TAB 3: SPEAK (Accent & Pronunciation Lab) ═══ -->
+          <section id="panel-speak" role="tabpanel" aria-labelledby="tab-speak" class="tab-panel" hidden>
+            <div class="card speak-stage">
+              <div class="section-head">
+                <div>
+                  <h2 id="speak-stage-title">Accent &amp; Intelligibility Lab</h2>
+                  <p id="speak-stage-sub" class="muted small-copy">Record 5–45 seconds. Pass 1 listens blind without your script; Pass 2 coaches intelligibility for your target dialect.</p>
+                </div>
+                <div class="row-inline">
+                  <button type="button" id="speak-mode-badge" class="pill pill-accent mode-pill-btn" title="Tap to switch between Neon 2-Pass and Fast Helium">Neon 2-Pass</button>
+                  <button type="button" id="speak-free-btn" class="btn btn-sm">Free Speak</button>
+                </div>
+              </div>
+
+              <div id="speak-prompt-box" class="prompt-box"></div>
+
+              <div id="speak-free-inputs" class="free-speak-inputs" hidden>
+                <label class="field-label" for="free-target-input">Optional intended phrase (leave blank for open speaking)</label>
+                <input
+                  id="free-target-input"
+                  type="text"
+                  placeholder="e.g. ¿Me pones un café con hielo para llevar, por favor?"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+              </div>
+
+              <div class="recorder-controls">
+                <button type="button" id="speak-record-btn" class="btn btn-primary record-btn">
+                  <span class="rec-dot" aria-hidden="true"></span>
+                  <span id="speak-record-label">Tap to Record</span>
+                </button>
+                <span id="speak-timer" class="num muted rec-timer">0:00</span>
+                <button type="button" id="speak-model-normal-btn" class="btn btn-sm" hidden>▶ Native Model</button>
+                <button type="button" id="speak-model-slow-btn" class="btn btn-sm" hidden>🐢 Slow</button>
+              </div>
+
+              <div id="speak-result-host" class="speak-result-host" hidden></div>
+            </div>
+
+            <div class="two-col-grid">
+              <div class="card">
+                <div class="section-head">
+                  <h3>Speaking Drills</h3>
+                  <button type="button" id="add-drill-btn" class="btn btn-sm">+ New Drill</button>
+                </div>
+                <div id="drills-list" class="stack-list"></div>
+              </div>
+
+              <div class="card">
+                <div class="section-head">
+                  <h3>Accent Trouble Log</h3>
+                  <button type="button" id="drill-troubles-tutor-btn" class="btn btn-sm">Ask Tutor to Drill</button>
+                </div>
+                <div id="trouble-spots-list" class="stack-list"></div>
+
+                <h3 class="sub-heading">Recent Evaluations</h3>
+                <div id="recent-attempts-list" class="stack-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ═══ TAB 4: DECKS & PROFILE ═══ -->
+          <section id="panel-decks" role="tabpanel" aria-labelledby="tab-decks" class="tab-panel" hidden>
+            <div class="card profile-summary-card">
+              <div class="section-head">
+                <div>
+                  <h2 id="profile-detail-name">Language Profile</h2>
+                  <p id="profile-detail-dialects" class="muted small-copy"></p>
+                </div>
+                <div class="row-inline wrap">
+                  <select id="profile-switcher" aria-label="Switch language profile"></select>
+                  <button type="button" id="edit-profile-btn" class="btn btn-sm">Edit Profile</button>
+                  <button type="button" id="new-profile-btn" class="btn btn-sm">+ New Profile</button>
+                </div>
+              </div>
+              <p id="profile-detail-notes" class="small-copy profile-notes"></p>
+              <div class="row-inline wrap">
+                <button type="button" id="open-placement-btn" class="btn btn-primary btn-sm">3-Min Placement Check</button>
+                <a href="/api/export?format=json" class="btn btn-sm" download>Export JSON</a>
+                <a href="/api/export?format=csv" class="btn btn-sm" download>Export CSV</a>
+                <button type="button" id="open-usage-btn" class="btn btn-sm" hidden>Admin Usage</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-head">
+                <h3>Flashcards (<span id="cards-total-count" class="num">0</span>)</h3>
+                <button type="button" id="add-card-btn" class="btn btn-primary btn-sm">+ Add Card</button>
+              </div>
+
+              <div class="filter-bar">
+                <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
+                <input
+                  id="cards-search-input"
+                  type="search"
+                  placeholder="Search front, back, or notes..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <select id="cards-deck-filter" aria-label="Filter by deck">
+                  <option value="">All decks</option>
+                </select>
+                <select id="cards-type-filter" aria-label="Filter by card type">
+                  <option value="">All types</option>
+                  <option value="speak">Speak</option>
+                  <option value="recall">Recall</option>
+                  <option value="listen">Listen</option>
+                  <option value="cloze">Cloze</option>
+                  <option value="sign">Sign</option>
+                </select>
+              </div>
+
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Flashcards table">
+                <table class="stackable">
+                  <thead>
+                    <tr>
+                      <th scope="col">Front / Prompt</th>
+                      <th scope="col">Target / Back</th>
+                      <th scope="col">Deck</th>
+                      <th scope="col">Type</th>
+                      <th scope="col">FSRS</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cards-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ═══ MODALS (Native <dialog closedby="any"> — zero window.confirm/alert) ═══ -->
+
+  <dialog id="card-dialog" class="modal-dialog" closedby="any" aria-labelledby="card-dialog-title">
+    <form id="card-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="card-dialog-title">Add Flashcard</h1>
+        <button type="button" class="btn-icon" data-close-dialog="card-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="card-edit-id" value="">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="card-deck-input">Deck</label>
+            <input id="card-deck-input" type="text" value="Ordering &amp; Tapas" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="card-type-input">Card Type</label>
+            <select id="card-type-input">
+              <option value="speak">Speak (Pronunciation)</option>
+              <option value="recall">Recall</option>
+              <option value="listen">Listen (Ear training)</option>
+              <option value="cloze">Cloze (Fill in blank)</option>
+              <option value="sign">Sign / Menu</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="card-front-input">Front / Prompt</label>
+          <textarea id="card-front-input" rows="2" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+        <div class="field">
+          <label for="card-back-input">Back / Target Phrase</label>
+          <textarea id="card-back-input" rows="2" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+        <div class="field">
+          <label for="card-example-input">Example Sentence (optional)</label>
+          <input id="card-example-input" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="card-voice-input">TTS Voice Dialect</label>
+            <select id="card-voice-input">
+              <option value="es-MX">Mexican / Neutral Spanish (es-MX)</option>
+              <option value="es-ES">Spain / Barcelona Spanish (es-ES)</option>
+              <option value="ca">Catalan (ca)</option>
+              <option value="fr-FR">French (fr-FR)</option>
+              <option value="ja-JP">Japanese (ja-JP)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="card-notes-input">Dialect / Cultural Note (optional)</label>
+          <textarea id="card-notes-input" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close-dialog="card-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Card</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="profile-dialog" class="modal-dialog" closedby="any" aria-labelledby="profile-dialog-title">
+    <form id="profile-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="profile-dialog-title">Language Profile</h1>
+        <button type="button" class="btn-icon" data-close-dialog="profile-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="profile-mode-input" value="edit">
+        <div id="profile-preset-wrap" class="field" hidden>
+          <label for="profile-preset-select">Starter Preset</label>
+          <select id="profile-preset-select"></select>
+        </div>
+        <div class="field">
+          <label for="profile-name-input">Profile Name</label>
+          <input id="profile-name-input" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="profile-spoken-input">Spoken Dialect (Your Output)</label>
+            <input id="profile-spoken-input" type="text" placeholder="es-MX" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="profile-listening-input">Listening Dialect (Destination Ear)</label>
+            <input id="profile-listening-input" type="text" placeholder="es-ES" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="profile-secondary-input">Secondary Survival Lang (optional)</label>
+            <input id="profile-secondary-input" type="text" placeholder="ca (Catalan)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="profile-cefr-input">CEFR Level</label>
+            <select id="profile-cefr-input">
+              <option value="A1">A1 (Beginner)</option>
+              <option value="A2">A2 (False Beginner / Elementary)</option>
+              <option value="B1">B1 (Intermediate)</option>
+              <option value="B2">B2 (Upper Intermediate)</option>
+              <option value="C1">C1 (Advanced)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="profile-goal-title-input">Trip / Goal Label</label>
+            <input id="profile-goal-title-input" type="text" placeholder="Barcelona Trip" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="profile-goal-date-input">Target Date</label>
+            <input id="profile-goal-date-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="profile-daily-limit-input">Daily New Cards Limit</label>
+          <input id="profile-daily-limit-input" type="number" min="1" max="50" value="12" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="profile-notes-input">Learner Background &amp; Accent Notes</label>
+          <textarea id="profile-notes-input" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close-dialog="profile-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="drill-dialog" class="modal-dialog" closedby="any" aria-labelledby="drill-dialog-title">
+    <form id="drill-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="drill-dialog-title">New Speaking Drill</h1>
+        <button type="button" class="btn-icon" data-close-dialog="drill-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="drill-title-input">Title</label>
+          <input id="drill-title-input" type="text" required placeholder="e.g. Ordering Vermut in Gràcia" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="drill-category-input">Category</label>
+            <select id="drill-category-input">
+              <option value="scenario">Scenario</option>
+              <option value="minimal_pairs">Minimal Pairs</option>
+              <option value="shadowing">Shadowing</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="drill-diff-input">Level</label>
+            <input id="drill-diff-input" type="text" value="A2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="drill-prompt-input">Scenario / Instructions</label>
+          <textarea id="drill-prompt-input" rows="3" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+        <div class="field">
+          <label for="drill-target-input">Reference Phrase (optional)</label>
+          <textarea id="drill-target-input" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close-dialog="drill-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Drill</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="placement-dialog" class="modal-dialog modal-lg" closedby="any" aria-labelledby="placement-dialog-title">
+    <form id="placement-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="placement-dialog-title">3-Minute Placement Check</h1>
+        <button type="button" class="btn-icon" data-close-dialog="placement-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small-copy">
+          Skip beginner busywork. Answer what you know naturally (or leave blank if unsure) — Gemini Neon will calibrate your CEFR level and daily pace.
+        </p>
+        <div id="placement-items-host" class="stack-list"></div>
+        <div id="placement-result-host" class="placement-result" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close-dialog="placement-dialog">Close</button>
+        <button type="submit" id="placement-submit-btn" class="btn btn-primary">Calibrate My Level</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="usage-dialog" class="modal-dialog" closedby="any" aria-labelledby="usage-dialog-title">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h1 id="usage-dialog-title">Monthly API Usage</h1>
+        <button type="button" class="btn-icon" data-close-dialog="usage-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="usage-dialog-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" data-close-dialog="usage-dialog">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-dialog-title">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h1 id="confirm-dialog-title">Confirm Action</h1>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-dialog-message"></p>
+      </div>
+      <div class="modal-foot">
+        <form method="dialog" class="row-inline" autocomplete="off">
+          <button value="cancel" class="btn" autofocus>Cancel</button>
+          <button value="confirm" id="confirm-dialog-ok" class="btn btn-danger">Confirm</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 5-second Undo Toast -->
+  <div id="undo-toast" class="undo-toast" popover="manual" role="status" aria-live="polite">
+    <span id="undo-toast-text"></span>
+    <button type="button" id="undo-toast-btn" class="btn btn-sm btn-primary" hidden>Undo</button>
+    <button type="button" id="undo-toast-close" class="btn-icon" aria-label="Dismiss notification">✕</button>
+  </div>
+
+  <script type="module" src="/static/app.js?v=4"></script>
+</body>
+</html>

@@ -24,6 +24,7 @@ KNOWN_SUITE_APPS: dict[str, dict[str, Any]] = {
     "spending":  {"name": "Spending",  "color_light": "#7d2e5c", "color_dark": "#e38ec0", "order": 4},
     "study":     {"name": "Study",     "color_light": "#1e4e79", "color_dark": "#6cb2eb", "order": 5},
     "travel":    {"name": "Travel",    "color_light": "#a84624", "color_dark": "#f09471", "order": 6},
+    "language":  {"name": "Language",  "color_light": "#8f510c", "color_dark": "#f0b35c", "order": 7},
 }
 
 

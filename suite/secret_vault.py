@@ -142,6 +142,7 @@ def build_suite_vault_sections(
     need_gemini_key: bool,
     need_google_client_id: bool,
     need_tiingo_key: bool = False,
+    need_youtube_key: bool = False,
     need_sentry_backend: bool = False,
     need_sentry_frontend: bool = False,
 ) -> list[VaultSection]:
@@ -235,6 +236,35 @@ def build_suite_vault_sections(
                         required=False,
                         placeholder="Optional",
                         help_text="Leave blank to skip Tiingo and use yfinance.",
+                    ),
+                ),
+            )
+        )
+
+    if need_youtube_key:
+        sections.append(
+            VaultSection(
+                section_id="youtube",
+                title="YouTube Data API v3 Key (Optional — Language Lab)",
+                description=(
+                    "Powers curated YouTube immersion video discovery in Language Lab "
+                    "(read-only public search, 10,000 free units/day, no OAuth review needed). "
+                    "Leave blank to paste YouTube URLs manually."
+                ),
+                links=(
+                    VaultLink(
+                        "Open Google Cloud API Credentials",
+                        "https://console.cloud.google.com/apis/credentials",
+                    ),
+                ),
+                fields=(
+                    VaultField(
+                        name="youtube_api_key",
+                        label="YouTube Data API v3 Key",
+                        secret=True,
+                        required=False,
+                        placeholder="AIza... (optional)",
+                        help_text="Leave blank to skip automatic YouTube search and paste URLs manually.",
                     ),
                 ),
             )

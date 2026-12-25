@@ -35,6 +35,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "spending-tracker",
         "health-tracker",
         "focus-lab",
+        "language-lab",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path
@@ -192,3 +193,49 @@ def test_single_vault_fans_out_secrets_distinct_app_keys_bridge_and_ops(tmp_path
     spending_al = json.loads((allowlist_dir / "spending.json").read_text(encoding="utf-8"))
     assert "new@example.com" in spending_al["members"]
     assert "new@example.com" in upayload["apps"]["spending"]["members"]
+
+
+def test_language_lab_optional_youtube_api_key_vault_routing(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path)
+    allowlist_dir = tmp_path / "allowlists"
+    answers_path = tmp_path / "answers.json"
+    answers_path.write_text(
+        json.dumps(
+            {
+                "apps": ["language", "focus"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "local_dev_bypass": True,
+                "youtube_enabled": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "youtube_api_key": "AIzaSyFakeYouTubeKey9876543210xyz",
+            }
+        )
+
+    code, _ = run_agent_install(
+        root,
+        answers_path=answers_path,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    lang_env = parse_env_file(root / "apps" / "language-lab" / ".env")
+    focus_env = parse_env_file(root / "apps" / "focus-lab" / ".env")
+    assert lang_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
+    assert "YOUTUBE_API_KEY" not in focus_env

@@ -4,6 +4,7 @@
   const APP_ACCENT_KEYS = new Set([
     "focus",
     "health",
+    "language",
     "portfolio",
     "spending",
     "study",
