@@ -3,14 +3,16 @@
 
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const APP_KEY_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-  const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth"]);
+  const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth", "feedback"]);
   const APP_ACCENT_KEYS = new Set([
     "focus",
+    "giving",
     "health",
     "language",
     "portfolio",
     "spending",
     "study",
+    "tax",
     "travel",
   ]);
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -20,6 +22,7 @@
     session: null,
     config: { generation: "0", updated_at: "", updated_by: "", super_admins: [], apps: {} },
     status: { vm_status: "UNKNOWN", apps: {} },
+    openKeys: new Set(),
     dirty: false,
     pendingDeleteKey: null,
     gsiInitialized: false,
@@ -35,11 +38,13 @@
     adminView: document.getElementById("admin-view"),
     adminHeading: document.getElementById("admin-heading"),
     adminUserEmail: document.getElementById("admin-user-email"),
+    feedbackCount: document.getElementById("admin-feedback-count"),
     signoutBtn: document.getElementById("signout-btn"),
     adminBanner: document.getElementById("admin-banner"),
     adminError: document.getElementById("admin-error"),
     vmBadge: document.getElementById("vm-badge"),
     vmBadgeText: document.getElementById("vm-badge-text"),
+    toggleAllBtn: document.getElementById("toggle-all-btn"),
     wakeVmBtn: document.getElementById("wake-vm-btn"),
     refreshStatusBtn: document.getElementById("refresh-status-btn"),
     addAppBtn: document.getElementById("add-app-btn"),
@@ -72,6 +77,44 @@
         if (pressedOutside && isOutside(e, dialog)) dialog.close();
       });
     }
+  }
+
+  function syncToggleAllState() {
+    const items = [...els.appsList.querySelectorAll(":scope > details.disclosure-row")];
+    els.toggleAllBtn.hidden = items.length === 0;
+    if (items.length === 0) return;
+    const allOpen = items.every((d) => d.open);
+    els.toggleAllBtn.setAttribute("aria-expanded", String(allOpen));
+  }
+
+  function runToggleAll() {
+    const items = [...els.appsList.querySelectorAll(":scope > details.disclosure-row")];
+    if (items.length === 0) return;
+    const expand = els.toggleAllBtn.getAttribute("aria-expanded") !== "true";
+    for (const details of items) {
+      details.open = expand;
+      const key = details.dataset.appKey;
+      if (key) {
+        if (expand) state.openKeys.add(key);
+        else state.openKeys.delete(key);
+      }
+    }
+    syncToggleAllState();
+  }
+
+  // Invoker Commands for Expand/Collapse All, with click fallback when unsupported
+  if ("CommandEvent" in window) {
+    document.addEventListener(
+      "command",
+      (event) => {
+        if (event.command === "--toggle-all" && event.target === els.appsList) {
+          runToggleAll();
+        }
+      },
+      { capture: true }
+    );
+  } else {
+    els.toggleAllBtn.addEventListener("click", runToggleAll);
   }
 
   // Keep aria-invalid and aria-describedby synchronized with :user-invalid
@@ -282,11 +325,42 @@
     return { valid: [...new Set(items)], invalid };
   }
 
+  function suppressPasswordManagers(input) {
+    input.autocomplete = "off";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("data-1p-ignore", "true");
+    input.setAttribute("data-lpignore", "true");
+    input.setAttribute("data-bwignore", "true");
+    input.setAttribute("data-form-type", "other");
+  }
+
+  function summarizeAppMeta(app) {
+    const admins = (app.admins || []).length;
+    const members = (app.members || []).length;
+    const parts = [
+      `${admins} ${admins === 1 ? "admin" : "admins"}`,
+      `${members} ${members === 1 ? "member" : "members"}`,
+    ];
+    const lim = app.limits || {};
+    const hasCaps =
+      Number(lim.member_monthly_usd_limit) > 0 ||
+      Number(lim.app_monthly_usd_limit) > 0 ||
+      Number(lim.member_monthly_token_limit) > 0 ||
+      Number(lim.app_monthly_token_limit) > 0;
+    const hasCustomModels = Object.values(app.model_defaults || {}).some((v) =>
+      String(v || "").trim()
+    );
+    if (hasCaps) parts.push("API caps");
+    if (hasCustomModels) parts.push("Custom models");
+    return parts.join(" · ");
+  }
+
   function buildAllowlistBox(appKey, app, roleKey, titleText) {
     const box = document.createElement("div");
     box.className = "allowlist-box";
 
-    const heading = document.createElement("h3");
+    const heading = document.createElement("h2");
+    heading.className = "allowlist-box-title";
     heading.textContent = titleText;
     box.append(heading);
 
@@ -316,6 +390,7 @@
         rm.setAttribute("aria-label", `Remove ${email} from ${app.name} ${roleKey}`);
         rm.addEventListener("click", () => {
           app[roleKey] = app[roleKey].filter((e) => e !== email);
+          state.openKeys.add(appKey);
           setDirty(true);
           renderApps();
           announce(`Removed ${email} from ${app.name} ${roleKey}. Remember to save changes.`);
@@ -347,7 +422,6 @@
     input.id = inputId;
     input.type = "text";
     input.placeholder = "user@gmail.com";
-    input.autocomplete = "off";
     input.autocorrect = "off";
     input.autocapitalize = "none";
     input.spellcheck = false;
@@ -384,6 +458,7 @@
         app[otherRole] = (app[otherRole] || []).filter((x) => x !== email);
       }
       app[roleKey] = [...merged].sort();
+      state.openKeys.add(appKey);
       setDirty(true);
       renderApps();
       announce(`Added ${valid.join(", ")} to ${app.name} ${roleKey}.`);
@@ -418,15 +493,6 @@
     ["gemini-4-neon-xhigh", "Gemini Neon (Extra High)"],
   ];
 
-  function suppressPasswordManagers(input) {
-    input.autocomplete = "off";
-    input.setAttribute("autocomplete", "off");
-    input.setAttribute("data-1p-ignore", "true");
-    input.setAttribute("data-lpignore", "true");
-    input.setAttribute("data-bwignore", "true");
-    input.setAttribute("data-form-type", "other");
-  }
-
   function buildPolicyRow(titleText, noteText, fields) {
     const row = document.createElement("div");
     row.className = "policy-row";
@@ -446,7 +512,7 @@
     return row;
   }
 
-  function buildPolicySection(appKey, app) {
+  function buildPolicySection(appKey, app, onMetaChange) {
     if (!app.limits || typeof app.limits !== "object") {
       app.limits = {
         member_monthly_token_limit: 0,
@@ -472,20 +538,22 @@
       activeLimitBits.push(`$${app.limits.app_monthly_usd_limit}/app`);
     }
     if (Number(app.limits.member_monthly_token_limit) > 0) {
-      activeLimitBits.push(`${Number(app.limits.member_monthly_token_limit).toLocaleString()} tok/member`);
+      activeLimitBits.push(
+        `${Number(app.limits.member_monthly_token_limit).toLocaleString()} tok/member`
+      );
     }
     if (Number(app.limits.app_monthly_token_limit) > 0) {
-      activeLimitBits.push(`${Number(app.limits.app_monthly_token_limit).toLocaleString()} tok/app`);
+      activeLimitBits.push(
+        `${Number(app.limits.app_monthly_token_limit).toLocaleString()} tok/app`
+      );
     }
     const hasCustomModels = Object.values(app.model_defaults).some((v) => String(v || "").trim());
 
     const details = document.createElement("details");
     details.className = "policy-details";
-    if (activeLimitBits.length > 0 || hasCustomModels) {
-      details.open = true;
-    }
 
     const summary = document.createElement("summary");
+    summary.className = "policy-summary";
     const summaryTitle = document.createElement("span");
     summaryTitle.textContent = "API Spend Limits & Auto Model Defaults";
     const summaryHint = document.createElement("span");
@@ -516,8 +584,14 @@
       inp.value = cur && Number(cur) > 0 ? String(cur) : "";
       inp.addEventListener("input", () => {
         const raw = inp.value.trim();
-        app.limits[spec.key] = raw === "" ? 0 : (spec.isInt ? Math.max(0, parseInt(raw, 10) || 0) : Math.max(0, parseFloat(raw) || 0));
+        app.limits[spec.key] =
+          raw === ""
+            ? 0
+            : spec.isInt
+              ? Math.max(0, parseInt(raw, 10) || 0)
+              : Math.max(0, parseFloat(raw) || 0);
         setDirty(true);
+        onMetaChange();
       });
       f.append(lbl, inp);
       return f;
@@ -527,17 +601,40 @@
     limSection.className = "policy-section";
     const limHeading = document.createElement("div");
     limHeading.className = "policy-subheading";
-    limHeading.textContent = "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
+    limHeading.textContent =
+      "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
     limSection.append(
       limHeading,
       buildPolicyRow("Per-member limits", "Applies individually to each allowlisted member", [
-        makeLimitField({ key: "member_monthly_usd_limit", label: "USD / month", step: "0.5", placeholder: "0 (e.g. 5.00)" }),
-        makeLimitField({ key: "member_monthly_token_limit", label: "Tokens / month", step: "100000", placeholder: "0 (e.g. 2000000)", isInt: true }),
+        makeLimitField({
+          key: "member_monthly_usd_limit",
+          label: "USD / month",
+          step: "0.5",
+          placeholder: "0 (e.g. 5.00)",
+        }),
+        makeLimitField({
+          key: "member_monthly_token_limit",
+          label: "Tokens / month",
+          step: "100000",
+          placeholder: "0 (e.g. 2000000)",
+          isInt: true,
+        }),
       ]),
       buildPolicyRow("App-wide limits", "Combined across all members in this app", [
-        makeLimitField({ key: "app_monthly_usd_limit", label: "USD / month", step: "1", placeholder: "0 (e.g. 20.00)" }),
-        makeLimitField({ key: "app_monthly_token_limit", label: "Tokens / month", step: "100000", placeholder: "0 (e.g. 10000000)", isInt: true }),
-      ]),
+        makeLimitField({
+          key: "app_monthly_usd_limit",
+          label: "USD / month",
+          step: "1",
+          placeholder: "0 (e.g. 20.00)",
+        }),
+        makeLimitField({
+          key: "app_monthly_token_limit",
+          label: "Tokens / month",
+          step: "100000",
+          placeholder: "0 (e.g. 10000000)",
+          isInt: true,
+        }),
+      ])
     );
     details.append(limSection);
 
@@ -567,6 +664,7 @@
       sel.addEventListener("change", () => {
         app.model_defaults[spec.key] = sel.value;
         setDirty(true);
+        onMetaChange();
       });
       f.append(lbl, sel);
       return f;
@@ -580,13 +678,29 @@
     modSection.append(
       modHeading,
       buildPolicyRow("Member", "Gemini API key", [
-        makeModelField({ key: "member_chat", label: "Chat / Refinements", choices: MEMBER_MODEL_CHOICES }),
-        makeModelField({ key: "member_heavy", label: "Heavy (Boards / Tests / Grading)", choices: MEMBER_MODEL_CHOICES }),
+        makeModelField({
+          key: "member_chat",
+          label: "Chat / Refinements",
+          choices: MEMBER_MODEL_CHOICES,
+        }),
+        makeModelField({
+          key: "member_heavy",
+          label: "Heavy (Boards / Tests / Grading)",
+          choices: MEMBER_MODEL_CHOICES,
+        }),
       ]),
       buildPolicyRow("Admin", "Antigravity subscription", [
-        makeModelField({ key: "admin_chat", label: "Chat / Refinements", choices: ADMIN_MODEL_CHOICES }),
-        makeModelField({ key: "admin_heavy", label: "Heavy (Boards / Tests / Grading)", choices: ADMIN_MODEL_CHOICES }),
-      ]),
+        makeModelField({
+          key: "admin_chat",
+          label: "Chat / Refinements",
+          choices: ADMIN_MODEL_CHOICES,
+        }),
+        makeModelField({
+          key: "admin_heavy",
+          label: "Heavy (Boards / Tests / Grading)",
+          choices: ADMIN_MODEL_CHOICES,
+        }),
+      ])
     );
     details.append(modSection);
 
@@ -596,6 +710,7 @@
   function renderApps() {
     const entries = Object.entries(state.config.apps || {});
     els.appsList.textContent = "";
+    els.appsList.hidden = entries.length === 0;
     els.adminEmpty.hidden = entries.length > 0;
 
     if (state.config.updated_at) {
@@ -605,29 +720,47 @@
     }
 
     for (const [key, app] of entries) {
-      const card = document.createElement("section");
-      card.className = "admin-app-card";
-      card.dataset.appKey = key;
+      const details = document.createElement("details");
+      details.className = "disclosure-row admin-app-disclosure";
+      details.dataset.appKey = key;
+      if (state.openKeys.has(key)) {
+        details.open = true;
+      }
 
-      const header = document.createElement("div");
-      header.className = "admin-app-header";
+      details.addEventListener("toggle", () => {
+        if (details.open) state.openKeys.add(key);
+        else state.openKeys.delete(key);
+        syncToggleAllState();
+      });
 
-      const h2 = document.createElement("h2");
+      const summary = document.createElement("summary");
+      summary.className = "disclosure-summary";
+
+      const lead = document.createElement("span");
+      lead.className = "disclosure-lead";
       if (APP_ACCENT_KEYS.has(key)) {
         const swatch = document.createElement("span");
         swatch.className = "app-accent-dot";
         swatch.setAttribute("aria-hidden", "true");
-        h2.append(swatch);
+        lead.append(swatch);
       }
+
       const nameSpan = document.createElement("span");
+      nameSpan.className = "disclosure-title";
       nameSpan.textContent = app.name;
+
       const slugSpan = document.createElement("span");
       slugSpan.className = "slug-pill";
       slugSpan.textContent = key;
-      h2.append(nameSpan, slugSpan);
 
-      const rightControls = document.createElement("div");
-      rightControls.className = "status-bar-actions";
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "disclosure-meta";
+      metaSpan.textContent = summarizeAppMeta(app);
+
+      lead.append(nameSpan, slugSpan, metaSpan);
+
+      const trail = document.createElement("span");
+      trail.className = "disclosure-trail";
 
       const health = state.status.apps?.[key]?.healthy === true;
       const badge = document.createElement("span");
@@ -636,23 +769,19 @@
       dot.className = "dot";
       dot.setAttribute("aria-hidden", "true");
       const badgeText = document.createElement("span");
-      badgeText.textContent = health ? "Online" : state.status.vm_status === "RUNNING" ? "Starting" : "Asleep";
+      badgeText.textContent = health
+        ? "Online"
+        : state.status.vm_status === "RUNNING"
+          ? "Starting"
+          : "Asleep";
       badge.append(dot, badgeText);
+      trail.append(badge);
 
-      const removeBtn = document.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "btn btn--danger btn--sm";
-      removeBtn.textContent = "Remove";
-      removeBtn.setAttribute("aria-label", `Remove ${app.name}`);
-      removeBtn.addEventListener("click", () => {
-        state.pendingDeleteKey = key;
-        els.deleteAppMessage.textContent = `Remove "${app.name}" (${key}) and its allowlist from Wake Hub? You can still undo by reloading before saving.`;
-        els.deleteAppDialog.showModal();
-      });
+      summary.append(lead, trail);
+      details.append(summary);
 
-      rightControls.append(badge, removeBtn);
-      header.append(h2, rightControls);
-      card.append(header);
+      const body = document.createElement("div");
+      body.className = "disclosure-body";
 
       const fieldsGrid = document.createElement("div");
       fieldsGrid.className = "field-grid";
@@ -661,7 +790,14 @@
         { prop: "name", label: "Display name", type: "text", max: 80, required: true },
         { prop: "description", label: "Description", type: "text", max: 240, required: false },
         { prop: "url", label: "App URL", type: "url", max: 200, required: true, identifier: true },
-        { prop: "health_url", label: "Health URL", type: "url", max: 200, required: true, identifier: true },
+        {
+          prop: "health_url",
+          label: "Health URL",
+          type: "url",
+          max: 200,
+          required: true,
+          identifier: true,
+        },
       ];
 
       for (const spec of specs) {
@@ -697,7 +833,7 @@
         fieldsGrid.append(field);
       }
 
-      card.append(fieldsGrid);
+      body.append(fieldsGrid);
 
       const allowGrid = document.createElement("div");
       allowGrid.className = "allowlist-grid";
@@ -705,11 +841,34 @@
         buildAllowlistBox(key, app, "admins", "Admins"),
         buildAllowlistBox(key, app, "members", "Members")
       );
-      card.append(allowGrid);
-      card.append(buildPolicySection(key, app));
+      body.append(allowGrid);
 
-      els.appsList.append(card);
+      body.append(
+        buildPolicySection(key, app, () => {
+          metaSpan.textContent = summarizeAppMeta(app);
+        })
+      );
+
+      const footer = document.createElement("div");
+      footer.className = "disclosure-footer";
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn btn--danger btn--sm";
+      removeBtn.textContent = "Remove App";
+      removeBtn.setAttribute("aria-label", `Remove ${app.name}`);
+      removeBtn.addEventListener("click", () => {
+        state.pendingDeleteKey = key;
+        els.deleteAppMessage.textContent = `Remove "${app.name}" (${key}) and its allowlist from Wake Hub? You can still undo by reloading before saving.`;
+        els.deleteAppDialog.showModal();
+      });
+      footer.append(removeBtn);
+      body.append(footer);
+
+      details.append(body);
+      els.appsList.append(details);
     }
+
+    syncToggleAllState();
   }
 
   async function loadConfig() {
@@ -747,7 +906,9 @@
       });
       if (resp.status === 409) {
         const data = await resp.json().catch(() => ({}));
-        showError(data.detail || "Config was changed elsewhere. Click Reload to fetch the latest version.");
+        showError(
+          data.detail || "Config was changed elsewhere. Click Reload to fetch the latest version."
+        );
         return;
       }
       if (!resp.ok) {
@@ -772,6 +933,13 @@
       return;
     }
     els.adminUserEmail.textContent = `${state.session.user.email} (Super Admin)`;
+    const newFb = Number(state.session?.feedback_counts?.new || 0);
+    if (newFb > 0) {
+      els.feedbackCount.textContent = String(newFb);
+      els.feedbackCount.hidden = false;
+    } else {
+      els.feedbackCount.hidden = true;
+    }
     showView("admin");
     await Promise.all([loadConfig(), refreshStatus()]);
   }
@@ -853,9 +1021,12 @@
         member_heavy: "",
       },
     };
+    state.openKeys.add(key);
     setDirty(true);
     els.addAppDialog.close("added");
     renderApps();
+    const addedEl = els.appsList.querySelector(`details[data-app-key="${CSS.escape(key)}"]`);
+    addedEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     announce(`Added ${name}. Remember to click Save Changes.`);
   });
 
@@ -869,6 +1040,7 @@
     if (choice === "delete" && state.pendingDeleteKey) {
       const removed = state.config.apps[state.pendingDeleteKey];
       delete state.config.apps[state.pendingDeleteKey];
+      state.openKeys.delete(state.pendingDeleteKey);
       setDirty(true);
       renderApps();
       if (removed) announce(`Removed ${removed.name}. Remember to click Save Changes.`);
@@ -918,9 +1090,9 @@
       const cfgResp = await fetch("/api/public-config", { cache: "no-store" });
       if (cfgResp.ok) {
         state.publicConfig = await cfgResp.json();
-        document.title = `Admin | ${state.publicConfig.hub_title}`;
+        document.title = `Allowlists | ${state.publicConfig.hub_title}`;
         els.signinTitle.textContent = `${state.publicConfig.hub_title} Admin`;
-        els.adminHeading.textContent = `${state.publicConfig.hub_title} Admin`;
+        els.adminHeading.textContent = `${state.publicConfig.hub_title} Allowlists`;
       }
     } catch {
       // Keep default title

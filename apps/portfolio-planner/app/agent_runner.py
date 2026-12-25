@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import tempfile
@@ -10,6 +11,26 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
+
+_SUITE_FEEDBACK_MOD: Any = False
+
+
+def _load_suite_feedback() -> Any:
+    global _SUITE_FEEDBACK_MOD
+    if _SUITE_FEEDBACK_MOD is not False:
+        return _SUITE_FEEDBACK_MOD
+    candidate = Path(__file__).resolve().parents[3] / "suite" / "feedback.py"
+    if not candidate.is_file():
+        _SUITE_FEEDBACK_MOD = None
+        return None
+    spec = importlib.util.spec_from_file_location("_toolbox_suite_feedback", candidate)
+    if spec is None or spec.loader is None:
+        _SUITE_FEEDBACK_MOD = None
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _SUITE_FEEDBACK_MOD = mod
+    return mod
 
 
 def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
@@ -85,8 +106,19 @@ class DockerAgyRunner:
             "turn_id": turn_id,
         }
         env_file_path: Path | None = None
+        fb_mod = _load_suite_feedback() if not scope_key.startswith("parse:") else None
+        feedback_dir: Path | None = None
+        resolved_model = model
 
         try:
+            effective_prompt = prompt
+            if fb_mod is not None:
+                feedback_dir = fb_mod.create_turn_feedback_dir()
+                effective_prompt = fb_mod.append_feedback_instructions(
+                    prompt,
+                    app_key="portfolio",
+                    is_followup=bool(conversation_id),
+                )
             use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
             if use_admin_oauth:
                 gemini_dir = self.settings.admin_gemini_dir
@@ -147,6 +179,8 @@ class DockerAgyRunner:
                 "-v",
                 f"{gemini_dir}:/home/student/.gemini",
             ]
+            if feedback_dir is not None:
+                cmd.extend(["-v", f"{feedback_dir}:/feedback"])
             if env_file_path is not None:
                 cmd.extend(["--env-file", str(env_file_path)])
 
@@ -155,7 +189,7 @@ class DockerAgyRunner:
                     self.settings.agent_image,
                     "agy",
                     "-p",
-                    prompt,
+                    effective_prompt,
                     "--output-format",
                     "stream-json",
                     "--dangerously-skip-permissions",
@@ -210,10 +244,13 @@ class DockerAgyRunner:
 
                 kind = event.get("event")
                 if kind == "init":
+                    init_model = (event.get("init") or {}).get("model")
+                    if init_model:
+                        resolved_model = str(init_model)
                     yield {
                         "type": "init",
                         "conversation_id": event.get("conversation_id", ""),
-                        "model": (event.get("init") or {}).get("model", model),
+                        "model": init_model or model,
                     }
                 elif kind == "step_update":
                     su = event.get("step_update") or {}
@@ -250,5 +287,14 @@ class DockerAgyRunner:
                 }
         finally:
             self._active_containers.pop(scope_key, None)
+            if fb_mod is not None and feedback_dir is not None:
+                fb_mod.ingest_turn_feedback(
+                    feedback_dir,
+                    app_key="portfolio",
+                    allowlist_file=self.settings.allowlist_file,
+                    release=self.settings.sentry_release,
+                    model=resolved_model,
+                    user_role=user_role,
+                )
             if env_file_path is not None:
                 env_file_path.unlink(missing_ok=True)

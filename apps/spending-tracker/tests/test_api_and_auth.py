@@ -499,3 +499,92 @@ def test_timezone_awareness_on_overview_receipt_and_export(tmp_path: Path, monke
     assert "Today's date: 2026-12-24" in prompt
 
 
+def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    cfg = replace(_make_settings(tmp_path), internal_context_token="bridge-secret-xyz")
+    app = create_spending_app(cfg)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # Rejects missing/invalid token and proxied Cloudflare requests
+    assert client.get("/internal/context", params={"email": "alice@example.com"}).status_code == 403
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "alice@example.com"},
+            headers={"Authorization": "Bearer wrong"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "alice@example.com"},
+            headers={"Authorization": "Bearer bridge-secret-xyz", "cf-ray": "abc"},
+        ).status_code
+        == 403
+    )
+
+    p_acc = client.post(
+        "/api/accounts",
+        json={"name": "Personal Checking", "institution": "Chase", "account_type": "checking", "entity_scope": "personal"},
+    ).json()["account"]
+    llc_acc = client.post(
+        "/api/accounts",
+        json={"name": "Hobby LLC Checking", "institution": "Chase", "account_type": "checking", "entity_scope": "llc"},
+    ).json()["account"]
+
+    # Record tax payments + LLC expense (0 gross LLC inflows)
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-04-15",
+            "merchant_name": "IRS USATAXPYMT Q1 EST",
+            "amount_usd": -6000.0,
+            "flow_kind": "tax",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-06-15",
+            "merchant_name": "CA FTB WEB PAY",
+            "amount_usd": -2500.0,
+            "flow_kind": "tax",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": llc_acc["id"],
+            "tx_date": "2026-03-10",
+            "merchant_name": "CA FTB FORM 3522 LLC TAX",
+            "amount_usd": -800.0,
+            "flow_kind": "expense",
+            "entity_scope": "llc",
+        },
+    ).status_code == 200
+
+    res = client.get(
+        "/internal/context",
+        params={"email": "alice@example.com", "tax_year": 2026},
+        headers={"Authorization": "Bearer bridge-secret-xyz"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["found"] is True
+    assert body["tax_year"] == 2026
+    assert body["tax_paid_usd"] == 8500.0
+    assert body["llc"]["gross_inflows_usd"] == 0.0
+    assert body["llc"]["gross_expenses_usd"] == 800.0
+    assert body["llc"]["has_inflows"] is False
+    jurisdictions = {p["jurisdiction"] for p in body["tax_payments"]}
+    assert {"federal", "ca"}.issubset(jurisdictions)
+
+
+

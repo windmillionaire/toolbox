@@ -48,3 +48,28 @@ def test_validate_custom_hooks_handles_valid_and_invalid_modules(tmp_path: Path)
     res_bad = validate_custom_hooks(tmp_path, app_key="spending")
     assert res_bad["ok"] is False
     assert res_bad["hooks"]["spending"]["status"] == "error"
+
+
+def test_inspect_csv_detects_schwab_daf_exports_without_leaking_pii(tmp_path: Path) -> None:
+    grants_csv = tmp_path / "schwab_grants.csv"
+    grants_csv.write_text(
+        "Requested Date,Status,Charity Name,Amount,Submitted By\n"
+        '12/01/2026,Approved,"Direct Cash Foundation","$1,250.00",Alex Donor\n',
+        encoding="utf-8",
+    )
+    rep = inspect_csv_structure(grants_csv)
+    assert rep["ok"] is True
+    assert rep["builtin_matches"]["giving_planner"] == "schwab_daf_grants"
+    dumped = json.dumps(rep)
+    for sensitive in ("Direct Cash Foundation", "Alex Donor", "1,250.00"):
+        assert sensitive not in dumped
+
+    contribs_csv = tmp_path / "schwab_contribs.csv"
+    contribs_csv.write_text(
+        "Requested Date,Status,Asset Source,Quantity,Symbol,Asset Description,Asset Type,Fair Market Value,Attributed to\n"
+        '01/01/2001,Complete,Journal,15,ACME,ACME CORP,Security,"$4,500.00",Alex Donor\n',
+        encoding="utf-8",
+    )
+    rep_c = inspect_csv_structure(contribs_csv)
+    assert rep_c["builtin_matches"]["giving_planner"] == "schwab_daf_contributions"
+    assert "ACME CORP" not in json.dumps(rep_c)

@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Giving Planner</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Auth Gate -->
+  <section id="auth-view" class="auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">G</span>
+        <span>Giving Planner</span>
+      </div>
+      <p class="muted">
+        Private DAF &amp; charitable giving portfolio planner with drop-in Schwab CSV history,
+        live IRS Form 990 financials, multi-axis charity audits, and an AI Giving Advisor.
+      </p>
+      <div id="google-signin-slot" class="auth-btn-slot"></div>
+      <div id="dev-login-wrap" hidden>
+        <button id="dev-login-btn" type="button" class="btn btn-primary" style="width:100%">
+          Sign in (Local Dev Bypass)
+        </button>
+      </div>
+      <p id="auth-error" class="text-danger" hidden></p>
+    </div>
+  </section>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="icon-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="Personal Suite menu"
+          title="Personal Suite apps"
+          hidden
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
+              <span>AI Giving Advisor</span>
+              <span aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div id="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div class="suite-mobile-account">
+            <div id="suite-account-user" class="meta-inline" style="padding:0 0.55rem 0.25rem;" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="brand-title">Giving Planner</div>
+        <span id="topbar-granted-pill" class="pill pill-accent num">—</span>
+        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
+          AI Advisor
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <div id="channel-segmented" class="segmented" role="group" aria-label="Giving channel">
+          <button type="button" data-channel="all" aria-pressed="true">All</button>
+          <button type="button" data-channel="daf" aria-pressed="false">DAF</button>
+          <button type="button" data-channel="direct" aria-pressed="false">Direct</button>
+        </div>
+        <select id="timeframe-select" class="select-sm" aria-label="Timeframe">
+          <option value="12m">Trailing 12M</option>
+          <option value="ytd">YTD</option>
+          <option value="full_year">Full Year</option>
+          <option value="3y">Trailing 3Y</option>
+          <option value="all">All Time</option>
+          <option value="custom">Custom</option>
+        </select>
+        <select id="year-select" class="select-sm" aria-label="Calendar year" hidden></select>
+        <input id="custom-from-input" type="date" class="select-sm" aria-label="Custom start date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input id="custom-to-input" type="date" class="select-sm" aria-label="Custom end date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <span id="portfolio-pill" class="pill pill-muted num" hidden>Portfolio: —</span>
+        <span id="user-pill" class="pill pill-muted"></span>
+        <button
+          id="shortcuts-btn"
+          type="button"
+          class="icon-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div class="shortcut-row"><dt><kbd>Cmd/Ctrl</kbd>+<kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
+            <div class="shortcut-row"><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch sections</dd></div>
+            <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
+            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / modal</dd></div>
+            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
+          </dl>
+        </div>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="sample-banner" class="sample-banner" hidden>
+      <div class="row-inline">
+        <strong>Sample Giving Data Active</strong>
+        <span class="muted">Synthetic DAF stock transfers, grants, and Form 990 snapshots are loaded. Drop your real Schwab CSVs or clear whenever ready.</span>
+      </div>
+      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+    </div>
+
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Resizable Left AI Giving Advisor Drawer -->
+      <aside id="advisor-pane" class="advisor-pane" aria-label="AI Giving Advisor">
+        <div class="advisor-header">
+          <div>
+            <strong style="font-size:0.95rem;">AI Giving Advisor</strong>
+            <div class="meta-inline">Sandboxed agy · 990s + Web Research + Python</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button id="chat-new-btn" type="button" class="btn btn-sm">+ New</button>
+            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor">✕</button>
+          </div>
+        </div>
+
+        <div class="advisor-thread-bar">
+          <select id="chat-thread-select" aria-label="Select advisor thread"></select>
+          <button id="chat-delete-thread-btn" type="button" class="btn btn-ghost btn-sm text-danger" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages"></div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off">
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            rows="2"
+            placeholder="Ask to audit an org, compare alternatives, check 990 reserves, or draft a grant slate…"
+            aria-label="Message AI Giving Advisor"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <div class="composer-bar">
+            <span id="advisor-status" class="meta-inline"></span>
+            <div class="row-inline">
+              <button id="chat-cancel-btn" type="button" class="btn btn-sm text-danger" hidden>Stop</button>
+              <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Advisor panel"
+        tabindex="0"
+      ></div>
+      <div id="advisor-scrim" class="drawer-scrim" hidden></div>
+
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main">
+        <div class="tabs-bar-wrap">
+          <div class="tabs-bar" role="tablist" aria-label="Giving Planner sections">
+            <button id="tab-btn-overview" type="button" class="tab-btn" role="tab" data-tab="overview" aria-selected="true" aria-controls="panel-overview">
+              Overview
+            </button>
+            <button id="tab-btn-orgs" type="button" class="tab-btn" role="tab" data-tab="orgs" aria-selected="false" aria-controls="panel-orgs">
+              Organizations &amp; Audits
+              <span id="orgs-attention-badge" class="tab-badge tab-badge-warn" hidden>0</span>
+            </button>
+            <button id="tab-btn-ledger" type="button" class="tab-btn" role="tab" data-tab="ledger" aria-selected="false" aria-controls="panel-ledger">
+              DAF &amp; Grants
+              <span id="slates-count-badge" class="tab-badge" hidden>0</span>
+            </button>
+            <button id="tab-btn-thesis" type="button" class="tab-btn" role="tab" data-tab="thesis" aria-selected="false" aria-controls="panel-thesis">
+              Thesis &amp; Settings
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 1: OVERVIEW -->
+        <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-overview">
+          <div id="empty-state-card" class="card" hidden>
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Start Your Giving Portfolio</h2>
+                <p class="card-sub">Drop your Schwab Charitable / DAFgiving360 CSVs (Grant History, Contribution History, and DAF Positions) or load synthetic sample data to explore.</p>
+              </div>
+              <div class="row-inline">
+                <button id="empty-goto-import-btn" type="button" class="btn btn-primary btn-sm">Import Schwab CSVs</button>
+                <button id="empty-seed-sample-btn" type="button" class="btn btn-sm">Load Sample Data</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="kpi-grid" class="kpi-grid"></div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
+                  <p id="cause-alloc-sub" class="card-sub">Click any cause to filter your organization roster.</p>
+                </div>
+                <button id="rebalance-advisor-btn" type="button" class="btn btn-sm">Draft Rebalance Slate</button>
+              </div>
+              <div id="cause-bars-host"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Giving Mix &amp; DAF Pool</h2>
+                  <p class="card-sub">Share of grants in window + latest DAF investment holdings.</p>
+                </div>
+              </div>
+              <div id="cause-donut-host"></div>
+              <div id="daf-holdings-section" hidden>
+                <div class="meta-inline strong" style="margin-bottom:0.35rem;">Latest DAF Holdings</div>
+                <div id="daf-holdings-list" class="holdings-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Monthly DAF Inflows vs. Grants</h2>
+                  <p class="card-sub">Compare stock/cash transfers into your DAF against grants distributed to charities.</p>
+                </div>
+              </div>
+              <div id="monthly-flow-host"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Audit &amp; Pacing Radar</h2>
+                  <p class="card-sub">Orgs overdue for review, high reserves (&ge;36 mo), or unreviewed active recipients.</p>
+                </div>
+                <button id="audit-overdue-advisor-btn" type="button" class="btn btn-sm">Audit Flagged Orgs</button>
+              </div>
+              <div id="attention-list" class="attention-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: ORGANIZATIONS & AUDITS -->
+        <section id="panel-orgs" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-orgs" hidden>
+          <div class="toolbar">
+            <div class="row-inline">
+              <input
+                id="org-search-input"
+                type="search"
+                placeholder="Search organizations or EIN…"
+                aria-label="Search organizations"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+              <select id="org-filter-select" class="select-sm" aria-label="Filter organizations">
+                <option value="all">All Organizations</option>
+                <option value="needs_audit">Needs Audit / Overdue</option>
+                <option value="active">Active Recipients</option>
+                <option value="candidate">Candidates</option>
+                <option value="watch_sunset">Watch / Trim / Sunset</option>
+              </select>
+              <select id="org-cause-filter" class="select-sm" aria-label="Filter by cause">
+                <option value="">All Causes</option>
+              </select>
+            </div>
+            <div class="row-inline">
+              <button id="auto-assign-causes-btn" type="button" class="btn btn-sm" hidden>Auto-Assign Causes with AI</button>
+              <button id="enrich-missing-btn" type="button" class="btn btn-sm">Enrich Missing 990s</button>
+              <button id="add-org-btn" type="button" class="btn btn-primary btn-sm">+ Add Org</button>
+            </div>
+          </div>
+
+          <div id="enrich-status-banner" class="card" hidden></div>
+
+          <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Organizations and audit status">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Organization</th>
+                  <th scope="col">Cause</th>
+                  <th scope="col" class="num">Trailing 12M</th>
+                  <th scope="col">Cadence</th>
+                  <th scope="col">Form 990 Snapshot</th>
+                  <th scope="col">Verdict &amp; Audit</th>
+                  <th scope="col" class="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="orgs-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- TAB 3: DAF & GRANTS -->
+        <section id="panel-ledger" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ledger" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Drop Schwab DAF / Brokerage CSVs or Receipts</h2>
+                <p class="card-sub">
+                  Drop one or multiple files at once: Schwab Grant History, Contribution History (auto-handles <code>01/01/2001</code> placeholder dates), DAF Positions, Schwab Brokerage Transfers, or Generic CSVs.
+                </p>
+              </div>
+              <div class="row-inline">
+                <label class="btn btn-sm" style="cursor:pointer;">
+                  Scan Receipt PDF/Photo
+                  <input id="receipt-file-input" type="file" accept=".pdf,image/*" hidden>
+                </label>
+                <button id="add-grant-btn" type="button" class="btn btn-sm">+ Grant</button>
+                <button id="add-contrib-btn" type="button" class="btn btn-sm">+ DAF Transfer</button>
+                <button id="add-checkpoint-btn" type="button" class="btn btn-sm">+ Balance</button>
+              </div>
+            </div>
+
+            <div id="csv-dropzone" class="dropzone">
+              <p class="strong">Drag &amp; drop CSV exports here, or select files</p>
+              <p class="meta-inline">100% local deterministic parsing · duplicate-safe re-imports · donor names scrubbed automatically</p>
+              <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+                Choose CSV File(s)
+                <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple hidden>
+              </label>
+            </div>
+
+            <div id="import-preview-host" hidden></div>
+          </div>
+
+          <div class="toolbar">
+            <div id="ledger-subview-segmented" class="segmented" role="group" aria-label="Ledger section">
+              <button type="button" data-subview="grants" aria-pressed="true">Grants Ledger</button>
+              <button type="button" data-subview="contributions" aria-pressed="false">DAF Contributions</button>
+              <button type="button" data-subview="slates" aria-pressed="false">Grant Slates</button>
+              <button type="button" data-subview="checkpoints" aria-pressed="false">Balance History</button>
+            </div>
+            <div class="row-inline">
+              <input
+                id="ledger-search-input"
+                type="search"
+                placeholder="Filter ledger…"
+                aria-label="Filter grants or contributions"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+              <button id="new-slate-btn" type="button" class="btn btn-primary btn-sm" hidden>+ New Grant Slate</button>
+            </div>
+          </div>
+
+          <div id="subview-grants">
+            <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Grants ledger">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Organization</th>
+                    <th scope="col">Cause</th>
+                    <th scope="col">Channel &amp; Status</th>
+                    <th scope="col" class="num">Amount</th>
+                    <th scope="col" class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="grants-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="subview-contributions" hidden>
+            <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="DAF contributions ledger">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Asset</th>
+                    <th scope="col" class="num">Shares</th>
+                    <th scope="col" class="num">Fair Market Value</th>
+                    <th scope="col" class="num">Cost Basis / Gain Avoided</th>
+                    <th scope="col" class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="contributions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="subview-slates" hidden>
+            <div id="slates-list" style="display:flex;flex-direction:column;gap:0.85rem;"></div>
+          </div>
+
+          <div id="subview-checkpoints" hidden>
+            <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="DAF balance checkpoints">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">As Of</th>
+                    <th scope="col">Source</th>
+                    <th scope="col">Holdings / Notes</th>
+                    <th scope="col" class="num">Balance</th>
+                    <th scope="col" class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="checkpoints-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: THESIS & SETTINGS -->
+        <section id="panel-thesis" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-thesis" hidden>
+          <div class="two-col-grid">
+            <form id="settings-form" class="card" autocomplete="off">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Personal Giving Thesis &amp; Targets</h2>
+                  <p class="card-sub">Guides your AI Giving Advisor and powers pacing &amp; tax-leverage estimates.</p>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Save Policy</button>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="set-daf-provider">DAF Provider</label>
+                  <input id="set-daf-provider" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+                <div class="field">
+                  <label for="set-annual-target">Annual Giving Target ($)</label>
+                  <input id="set-annual-target" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+                <div class="field">
+                  <label for="set-review-cadence">Org Re-Audit Cadence (Months)</label>
+                  <input id="set-review-cadence" type="number" min="1" max="60" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+                <div class="field">
+                  <label for="set-marginal-rate">Est. Marginal Tax Rate (%)</label>
+                  <input id="set-marginal-rate" type="number" min="0" max="65" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+                <div class="field">
+                  <label for="set-ltcg-rate">Est. LTCG + NIIT Rate (%)</label>
+                  <input id="set-ltcg-rate" type="number" min="0" max="45" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+              </div>
+              <div class="field">
+                <label for="set-thesis-notes">Giving Thesis &amp; Principles</label>
+                <textarea id="set-thesis-notes" rows="5" placeholder="Describe your cause priorities, evidence bar, local vs. global balance, and rules for sunsetting legacy orgs…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+              </div>
+            </form>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Cause Buckets &amp; Target Weights</h2>
+                  <p id="cause-target-sum-note" class="card-sub">Target percentages should ideally sum to 100%.</p>
+                </div>
+                <button id="add-cause-btn" type="button" class="btn btn-sm">+ Add Cause</button>
+              </div>
+              <div id="causes-editor-list" style="display:flex;flex-direction:column;gap:0.55rem;"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Data Portability &amp; Demo Controls</h2>
+                <p class="card-sub">Export your complete giving portfolio, audits, and history anytime.</p>
+              </div>
+              <div class="row-inline">
+                <a href="/api/export?format=json" class="btn btn-sm">Export JSON</a>
+                <a href="/api/export?format=csv" class="btn btn-sm">Export Grants CSV</a>
+                <button id="settings-seed-sample-btn" type="button" class="btn btn-sm">Load Sample Data</button>
+                <button id="settings-clear-all-btn" type="button" class="btn btn-sm text-danger">Clear All Data</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: Organization Detail, 990 Lookup & 5-Axis Effectiveness Audit -->
+  <dialog id="org-modal" class="modal-dialog" closedby="any" aria-labelledby="org-modal-title">
+    <div class="modal-head">
+      <div>
+        <h3 id="org-modal-title">Organization Detail</h3>
+        <div id="org-modal-sub" class="meta-inline"></div>
+      </div>
+      <div class="row-inline">
+        <button id="org-modal-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
+        <button id="org-modal-close-btn" type="button" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <form id="org-profile-form" autocomplete="off" style="display:flex;flex-direction:column;gap:0.75rem;">
+        <div class="form-grid">
+          <div class="field">
+            <label for="org-ed-name">Organization Name</label>
+            <input id="org-ed-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="org-ed-ein">EIN (9 digits)</label>
+            <div class="row-inline" style="flex-wrap:nowrap;">
+              <input id="org-ed-ein" type="text" placeholder="XX-XXXXXXX" style="flex:1 1 auto;min-inline-size:0;width:0;" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <button id="org-ed-enrich-btn" type="button" class="btn btn-sm" style="flex-shrink:0;">Fetch 990</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="org-ed-cause">Cause Bucket</label>
+            <select id="org-ed-cause"></select>
+          </div>
+          <div class="field">
+            <label for="org-ed-status">Status</label>
+            <select id="org-ed-status">
+              <option value="active">Active</option>
+              <option value="candidate">Candidate</option>
+              <option value="paused">Paused</option>
+              <option value="sunset">Sunset</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="org-ed-website">Website</label>
+            <input id="org-ed-website" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div id="propublica-picker" class="preview-file-card" hidden></div>
+        <div class="row-inline" style="justify-content:space-between;">
+          <button id="org-propublica-search-btn" type="button" class="btn btn-sm">Search ProPublica by Name</button>
+          <button type="submit" class="btn btn-sm">Save Profile</button>
+        </div>
+      </form>
+
+      <div class="card" style="padding:0.8rem;">
+        <div class="card-head">
+          <div>
+            <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
+            <div id="org-990-summary" class="meta-inline"></div>
+          </div>
+          <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
+        </div>
+        <div id="org-990-chart-host"></div>
+      </div>
+
+      <form id="org-audit-form" class="card" style="padding:0.8rem;" autocomplete="off">
+        <div class="card-head">
+          <div>
+            <strong style="font-size:0.9rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
+            <div class="meta-inline">Look beyond overhead %: score evidence, leverage, room for funding, transparency, and alignment.</div>
+          </div>
+          <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
+            <option value="core">Core / Increase</option>
+            <option value="keep" selected>Keep</option>
+            <option value="watch">Watch / Re-evaluate</option>
+            <option value="trim">Trim</option>
+            <option value="sunset">Sunset</option>
+          </select>
+        </div>
+        <div class="score-grid">
+          <div class="field">
+            <label for="audit-evidence">Evidence &amp; Outcomes (1–5)</label>
+            <input id="audit-evidence" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="audit-cost-eff">Cost-Effectiveness (1–5)</label>
+            <input id="audit-cost-eff" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="audit-room">Room for Funding (1–5)</label>
+            <input id="audit-room" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="audit-transparency">Transparency &amp; 990 (1–5)</label>
+            <input id="audit-transparency" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="audit-alignment">Values Alignment (1–5)</label>
+            <input id="audit-alignment" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="audit-rationale">Audit Notes &amp; Evidence Summary</label>
+          <textarea id="audit-rationale" rows="3" placeholder="Summarize GiveWell/GWWC/independent reviews, reserve runway, leadership health, and decision rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+        <div class="row-inline" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary btn-sm">Save Audit Scorecard</button>
+        </div>
+      </form>
+
+      <div class="card" style="padding:0.8rem;">
+        <div class="card-head">
+          <div>
+            <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
+            <div class="meta-inline">Uploaded PDF text is extracted locally for your AI Giving Advisor to inspect.</div>
+          </div>
+          <label class="btn btn-sm" style="cursor:pointer;">
+            Upload PDF
+            <input id="org-doc-file-input" type="file" accept=".pdf,.txt,.md" hidden>
+          </label>
+        </div>
+        <div id="org-docs-list" class="meta-inline">No documents uploaded yet.</div>
+      </div>
+
+      <div id="org-audit-history"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="org-modal-delete-btn" type="button" class="btn btn-sm text-danger" style="margin-right:auto;">Delete Org</button>
+      <button id="org-modal-done-btn" type="button" class="btn btn-sm">Close</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Add / Edit Grant -->
+  <dialog id="grant-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="grant-modal-title">
+    <div class="modal-head">
+      <h3 id="grant-modal-title">Record Grant</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+    </div>
+    <form id="grant-form" autocomplete="off" style="display:contents;">
+      <div class="modal-body">
+        <div class="field">
+          <label for="gr-org-name">Organization Name</label>
+          <input id="gr-org-name" type="text" list="orgs-datalist" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <datalist id="orgs-datalist"></datalist>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="gr-date">Grant Date</label>
+            <input id="gr-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="gr-amount">Amount ($)</label>
+            <input id="gr-amount" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="gr-channel">Channel</label>
+            <select id="gr-channel">
+              <option value="daf">DAF Grant</option>
+              <option value="direct">Direct Donation</option>
+              <option value="employer_match">Employer Match</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="gr-status">Status</label>
+            <select id="gr-status">
+              <option value="approved">Approved</option>
+              <option value="paid">Paid</option>
+              <option value="pending">Pending</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="gr-designation">Designation / Purpose</label>
+          <input id="gr-designation" type="text" placeholder="Where needed most" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="gr-memo">Memo</label>
+          <input id="gr-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Grant</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Add / Edit DAF Contribution -->
+  <dialog id="contrib-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="contrib-modal-title">
+    <div class="modal-head">
+      <h3 id="contrib-modal-title">Log DAF Contribution</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+    </div>
+    <form id="contrib-form" autocomplete="off" style="display:contents;">
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="cn-date">Transfer Date</label>
+            <input id="cn-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="cn-asset-kind">Asset Type</label>
+            <select id="cn-asset-kind">
+              <option value="stock">Appreciated Stock</option>
+              <option value="etf_fund">ETF / Mutual Fund</option>
+              <option value="cash">Cash</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cn-symbol">Ticker Symbol</label>
+            <input id="cn-symbol" type="text" placeholder="e.g. VTI" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="cn-shares">Shares</label>
+            <input id="cn-shares" type="number" min="0" step="0.0001" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="cn-fmv">Fair Market Value ($)</label>
+            <input id="cn-fmv" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="cn-basis">Original Cost Basis ($) <span class="muted">(optional)</span></label>
+            <input id="cn-basis" type="number" min="0" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="cn-memo">Notes</label>
+          <input id="cn-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Contribution</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Record DAF Balance Checkpoint -->
+  <dialog id="checkpoint-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="checkpoint-modal-title">
+    <div class="modal-head">
+      <h3 id="checkpoint-modal-title">Record DAF Balance Checkpoint</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+    </div>
+    <form id="checkpoint-form" autocomplete="off" style="display:contents;">
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="ck-date">As-Of Date</label>
+            <input id="ck-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="ck-balance">Total DAF Balance ($)</label>
+            <input id="ck-balance" type="number" min="0" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="ck-notes">Notes</label>
+          <input id="ck-notes" type="text" placeholder="Or drop your Schwab DAF Positions CSV for automatic snapshots" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Checkpoint</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Create/Edit Grant Slate -->
+  <dialog id="slate-modal" class="modal-dialog" closedby="any" aria-labelledby="slate-modal-title">
+    <div class="modal-head">
+      <h3 id="slate-modal-title">Draft Grant Slate</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+    </div>
+    <form id="slate-form" autocomplete="off" style="display:contents;">
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="sl-title">Slate Title</label>
+            <input id="sl-title" type="text" required placeholder="e.g. Q4 DAF Rebalance Slate" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="sl-budget">Target Budget ($)</label>
+            <input id="sl-budget" type="number" min="0" step="50" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+        <div class="field">
+          <label for="sl-notes">Notes</label>
+          <input id="sl-notes" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="row-inline" style="justify-content:space-between;">
+          <strong style="font-size:0.86rem;">Planned Grants</strong>
+          <button id="sl-add-item-btn" type="button" class="btn btn-sm">+ Add Line</button>
+        </div>
+        <div id="sl-items-host" style="display:flex;flex-direction:column;gap:0.5rem;"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Grant Slate</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Generic Confirmation Dialog (zero window.confirm) -->
+  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
+    <div class="modal-head">
+      <h3 id="confirm-title">Confirm Action</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="confirm-message"></p>
+    </div>
+    <div class="modal-foot">
+      <button id="confirm-cancel-btn" type="button" class="btn btn-sm" autofocus>Cancel</button>
+      <button id="confirm-ok-btn" type="button" class="btn btn-danger btn-sm">Confirm</button>
+    </div>
+  </dialog>
+
+  <!-- Manual Popover Toast Notifications Container -->
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
+
+  <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
+  <script type="module" src="/static/app.js?v=9"></script>
+</body>
+</html>

@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Wake Hub</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="/static/app.js?v=3" defer></script>
+  <script src="/static/app.js?v=4" defer></script>
 </head>
 <body>
   <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
@@ -44,7 +46,11 @@
         <span id="user-email" class="topbar-user"></span>
       </div>
       <nav class="topbar-nav" aria-label="Primary">
-        <a id="admin-link" class="btn btn--sm" href="/admin" hidden>Manage Allowlists</a>
+        <a id="feedback-link" class="btn btn--sm" href="/feedback" hidden>
+          <span>Feedback</span>
+          <span id="feedback-count" class="count-pill" hidden></span>
+        </a>
+        <a id="admin-link" class="btn btn--sm" href="/admin" hidden>Allowlists</a>
         <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
       </nav>
     </header>
@@ -66,7 +72,8 @@
         </div>
       </div>
 
-      <ul id="app-grid" class="app-grid" role="list"></ul>
+      <ul id="app-list" class="app-list" aria-label="Available apps"></ul>
+
       <div id="empty-apps" class="card center-card" hidden>
         <p class="muted">No apps are configured for your account yet.</p>
         <a id="empty-admin-link" class="btn btn--primary" href="/admin" hidden>Configure Apps in Admin</a>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Feedback | Wake Hub</title>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="/static/feedback.js?v=1" defer></script>
+</head>
+<body>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <!-- Unauthenticated Sign-In View -->
+  <div id="signin-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1 id="signin-title">Feedback Sign-In</h1>
+      <p class="muted">Sign in with a super-admin Google account to review agent feedback.</p>
+      <div id="gsi-slot" class="gsi-slot"></div>
+      <div id="signin-error" class="banner banner--error" role="alert" hidden></div>
+    </main>
+  </div>
+
+  <!-- Forbidden View -->
+  <div id="forbidden-view" class="shell shell--narrow" hidden>
+    <main class="card center-card">
+      <h1>Access Denied</h1>
+      <p class="muted">Your account does not have super-admin permissions.</p>
+      <p><a class="btn" href="/">Back to Apps</a></p>
+    </main>
+  </div>
+
+  <!-- Feedback Triage View -->
+  <div id="feedback-view" class="shell shell--wide" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <h1 id="feedback-heading">Agent Feedback</h1>
+        <span id="feedback-user-email" class="topbar-user"></span>
+      </div>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a class="btn btn--sm" href="/">Apps</a>
+        <a class="btn btn--sm" href="/admin">Allowlists</a>
+        <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
+      </nav>
+    </header>
+
+    <main>
+      <div id="feedback-banner" class="banner" role="status" hidden></div>
+      <div id="feedback-error" class="banner banner--error" role="alert" hidden></div>
+
+      <div class="fb-summary-strip">
+        <div id="status-pills" class="fb-pills" role="group" aria-label="Filter by status">
+          <button type="button" class="filter-pill" data-status="open" aria-pressed="true">
+            <span>Open</span>
+            <span id="cnt-open" class="count-pill count-pill--muted">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-status="new" aria-pressed="false">
+            <span>New</span>
+            <span id="cnt-new" class="count-pill">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-status="planned" aria-pressed="false">
+            <span>Planned</span>
+            <span id="cnt-planned" class="count-pill count-pill--muted">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-status="done" aria-pressed="false">
+            <span>Done</span>
+            <span id="cnt-done" class="count-pill count-pill--muted">0</span>
+          </button>
+          <button type="button" class="filter-pill" data-status="all" aria-pressed="false">
+            <span>All</span>
+            <span id="cnt-all" class="count-pill count-pill--muted">0</span>
+          </button>
+        </div>
+
+        <div class="status-bar-actions">
+          <span class="copy-wrap">
+            <button id="copy-visible-btn" type="button" class="btn btn--sm" hidden>Copy Visible as Prompt</button>
+            <span class="copy-tip" role="status"></span>
+          </span>
+          <button
+            id="toggle-all-btn"
+            type="button"
+            class="btn btn--sm"
+            commandfor="feedback-list-container"
+            command="--toggle-all"
+            aria-expanded="false"
+            hidden
+          >
+            <span class="expand-label">Expand all</span>
+            <span class="collapse-label">Collapse all</span>
+          </button>
+          <button id="refresh-btn" type="button" class="btn btn--sm">Refresh</button>
+        </div>
+      </div>
+
+      <search aria-label="Filter feedback items">
+        <form id="filter-form" class="fb-filters" autocomplete="off">
+          <select id="filter-app" aria-label="Filter by app">
+            <option value="">All apps</option>
+          </select>
+          <select id="filter-category" aria-label="Filter by category">
+            <option value="">All categories</option>
+            <option value="missing_tool">Missing Tool</option>
+            <option value="ux_friction">UX Friction</option>
+            <option value="bug_or_parser">Bug / Parser</option>
+            <option value="feature_idea">Feature Idea</option>
+            <option value="prompt_or_context">Prompt / Context</option>
+          </select>
+          <select id="filter-trigger" aria-label="Filter by trigger">
+            <option value="">All triggers</option>
+            <option value="user_request">User Request</option>
+            <option value="agent_observation">Agent Observation</option>
+          </select>
+          <select id="group-by" aria-label="Group items">
+            <option value="none">Sort: Most Recent</option>
+            <option value="app">Group by App</option>
+            <option value="category">Group by Category</option>
+          </select>
+          <input
+            id="filter-query"
+            type="search"
+            placeholder="Search title, detail, notes…"
+            aria-label="Search feedback"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </form>
+      </search>
+
+      <div id="feedback-list-container"></div>
+
+      <div id="feedback-empty" class="card center-card" hidden>
+        <p id="feedback-empty-msg" class="muted">No feedback items match the current filter.</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Confirm Delete Feedback Item Dialog -->
+  <dialog id="delete-feedback-dialog" closedby="any" aria-labelledby="delete-feedback-title">
+    <h1 id="delete-feedback-title">Delete feedback item?</h1>
+    <p id="delete-feedback-message" class="muted"></p>
+    <form method="dialog" class="dialog-actions" autocomplete="off">
+      <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+      <button type="submit" value="delete" class="btn btn--danger">Delete</button>
+    </form>
+  </dialog>
+</body>
+</html>

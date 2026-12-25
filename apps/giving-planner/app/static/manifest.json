@@ -1,0 +1,17 @@
+{
+  "name": "Giving Planner",
+  "short_name": "Giving",
+  "description": "Private DAF & charitable giving portfolio planner with IRS Form 990 lookup and AI Giving Advisor",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#4a6318",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -751,13 +751,15 @@ def run_agent_install(
         if wake_mode == "gce" and wake_origin:
             authorized_origins.append(("Wake Portal", wake_origin))
 
-        # Auto-wire cross-app localhost bridges (e.g. portfolio -> spending)
+        # Auto-wire cross-app localhost bridges (e.g. portfolio -> spending, portfolio/giving/spending -> tax)
         bridges_wired: list[str] = []
         if enable_bridge:
             for key in selected_apps:
                 spec = cat.get(key)
-                if spec.consumes_bridge and spec.consumes_bridge.from_app in selected_apps:
-                    prov_key = spec.consumes_bridge.from_app
+                for bridge in spec.all_consumed_bridges():
+                    if bridge.from_app not in selected_apps:
+                        continue
+                    prov_key = bridge.from_app
                     prov_spec = cat.get(prov_key)
                     if not prov_spec.provides_bridge:
                         continue
@@ -765,7 +767,7 @@ def run_agent_install(
                     cons_env = existing_envs[key]
                     tok = (
                         prov_env.get(prov_spec.provides_bridge.token_env, "").strip()
-                        or cons_env.get(spec.consumes_bridge.token_env, "").strip()
+                        or cons_env.get(bridge.token_env, "").strip()
                         or secrets.token_hex(32)
                     )
                     bridge_url = prov_spec.provides_bridge.url_template.format(port=prov_spec.main_port)
@@ -774,14 +776,16 @@ def run_agent_install(
                         {prov_spec.provides_bridge.token_env: tok},
                         ensure_app_secret=True,
                     )
+                    prov_env[prov_spec.provides_bridge.token_env] = tok
                     upsert_env_file(
                         spec.env_path(root),
                         {
-                            spec.consumes_bridge.url_env: bridge_url,
-                            spec.consumes_bridge.token_env: tok,
+                            bridge.url_env: bridge_url,
+                            bridge.token_env: tok,
                         },
                         ensure_app_secret=True,
                     )
+                    cons_env[bridge.token_env] = tok
                     bridges_wired.append(f"{prov_key}->{key}")
 
         # 4. Launch ONE shared localhost browser vault for any missing credentials

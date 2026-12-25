@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import io
 import json
 import logging
+import re
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -702,6 +704,140 @@ def create_spending_app(
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
+
+    @app.get("/internal/context")
+    def internal_spending_context(
+        request: Request,
+        email: str = Query(..., min_length=3, max_length=254),
+        tax_year: int | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Read-only localhost tax/LLC cashflow bridge for sibling apps (e.g., Tax Checkup)."""
+        if not cfg.internal_context_token:
+            raise HTTPException(status_code=404, detail="Internal context bridge is disabled.")
+        if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
+            raise HTTPException(status_code=403, detail="External proxy access forbidden.")
+        auth_hdr = request.headers.get("authorization", "")
+        token = (
+            auth_hdr[7:].strip()
+            if auth_hdr.lower().startswith("bearer ")
+            else request.headers.get("x-internal-token", "").strip()
+        )
+        if not token or not hmac.compare_digest(token, cfg.internal_context_token):
+            raise HTTPException(status_code=403, detail="Invalid internal bridge token.")
+
+        norm_email = email.strip().lower()
+        user = db.get_user_by_email(norm_email)
+        if not user:
+            return {"found": False, "email": norm_email}
+
+        yr = int(tax_year or date.today().year)
+        yr_prefix = f"{yr}-"
+        user_id = user["id"]
+        all_txs = db.list_transactions(user_id, limit=25000)
+        yr_txs = [t for t in all_txs if str(t.get("tx_date") or "").startswith(yr_prefix)]
+        user_settings = db.get_settings(user_id)
+        is_sample = bool(yr_txs) and all(
+            str(t.get("source_type") or "").lower() == "sample"
+            or str(t.get("tx_fingerprint") or "").startswith("sample:")
+            for t in yr_txs
+        )
+
+        def _infer_tax_jurisdiction(text: str) -> str:
+            low = text.lower()
+            if any(k in low for k in ("irs", "usataxpymt", "eftps", "u.s. treasury", "us treasury", "federal tax")):
+                return "federal"
+            if any(k in low for k in ("ftb", "franchise tax", "ca state", "california", "edd")):
+                return "ca"
+            if any(k in low for k in ("nyc", "new york city", "nyc dof", "dept of finance")):
+                return "nyc"
+            if any(k in low for k in ("nys", "ny dtf", "new york state", "nystax", "ny tax")):
+                return "ny"
+            if any(k in low for k in ("property tax", "county tax", "tax collector", "assessor")):
+                return "property"
+            return "other"
+
+        tax_payments: list[dict[str, Any]] = []
+        tax_paid_usd = 0.0
+        tax_refunds_usd = 0.0
+        property_tax_usd = 0.0
+        charitable_cash_usd = 0.0
+        llc_gross_inflows_usd = 0.0
+        llc_gross_expenses_usd = 0.0
+        llc_tx_count = 0
+
+        for t in yr_txs:
+            amt = float(t.get("amount_usd") or 0.0)
+            flow = str(t.get("flow_kind") or "expense")
+            scope = str(t.get("entity_scope") or "personal")
+            cat_slug = str(t.get("category_slug") or "").lower()
+            cat_name = str(t.get("category_name") or "").lower()
+            merchant = scrub_text(str(t.get("merchant_name") or t.get("raw_description") or ""))[:120]
+            haystack = f"{merchant} {cat_name} {t.get('memo') or ''}"
+
+            if scope == "llc":
+                llc_tx_count += 1
+                if flow == "income" and amt > 0:
+                    llc_gross_inflows_usd += amt
+                elif flow == "expense" and amt < 0:
+                    llc_gross_expenses_usd += abs(amt)
+
+            is_prop_tax = "property_tax" in cat_slug or "property tax" in haystack.lower()
+            if flow == "tax" or is_prop_tax:
+                jurisdiction = "property" if is_prop_tax else _infer_tax_jurisdiction(haystack)
+                kind = "refund" if amt > 0 else "payment"
+                if kind == "payment":
+                    tax_paid_usd += abs(amt)
+                    if jurisdiction == "property":
+                        property_tax_usd += abs(amt)
+                else:
+                    tax_refunds_usd += amt
+                tax_payments.append(
+                    {
+                        "tx_date": str(t.get("tx_date") or ""),
+                        "amount_usd": round(abs(amt), 2),
+                        "kind": kind,
+                        "jurisdiction": jurisdiction,
+                        "merchant_name": merchant,
+                        "entity_scope": scope,
+                    }
+                )
+            elif flow == "expense" and amt < 0 and (
+                re.search(r"\b(charit|donat|giving|philanthrop)\b", f"{cat_slug} {cat_name}")
+            ):
+                charitable_cash_usd += abs(amt)
+
+        overview = compute_overview(
+            all_transactions=all_txs,
+            accounts=db.list_accounts(user_id, include_archived=True),
+            categories=db.list_categories(user_id),
+            user_settings=user_settings,
+            scope="combined",
+            timeframe="year",
+            year=yr,
+        )
+        tflows = overview.get("transfer_flows") or {}
+        kpis = overview.get("kpis") or {}
+        return {
+            "found": True,
+            "email": norm_email,
+            "tax_year": yr,
+            "is_sample_data": is_sample,
+            "llc_label": str(user_settings.get("llc_label") or "LLC"),
+            "tax_paid_usd": round(tax_paid_usd, 2),
+            "tax_refunds_usd": round(tax_refunds_usd, 2),
+            "net_tax_outflow_usd": round(tax_paid_usd - tax_refunds_usd, 2),
+            "property_tax_usd": round(property_tax_usd, 2),
+            "charitable_cash_usd": round(charitable_cash_usd, 2),
+            "tax_payments": tax_payments[:60],
+            "llc": {
+                "gross_inflows_usd": round(llc_gross_inflows_usd, 2),
+                "gross_expenses_usd": round(llc_gross_expenses_usd, 2),
+                "net_llc_funding_usd": round(float(tflows.get("net_llc_funding_usd") or 0.0), 2),
+                "tx_count": llc_tx_count,
+                "has_inflows": llc_gross_inflows_usd > 0.0,
+            },
+            "personal_baseline_spend_usd": round(float(kpis.get("baseline_spend_usd") or 0.0), 2),
+        }
 
     @app.get("/favicon.ico")
     def favicon() -> Response:

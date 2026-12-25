@@ -78,6 +78,7 @@ class Settings:
     categorize_chunk_size: int = 25
     portfolio_bridge_url: str = ""
     portfolio_bridge_token: str = ""
+    internal_context_token: str = ""
     member_monthly_usd_limit: float = 0.0
     app_monthly_token_limit: int = 0
     app_monthly_usd_limit: float = 0.0
@@ -296,6 +297,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         categorize_chunk_size=max(5, min(60, int(os.environ.get("CATEGORIZE_CHUNK_SIZE", "25") or 25))),
         portfolio_bridge_url=os.environ.get("PORTFOLIO_BRIDGE_URL", "").strip(),
         portfolio_bridge_token=os.environ.get("PORTFOLIO_BRIDGE_TOKEN", "").strip(),
+        internal_context_token=os.environ.get("INTERNAL_CONTEXT_TOKEN", "").strip(),
         sentry_backend_dsn=os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
         sentry_frontend_dsn=os.environ.get("SENTRY_FRONTEND_DSN", "").strip(),
         sentry_environment=os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
@@ -314,6 +316,8 @@ KNOWN_SUITE_APPS: dict[str, dict[str, Any]] = {
     "study":     {"name": "Study",     "color_light": "#1e4e79", "color_dark": "#6cb2eb", "order": 5},
     "travel":    {"name": "Travel",    "color_light": "#a84624", "color_dark": "#f09471", "order": 6},
     "language":  {"name": "Language",  "color_light": "#8f510c", "color_dark": "#f0b35c", "order": 7},
+    "giving":    {"name": "Giving",    "color_light": "#4a6318", "color_dark": "#add468", "order": 8},
+    "tax":       {"name": "Tax",       "color_light": "#96233a", "color_dark": "#f08da0", "order": 9},
 }
 
 

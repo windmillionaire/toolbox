@@ -361,6 +361,12 @@ class Database:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        norm = email.strip().lower()
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (norm,)).fetchone()
+            return dict(row) if row else None
+
     def update_user_role(self, user_id: str, role: str) -> None:
         with self._conn() as conn:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))

@@ -75,6 +75,16 @@ class AppSpec:
     customization_hooks: tuple[str, ...]
     provides_bridge: BridgeProvides | None = None
     consumes_bridge: BridgeConsumes | None = None
+    consumes_bridges: tuple[BridgeConsumes, ...] = ()
+
+    def all_consumed_bridges(self) -> tuple[BridgeConsumes, ...]:
+        seen: set[str] = set()
+        out: list[BridgeConsumes] = []
+        for b in ([self.consumes_bridge] if self.consumes_bridge else []) + list(self.consumes_bridges):
+            if b.from_app not in seen:
+                seen.add(b.from_app)
+                out.append(b)
+        return tuple(out)
 
     def app_dir(self, root: Path) -> Path:
         return (root / self.path).resolve()
@@ -162,6 +172,16 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
         bkp = entry.get("backup") or {}
         prov_raw = entry.get("provides_bridge")
         cons_raw = entry.get("consumes_bridge")
+        cons_list_raw = entry.get("consumes_bridges") or []
+        parsed_cons_list = tuple(
+            BridgeConsumes(
+                from_app=str(b["from_app"]),
+                url_env=str(b["url_env"]),
+                token_env=str(b["token_env"]),
+            )
+            for b in cons_list_raw
+            if isinstance(b, dict)
+        )
 
         apps[key] = AppSpec(
             key=key,
@@ -216,13 +236,15 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
                 if isinstance(cons_raw, dict)
                 else None
             ),
+            consumes_bridges=parsed_cons_list,
         )
 
     for key, app in apps.items():
-        if app.consumes_bridge and app.consumes_bridge.from_app not in apps:
-            raise ValueError(
-                f"App {key!r} consumes bridge from unknown app {app.consumes_bridge.from_app!r}"
-            )
+        for b in app.all_consumed_bridges():
+            if b.from_app not in apps:
+                raise ValueError(
+                    f"App {key!r} consumes bridge from unknown app {b.from_app!r}"
+                )
 
     return Catalog(
         schema_version=int(raw.get("schema_version") or 1),
@@ -283,8 +305,11 @@ def build_catalog_report(root_dir: Path, *, check_runtime: bool = False) -> dict
             "has_data": db_exists,
             "customization_hooks": list(spec.customization_hooks),
         }
-        if spec.consumes_bridge:
-            entry["optional_bridge_from"] = spec.consumes_bridge.from_app
+        consumed = spec.all_consumed_bridges()
+        if len(consumed) == 1:
+            entry["optional_bridge_from"] = consumed[0].from_app
+        elif len(consumed) > 1:
+            entry["optional_bridges_from"] = [b.from_app for b in consumed]
         if spec.optional_secrets:
             entry["optional_secrets"] = list(spec.optional_secrets)
         if check_runtime:

@@ -23,10 +23,28 @@ from suite.backup import get_backup_status, run_backup, run_restore
 from suite.catalog import build_catalog_report, load_catalog
 from suite.customize import inspect_csv_structure, validate_custom_hooks
 from suite.doctor import run_doctor
+from suite.feedback import (
+    fetch_remote_feedback,
+    read_local_outbox,
+    resolve_outbox_dir,
+    resolve_sync_credentials,
+)
 from suite.update import run_update
 
 _SUBCOMMANDS = frozenset(
-    {"catalog", "install", "doctor", "users", "secrets", "build-image", "customize", "backup", "restore", "update"}
+    {
+        "catalog",
+        "install",
+        "doctor",
+        "users",
+        "secrets",
+        "build-image",
+        "customize",
+        "backup",
+        "restore",
+        "update",
+        "feedback",
+    }
 )
 
 
@@ -68,6 +86,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--skip-pull", action="store_true", help="Skip git pull during update.")
     parser.add_argument("--no-restart", action="store_true", help="Do not restart systemd units during update.")
     parser.add_argument("--check-runtime", action="store_true", help="Probe live /healthz endpoints in catalog.")
+    parser.add_argument("--status", default="open", help="Feedback status filter (open, new, triaged, planned, done, wontfix, all).")
+    parser.add_argument("--category", default="", help="Feedback category filter.")
+    parser.add_argument("--trigger", default="", help="Feedback trigger filter (agent_observation, user_request).")
     parser.add_argument("extra", nargs="*", help="Subcommand arguments.")
 
     args = parser.parse_args(rest)
@@ -260,6 +281,64 @@ def main(argv: list[str] | None = None) -> int:
         )
         emit_agent_result(payload, json_output=args.json_output or True)
         return EXIT_OK if payload.get("ok") else EXIT_ERROR
+
+    if args.command == "feedback":
+        app_filter = args.apps[0] if args.apps else ""
+        hub_url, sync_token = resolve_sync_credentials()
+        default_al = Path("/var/lib/wake-hub/allowlists/dummy.json")
+        outbox_dir = resolve_outbox_dir(
+            allowlist_file=default_al if default_al.parent.is_dir() else None
+        )
+        local_queued = read_local_outbox(outbox_dir)
+        remote_items: list[dict[str, Any]] = []
+        counts: dict[str, Any] = {}
+        source = "local"
+        if hub_url and sync_token:
+            try:
+                remote = fetch_remote_feedback(
+                    hub_url=hub_url,
+                    sync_token=sync_token,
+                    status=args.status,
+                    app_key=app_filter,
+                    category=args.category,
+                    trigger=args.trigger,
+                )
+                remote_items = remote.get("items") or []
+                counts = remote.get("counts") or {}
+                source = "wake_hub"
+            except RuntimeError as exc:
+                emit_agent_result(
+                    {"ok": False, "status": "error", "message": str(exc)},
+                    json_output=args.json_output,
+                )
+                return EXIT_ERROR
+
+        payload = {
+            "ok": True,
+            "source": source,
+            "counts": counts,
+            "items": remote_items,
+            "local_outbox_queued": local_queued,
+        }
+        if args.json_output:
+            emit_agent_result(payload, json_output=True)
+        else:
+            print(f"Personal Toolbox Feedback ({source}) — {len(remote_items)} item(s)")
+            for item in remote_items:
+                trig = " [User Request]" if item.get("trigger") == "user_request" else ""
+                occ = f" ({item['occurrences']}x)" if int(item.get("occurrences") or 1) > 1 else ""
+                print(
+                    f"  - [{item['app_key']}] ({item['category']}/{item['severity']}/{item['status']})"
+                    f"{trig}{occ} {item['title']}"
+                )
+                print(f"      {item['detail']}")
+                if item.get("user_context"):
+                    print(f"      User context: {item['user_context']}")
+                if item.get("suggested_fix"):
+                    print(f"      Suggestion:   {item['suggested_fix']}")
+            if local_queued:
+                print(f"\nLocal outbox (pending sync): {len(local_queued)} item(s) in {outbox_dir}")
+        return EXIT_OK
 
     # Default: install / configure
     if not args.agent and args.answers is None:

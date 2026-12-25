@@ -25,6 +25,8 @@ KNOWN_SUITE_APPS: dict[str, dict[str, Any]] = {
     "study": {"name": "Study", "color_light": "#1e4e79", "color_dark": "#6cb2eb", "order": 5},
     "travel": {"name": "Travel", "color_light": "#a84624", "color_dark": "#f09471", "order": 6},
     "language": {"name": "Language", "color_light": "#8f510c", "color_dark": "#f0b35c", "order": 7},
+    "giving": {"name": "Giving", "color_light": "#4a6318", "color_dark": "#add468", "order": 8},
+    "tax": {"name": "Tax", "color_light": "#96233a", "color_dark": "#f08da0", "order": 9},
 }
 
 

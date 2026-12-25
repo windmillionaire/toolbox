@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#4a6318"/>
+  <path d="M32 14c-9.94 0-18 8.06-18 18s8.06 18 18 18c8.84 0 16.2-6.37 17.7-14.78H34v-6.44h21.7C54.3 20.4 44.2 14 32 14z" fill="none"/>
+  <text x="32" y="43" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700">G</text>
+</svg>

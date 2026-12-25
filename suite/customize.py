@@ -53,6 +53,52 @@ def _detect_spending_dialect(cols: set[str]) -> str:
     return "unrecognized"
 
 
+def _detect_giving_dialect(cols: set[str]) -> str:
+    has_grant_org = bool(
+        cols
+        & {
+            "charity name",
+            "charity",
+            "grantee",
+            "grantee name",
+            "grantee organization",
+            "grantee organization name",
+            "organization",
+            "organization name",
+            "recipient",
+            "recipient name",
+        }
+    )
+    has_grant_date = bool(
+        cols
+        & {
+            "requested date",
+            "date recommended",
+            "grant date",
+            "paid date",
+            "date paid",
+            "recommendation date",
+            "date",
+        }
+    )
+    has_grant_amt = bool(cols & {"amount", "grant amount", "total amount"})
+    if has_grant_org and has_grant_date and has_grant_amt and "fair market value" not in cols:
+        return "schwab_daf_grants"
+    if "fair market value" in cols or (
+        bool(cols & {"contribution date", "date received", "requested date", "date"})
+        and bool(cols & {"asset source", "contribution type", "asset description", "asset type"})
+        and bool(cols & {"fair market value", "amount", "value", "contribution amount"})
+    ):
+        return "schwab_daf_contributions"
+    if bool(cols & {"symbol", "pool", "investment pool"}) and bool(
+        cols & {"mkt val (market value)", "market value", "current value", "total value"}
+    ):
+        return "schwab_daf_positions"
+    if {"date", "action", "description"}.issubset(cols) and ("symbol" in cols or "quantity" in cols):
+        return "schwab_brokerage_daf_transfers"
+    return "unrecognized"
+
+
 def _detect_portfolio_match(cols: set[str]) -> bool:
     has_sym = bool(cols & {"symbol", "ticker", "cusip", "security"})
     has_val = bool(
@@ -128,6 +174,12 @@ def inspect_csv_structure(csv_path: Path, *, max_scan_rows: int = 500) -> dict[s
         "current value",
         "action",
         "category",
+        "requested date",
+        "charity name",
+        "fair market value",
+        "asset source",
+        "asset description",
+        "mkt val (market value)",
     }
     for idx, row in enumerate(all_rows[:15]):
         norm_cells = [_norm_header(c) for c in row if str(c or "").strip()]
@@ -195,6 +247,7 @@ def inspect_csv_structure(csv_path: Path, *, max_scan_rows: int = 500) -> dict[s
 
     spending_dialect = _detect_spending_dialect(cols_set)
     portfolio_match = _detect_portfolio_match(cols_set)
+    giving_dialect = _detect_giving_dialect(cols_set)
 
     return {
         "ok": True,
@@ -213,6 +266,7 @@ def inspect_csv_structure(csv_path: Path, *, max_scan_rows: int = 500) -> dict[s
         "builtin_matches": {
             "spending_tracker": spending_dialect,
             "portfolio_planner_csv_like": portfolio_match,
+            "giving_planner": giving_dialect,
         },
         "needs_custom_spending_parser": spending_dialect in {"generic_csv", "unrecognized"},
     }
@@ -231,6 +285,11 @@ def validate_custom_hooks(root_dir: Path, *, app_key: str | None = None) -> dict
             "portfolio",
             root / "apps" / "portfolio-planner" / "data" / "custom_broker_parsers.py",
             ("CUSTOM_BROKER_CSV_PARSERS",),
+        ),
+        (
+            "giving",
+            root / "apps" / "giving-planner" / "data" / "custom_parsers.py",
+            ("CUSTOM_GIVING_DIALECTS", "CUSTOM_CSV_DIALECTS"),
         ),
     ]
     if app_key:

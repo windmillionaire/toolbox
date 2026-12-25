@@ -3,11 +3,13 @@
 
   const APP_ACCENT_KEYS = new Set([
     "focus",
+    "giving",
     "health",
     "language",
     "portfolio",
     "spending",
     "study",
+    "tax",
     "travel",
   ]);
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -37,6 +39,8 @@
     chooserView: document.getElementById("chooser-view"),
     hubTitle: document.getElementById("hub-title"),
     userEmail: document.getElementById("user-email"),
+    feedbackLink: document.getElementById("feedback-link"),
+    feedbackCount: document.getElementById("feedback-count"),
     adminLink: document.getElementById("admin-link"),
     signoutBtn: document.getElementById("signout-btn"),
     chooserBanner: document.getElementById("chooser-banner"),
@@ -45,7 +49,7 @@
     vmHint: document.getElementById("vm-hint"),
     wakeVmBtn: document.getElementById("wake-vm-btn"),
     refreshStatusBtn: document.getElementById("refresh-status-btn"),
-    appGrid: document.getElementById("app-grid"),
+    appList: document.getElementById("app-list"),
     emptyApps: document.getElementById("empty-apps"),
     emptyAdminLink: document.getElementById("empty-admin-link"),
   };
@@ -192,39 +196,79 @@
       els.wakeVmBtn.hidden = true;
     } else {
       els.vmBadgeText.textContent = "VM Asleep";
-      els.vmHint.textContent = "Click an app to wake and open it.";
+      els.vmHint.textContent = "Select an app to wake and open it.";
       els.wakeVmBtn.hidden = false;
     }
   }
 
-  function renderAppCards() {
+  function updateFeedbackBadge() {
+    const isSuper = Boolean(state.session?.is_super_admin);
+    els.feedbackLink.hidden = !isSuper;
+    if (!isSuper) {
+      els.feedbackCount.hidden = true;
+      return;
+    }
+    const counts = state.session?.feedback_counts || {};
+    const newCount = Number(counts.new || 0);
+    if (newCount > 0) {
+      els.feedbackCount.textContent = String(newCount);
+      els.feedbackCount.hidden = false;
+      els.feedbackLink.setAttribute("aria-label", `Feedback (${newCount} new)`);
+    } else {
+      els.feedbackCount.textContent = "";
+      els.feedbackCount.hidden = true;
+      els.feedbackLink.removeAttribute("aria-label");
+    }
+  }
+
+  function renderAppList() {
     const apps = state.session?.apps || [];
-    els.appGrid.textContent = "";
+    els.appList.textContent = "";
+    els.appList.hidden = apps.length === 0;
     els.emptyApps.hidden = apps.length > 0;
     els.emptyAdminLink.hidden = !state.session?.is_super_admin;
 
     const vmStatus = state.status.vm_status;
     for (const app of apps) {
       const li = document.createElement("li");
-      const article = document.createElement("article");
-      article.className = "app-card";
-      article.dataset.appKey = app.key;
+      li.className = "app-row";
+      li.dataset.appKey = app.key;
 
-      const top = document.createElement("div");
-      const head = document.createElement("div");
-      head.className = "app-card-head";
+      const main = document.createElement("div");
+      main.className = "app-row-main";
 
-      const title = document.createElement("h2");
-      title.className = "app-card-title";
+      const headline = document.createElement("div");
+      headline.className = "app-row-headline";
+
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "app-row-title";
       if (APP_ACCENT_KEYS.has(app.key)) {
         const swatch = document.createElement("span");
         swatch.className = "app-accent-dot";
         swatch.setAttribute("aria-hidden", "true");
-        title.append(swatch);
+        titleWrap.append(swatch);
       }
-      const titleText = document.createElement("span");
-      titleText.textContent = app.name;
-      title.append(titleText);
+      const nameEl = document.createElement("span");
+      nameEl.className = "app-row-name";
+      nameEl.textContent = app.name;
+      titleWrap.append(nameEl);
+
+      const hostSpan = document.createElement("span");
+      hostSpan.className = "app-row-host";
+      hostSpan.textContent = app.url.replace(/^https?:\/\//, "");
+
+      headline.append(titleWrap, hostSpan);
+      main.append(headline);
+
+      if (app.description) {
+        const desc = document.createElement("p");
+        desc.className = "app-row-desc";
+        desc.textContent = app.description;
+        main.append(desc);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "app-row-actions";
 
       const health = state.status.apps?.[app.key]?.healthy === true;
       const badge = document.createElement("span");
@@ -243,29 +287,10 @@
         label.textContent = "Asleep";
       }
       badge.append(dot, label);
-      head.append(title, badge);
-      top.append(head);
-
-      if (app.description) {
-        const desc = document.createElement("p");
-        desc.className = "app-card-desc";
-        desc.textContent = app.description;
-        top.append(desc);
-      }
-
-      const bottom = document.createElement("div");
-      const meta = document.createElement("div");
-      meta.className = "app-card-meta";
-
-      const urlSpan = document.createElement("span");
-      urlSpan.className = "app-card-url";
-      const displayUrl = app.url.replace(/^https?:\/\//, "");
-      urlSpan.textContent = displayUrl;
-      urlSpan.title = displayUrl;
 
       const actionBtn = document.createElement("button");
       actionBtn.type = "button";
-      actionBtn.className = "btn btn--primary btn--sm";
+      actionBtn.className = health ? "btn btn--primary btn--sm" : "btn btn--sm";
       actionBtn.textContent = health ? "Open" : "Wake & Open";
       actionBtn.setAttribute("aria-label", `${actionBtn.textContent} ${app.name}`);
       actionBtn.addEventListener("click", () => {
@@ -276,11 +301,9 @@
         }
       });
 
-      meta.append(urlSpan, actionBtn);
-      bottom.append(meta);
-      article.append(top, bottom);
-      li.append(article);
-      els.appGrid.append(li);
+      actions.append(badge, actionBtn);
+      li.append(main, actions);
+      els.appList.append(li);
     }
   }
 
@@ -289,7 +312,7 @@
       const status = await fetchStatus();
       if (!status) return;
       updateVmBadge();
-      renderAppCards();
+      renderAppList();
       const transitional =
         status.vm_status === "STAGING" ||
         status.vm_status === "PROVISIONING" ||
@@ -370,9 +393,10 @@
     els.hubTitle.textContent = state.publicConfig.hub_title;
     els.userEmail.textContent = state.session.user.email;
     els.adminLink.hidden = !state.session.is_super_admin;
+    updateFeedbackBadge();
     els.chooserBanner.hidden = true;
     showView("chooser");
-    renderAppCards();
+    renderAppList();
     await refreshChooserStatus({ scheduleNext: true });
   }
 

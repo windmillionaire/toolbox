@@ -30,6 +30,14 @@ class Settings:
     health_probe_timeout_sec: float = 2.0
     config_cache_ttl_sec: float = 30.0
     dev_bypass_email: str = ""
+    gcs_feedback_object: str = "feedback.json"
+    local_feedback_file: Path | None = None
+
+    @property
+    def effective_local_feedback_file(self) -> Path:
+        if self.local_feedback_file is not None:
+            return self.local_feedback_file
+        return self.local_config_file.parent / "feedback.json"
 
     @property
     def secure_cookies(self) -> bool:
@@ -72,6 +80,9 @@ def load_settings(root_dir: Path | None = None) -> Settings:
     local_config = Path(
         os.environ.get("LOCAL_CONFIG_FILE") or str(root / "data" / "apps.json")
     ).expanduser()
+    local_feedback = Path(
+        os.environ.get("LOCAL_FEEDBACK_FILE") or str(local_config.parent / "feedback.json")
+    ).expanduser()
 
     return Settings(
         public_origin=public_origin,
@@ -82,7 +93,11 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         sync_token=os.environ.get("SYNC_TOKEN", "").strip(),
         gcs_bucket=os.environ.get("GCS_BUCKET", "").strip(),
         gcs_object=os.environ.get("GCS_OBJECT", "apps.json").strip() or "apps.json",
+        gcs_feedback_object=(
+            os.environ.get("GCS_FEEDBACK_OBJECT", "feedback.json").strip() or "feedback.json"
+        ),
         local_config_file=local_config,
+        local_feedback_file=local_feedback,
         vm_project=vm_project,
         vm_zone=vm_zone,
         vm_instance=vm_instance,

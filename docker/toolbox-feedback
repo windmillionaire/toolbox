@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Sandboxed agent feedback CLI (baked into study-agent:latest).
+
+Appends a single validated JSONL event to /feedback/events.jsonl (bind-mounted
+per-turn by the host app). Holds zero credentials and performs zero network I/O.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+CATEGORIES = (
+    "missing_tool",
+    "ux_friction",
+    "bug_or_parser",
+    "feature_idea",
+    "prompt_or_context",
+)
+SEVERITIES = ("low", "medium", "high")
+TRIGGERS = ("agent_observation", "user_request")
+
+
+def _clean(raw: Any, max_len: int) -> str:
+    text = str(raw or "").strip()
+    if len(text) > max_len:
+        text = text[: max_len - 1].rstrip() + "…"
+    return text
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="toolbox-feedback",
+        description="Log structured app improvement feedback to the developer's Wake Hub inbox.",
+    )
+    parser.add_argument("--category", choices=CATEGORIES, help="Feedback category.")
+    parser.add_argument(
+        "--severity",
+        choices=SEVERITIES,
+        default="medium",
+        help="Impact severity (default: medium).",
+    )
+    parser.add_argument(
+        "--trigger",
+        choices=TRIGGERS,
+        default="agent_observation",
+        help="Whether this was spotted by the agent or requested by the user.",
+    )
+    parser.add_argument("--title", default="", help="Concise title (3-140 chars).")
+    parser.add_argument("--detail", default="", help="Structural description of the gap or snag.")
+    parser.add_argument(
+        "--user-context",
+        dest="user_context",
+        default="",
+        help="What the user was trying to do or specifically asked for (no PII).",
+    )
+    parser.add_argument(
+        "--suggestion",
+        dest="suggested_fix",
+        default="",
+        help="Optional concrete tool, proposal type, or UI improvement.",
+    )
+    parser.add_argument(
+        "--json-stdin",
+        action="store_true",
+        help="Read the JSON object payload from stdin instead of CLI flags.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.json_stdin:
+        try:
+            raw = json.loads(sys.stdin.read())
+        except json.JSONDecodeError as exc:
+            print(json.dumps({"ok": False, "error": f"Invalid JSON on stdin: {exc}"}), file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict):
+            print(json.dumps({"ok": False, "error": "JSON payload must be an object."}), file=sys.stderr)
+            return 2
+        category = str(raw.get("category") or "").strip().lower()
+        severity = str(raw.get("severity") or "medium").strip().lower()
+        trigger = str(raw.get("trigger") or "agent_observation").strip().lower()
+        title = _clean(raw.get("title"), 140)
+        detail = _clean(raw.get("detail"), 1600)
+        user_context = _clean(raw.get("user_context"), 600)
+        suggested_fix = _clean(raw.get("suggested_fix") or raw.get("suggestion"), 800)
+    else:
+        category = str(args.category or "").strip().lower()
+        severity = str(args.severity or "medium").strip().lower()
+        trigger = str(args.trigger or "agent_observation").strip().lower()
+        title = _clean(args.title, 140)
+        detail = _clean(args.detail, 1600)
+        user_context = _clean(args.user_context, 600)
+        suggested_fix = _clean(args.suggested_fix, 800)
+
+    if category not in CATEGORIES:
+        print(
+            json.dumps({"ok": False, "error": f"--category must be one of {', '.join(CATEGORIES)}"}),
+            file=sys.stderr,
+        )
+        return 2
+    if severity not in SEVERITIES:
+        severity = "medium"
+    if trigger not in TRIGGERS:
+        trigger = "agent_observation"
+    if len(title) < 3:
+        print(json.dumps({"ok": False, "error": "--title must be at least 3 characters."}), file=sys.stderr)
+        return 2
+    if len(detail) < 5:
+        print(json.dumps({"ok": False, "error": "--detail must be at least 5 characters."}), file=sys.stderr)
+        return 2
+
+    target = Path(os.environ.get("TOOLBOX_FEEDBACK_FILE", "/feedback/events.jsonl"))
+    if not target.parent.is_dir():
+        print(
+            json.dumps({"ok": False, "error": f"Feedback dropbox {target.parent} is not mounted."}),
+            file=sys.stderr,
+        )
+        return 1
+
+    record = {
+        "category": category,
+        "severity": severity,
+        "trigger": trigger,
+        "title": title,
+        "detail": detail,
+        "user_context": user_context,
+        "suggested_fix": suggested_fix,
+    }
+    try:
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as exc:
+        print(json.dumps({"ok": False, "error": f"Unable to write feedback event: {exc}"}), file=sys.stderr)
+        return 1
+
+    print(json.dumps({"ok": True, "queued": True, "category": category, "trigger": trigger}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

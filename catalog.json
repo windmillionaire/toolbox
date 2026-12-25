@@ -157,6 +157,11 @@
       "sandbox_network_env": "SPENDING_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": [],
+      "provides_bridge": {
+        "name": "spending_context",
+        "token_env": "INTERNAL_CONTEXT_TOKEN",
+        "url_template": "http://127.0.0.1:{port}/internal/context"
+      },
       "consumes_bridge": {
         "from_app": "portfolio",
         "url_env": "PORTFOLIO_BRIDGE_URL",
@@ -289,6 +294,105 @@
         ]
       },
       "customization_hooks": ["language_profiles", "starter_decks"]
+    },
+    "giving": {
+      "name": "Giving Planner",
+      "tagline": "DAF & charitable giving portfolio, Schwab CSV history import, IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor",
+      "category": "finance",
+      "path": "apps/giving-planner",
+      "group": "advisor",
+      "accent": {
+        "name": "Olive Moss",
+        "light": "#4a6318",
+        "dark": "#add468"
+      },
+      "ports": {
+        "main": 8150
+      },
+      "subdomains": {
+        "main": "giving"
+      },
+      "env_prefix": "GIVING",
+      "origin_env": "GIVING_ORIGIN",
+      "port_env": "GIVING_PORT",
+      "run_module": "app.run_server",
+      "service_name": "giving-planner",
+      "runtime_dir": "giving-planner",
+      "activity_env": "GIVING_ACTIVITY_FILE",
+      "dev_bypass_env": "GIVING_DEV_BYPASS_EMAIL",
+      "agent_image_env": "GIVING_AGENT_IMAGE",
+      "sandbox_network_env": "GIVING_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "provides_bridge": {
+        "name": "giving_context",
+        "token_env": "INTERNAL_CONTEXT_TOKEN",
+        "url_template": "http://127.0.0.1:{port}/internal/context"
+      },
+      "consumes_bridge": {
+        "from_app": "portfolio",
+        "url_env": "PORTFOLIO_BRIDGE_URL",
+        "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+      },
+      "backup": {
+        "sqlite_db": "data/giving.db",
+        "include_globs": ["data/custom_*.py", "data/users/*/org-docs/**"],
+        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["daf_csv_parsers", "cause_buckets_and_thesis"]
+    },
+    "tax": {
+      "name": "Tax Checkup",
+      "tagline": "Federal + CA/NY/NYC 1040 workbench, 2026+ itemizer & DAF bunching lab, CA-to-NYC move planner, hobby LLC shield, and AI Tax Advisor",
+      "category": "finance",
+      "path": "apps/tax-checkup",
+      "group": "advisor",
+      "accent": {
+        "name": "Garnet Crimson",
+        "light": "#96233a",
+        "dark": "#f08da0"
+      },
+      "ports": {
+        "main": 8160
+      },
+      "subdomains": {
+        "main": "tax"
+      },
+      "env_prefix": "TAX",
+      "origin_env": "TAX_ORIGIN",
+      "port_env": "TAX_PORT",
+      "run_module": "app.run_server",
+      "service_name": "tax-checkup",
+      "runtime_dir": "tax-checkup",
+      "activity_env": "TAX_ACTIVITY_FILE",
+      "dev_bypass_env": "TAX_DEV_BYPASS_EMAIL",
+      "agent_image_env": "TAX_AGENT_IMAGE",
+      "sandbox_network_env": "TAX_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "consumes_bridges": [
+        {
+          "from_app": "portfolio",
+          "url_env": "PORTFOLIO_BRIDGE_URL",
+          "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+        },
+        {
+          "from_app": "giving",
+          "url_env": "GIVING_BRIDGE_URL",
+          "token_env": "GIVING_BRIDGE_TOKEN"
+        },
+        {
+          "from_app": "spending",
+          "url_env": "SPENDING_BRIDGE_URL",
+          "token_env": "SPENDING_BRIDGE_TOKEN"
+        }
+      ],
+      "backup": {
+        "sqlite_db": "data/tax.db",
+        "include_globs": [],
+        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["tax_year_rules", "move_checklist"]
     }
   }
 }

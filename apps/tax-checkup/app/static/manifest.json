@@ -1,0 +1,17 @@
+{
+  "name": "Tax Checkup",
+  "short_name": "Tax",
+  "description": "Private Federal + CA/NY/NYC 1040 tax planner, itemizer & DAF bunching lab, residency move tracker, hobby LLC shield, and AI Tax Advisor",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#96233a",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -18,7 +18,7 @@ logger = logging.getLogger("wake_hub.store")
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-RESERVED_APP_KEYS = frozenset({"admin", "api", "internal", "static", "healthz", "auth"})
+RESERVED_APP_KEYS = frozenset({"admin", "api", "internal", "static", "healthz", "auth", "feedback"})
 
 
 class ConfigValidationError(ValueError):

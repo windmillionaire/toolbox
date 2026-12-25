@@ -237,30 +237,31 @@ def run_doctor(
             "checks": checks,
         }
 
-    # Cross-app bridge parity check (portfolio <-> spending)
+    # Cross-app bridge parity check (portfolio/giving/spending -> sibling apps)
     for key in target_keys:
         spec = cat.get(key)
-        if spec.consumes_bridge and spec.consumes_bridge.from_app in app_envs and key in app_envs:
-            prov_spec = cat.get(spec.consumes_bridge.from_app)
-            if prov_spec.provides_bridge:
-                prov_tok = app_envs[prov_spec.key].get(prov_spec.provides_bridge.token_env, "").strip()
-                cons_tok = app_envs[key].get(spec.consumes_bridge.token_env, "").strip()
-                if prov_tok and cons_tok and prov_tok == cons_tok:
-                    shared_checks.append(
-                        _check(
-                            f"bridge_{prov_spec.key}_{key}",
-                            "ok",
-                            f"{prov_spec.key} -> {key} internal bridge token paired",
+        for bridge in spec.all_consumed_bridges():
+            if bridge.from_app in app_envs and key in app_envs:
+                prov_spec = cat.get(bridge.from_app)
+                if prov_spec.provides_bridge:
+                    prov_tok = app_envs[prov_spec.key].get(prov_spec.provides_bridge.token_env, "").strip()
+                    cons_tok = app_envs[key].get(bridge.token_env, "").strip()
+                    if prov_tok and cons_tok and prov_tok == cons_tok:
+                        shared_checks.append(
+                            _check(
+                                f"bridge_{prov_spec.key}_{key}",
+                                "ok",
+                                f"{prov_spec.key} -> {key} internal bridge token paired",
+                            )
                         )
-                    )
-                elif prov_tok or cons_tok:
-                    shared_checks.append(
-                        _check(
-                            f"bridge_{prov_spec.key}_{key}",
-                            "warn",
-                            f"{prov_spec.key} -> {key} bridge token mismatch or half-configured",
+                    elif prov_tok or cons_tok:
+                        shared_checks.append(
+                            _check(
+                                f"bridge_{prov_spec.key}_{key}",
+                                "warn",
+                                f"{prov_spec.key} -> {key} bridge token mismatch or half-configured",
+                            )
                         )
-                    )
 
     # Backup status check (informational)
     backup_cfg_path = root / ".setup" / "backup.json"

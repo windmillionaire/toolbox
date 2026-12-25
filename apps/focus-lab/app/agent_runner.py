@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import shutil
@@ -11,6 +12,26 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
+
+_SUITE_FEEDBACK_MOD: Any = False
+
+
+def _load_suite_feedback() -> Any:
+    global _SUITE_FEEDBACK_MOD
+    if _SUITE_FEEDBACK_MOD is not False:
+        return _SUITE_FEEDBACK_MOD
+    candidate = Path(__file__).resolve().parents[3] / "suite" / "feedback.py"
+    if not candidate.is_file():
+        _SUITE_FEEDBACK_MOD = None
+        return None
+    spec = importlib.util.spec_from_file_location("_toolbox_suite_feedback", candidate)
+    if spec is None or spec.loader is None:
+        _SUITE_FEEDBACK_MOD = None
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _SUITE_FEEDBACK_MOD = mod
+    return mod
 
 
 def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
@@ -113,6 +134,7 @@ class DockerCoachRunner:
         timeout_str: str = "4m",
         memory: str = "1536m",
         cpus: str = "1.5",
+        feedback_dir: Path | None = None,
     ) -> tuple[list[str], Path | None, str]:
         use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
         env_file_path: Path | None = None
@@ -175,6 +197,8 @@ class DockerCoachRunner:
             "-v",
             f"{gemini_dir}:/home/student/.gemini",
         ]
+        if feedback_dir is not None:
+            cmd.extend(["-v", f"{feedback_dir}:/feedback"])
         if env_file_path is not None:
             cmd.extend(["--env-file", str(env_file_path)])
 
@@ -232,17 +256,29 @@ class DockerCoachRunner:
             "cancelled": False,
         }
         env_file_path: Path | None = None
+        fb_mod = _load_suite_feedback()
+        feedback_dir: Path | None = None
+        resolved_model = model
 
         try:
+            effective_prompt = prompt
+            if fb_mod is not None:
+                feedback_dir = fb_mod.create_turn_feedback_dir()
+                effective_prompt = fb_mod.append_feedback_instructions(
+                    prompt,
+                    app_key="focus",
+                    is_followup=bool(conversation_id),
+                )
             cmd, env_file_path, auth_mode = self._build_docker_cmd(
                 container_name=container_name,
                 user_id=user_id,
                 user_role=user_role,
                 workspace_dir=workspace_dir,
-                prompt=prompt,
+                prompt=effective_prompt,
                 model=model,
                 effort=effort,
                 conversation_id=conversation_id,
+                feedback_dir=feedback_dir,
             )
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -351,6 +387,15 @@ class DockerCoachRunner:
             yield {"type": "error", "error": str(exc)}
         finally:
             self._active_containers.pop(scope_key, None)
+            if fb_mod is not None and feedback_dir is not None:
+                fb_mod.ingest_turn_feedback(
+                    feedback_dir,
+                    app_key="focus",
+                    allowlist_file=self.settings.allowlist_file,
+                    release=self.settings.sentry_release,
+                    model=resolved_model,
+                    user_role=user_role,
+                )
             if env_file_path is not None:
                 try:
                     env_file_path.unlink(missing_ok=True)

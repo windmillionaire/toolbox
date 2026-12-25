@@ -19,6 +19,7 @@ from portal.auth import (
     verify_sync_token,
 )
 from portal.config import Settings, load_settings
+from portal.feedback_store import FeedbackStore, FeedbackValidationError
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError
 from portal.vm import GCEVMController, VMController, probe_health_urls
 
@@ -48,10 +49,27 @@ class AdminConfigUpdateRequest(BaseModel):
     apps: dict[str, Any]
 
 
+class InternalFeedbackIngestRequest(BaseModel):
+    events: list[dict[str, Any]]
+
+
+class FeedbackPatchRequest(BaseModel):
+    status: str | None = None
+    severity: str | None = None
+    category: str | None = None
+    admin_notes: str | None = None
+
+
+class FeedbackBulkRequest(BaseModel):
+    ids: list[str]
+    status: str
+
+
 def create_app(
     *,
     settings: Settings | None = None,
     store: AppConfigStore | None = None,
+    feedback_store: FeedbackStore | None = None,
     vm: VMController | None = None,
     health_prober: Callable[[dict[str, str], float], dict[str, bool]] | None = None,
     google_verifier: Callable[[str, str], dict[str, str]] | None = None,
@@ -64,6 +82,12 @@ def create_app(
         gcs_object=cfg.gcs_object,
         local_path=cfg.local_config_file,
         cache_ttl_sec=cfg.config_cache_ttl_sec,
+    )
+    fb_store = feedback_store or FeedbackStore(
+        gcs_bucket=cfg.gcs_bucket,
+        gcs_object=cfg.gcs_feedback_object,
+        local_path=cfg.effective_local_feedback_file,
+        cache_ttl_sec=min(cfg.config_cache_ttl_sec, 15.0),
     )
     vm_ctrl: VMController = vm or GCEVMController(cfg.vm_project, cfg.vm_zone, cfg.vm_instance)
     prober = health_prober or probe_health_urls
@@ -97,11 +121,24 @@ def create_app(
         return cfg.is_super_admin(email) or snap.is_user_in_any_app(email)
 
     def _session_payload(user: dict[str, str], snap: ConfigSnapshot) -> dict[str, Any]:
-        return {
+        is_super = cfg.is_super_admin(user["email"])
+        payload: dict[str, Any] = {
             "user": user,
-            "is_super_admin": cfg.is_super_admin(user["email"]),
+            "is_super_admin": is_super,
             "apps": snap.apps_for_user(user["email"]),
         }
+        if is_super:
+            try:
+                payload["feedback_counts"] = fb_store.summary_counts()
+            except Exception:
+                logger.exception("Failed to read feedback summary counts")
+                payload["feedback_counts"] = {
+                    "new": 0,
+                    "open": 0,
+                    "user_requests_open": 0,
+                    "total": 0,
+                }
+        return payload
 
     def current_session(
         request: Request, response: Response
@@ -144,6 +181,14 @@ def create_app(
     def admin_page() -> FileResponse:
         return FileResponse(
             STATIC_DIR / "admin.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/feedback")
+    def feedback_page() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "feedback.html",
             media_type="text/html; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
@@ -283,6 +328,102 @@ def create_app(
         response.headers["ETag"] = snap.etag
         response.headers["Cache-Control"] = "no-store"
         return snap.allowlists_payload()
+
+    @app.post("/internal/feedback")
+    def internal_ingest_feedback(
+        body: InternalFeedbackIngestRequest, request: Request
+    ) -> dict[str, Any]:
+        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
+            raise HTTPException(status_code=401, detail="Invalid sync token.")
+        try:
+            counts = fb_store.ingest_batch(body.events)
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **counts}
+
+    @app.get("/internal/feedback")
+    def internal_list_feedback(
+        request: Request,
+        status: str = "",
+        app_key: str = "",
+        category: str = "",
+        trigger: str = "",
+        limit: int = 0,
+    ) -> dict[str, Any]:
+        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
+            raise HTTPException(status_code=401, detail="Invalid sync token.")
+        items, counts = fb_store.list_items(
+            status=status,
+            app_key=app_key,
+            category=category,
+            trigger=trigger,
+            limit=max(0, min(limit, 500)),
+            force_refresh=True,
+        )
+        return {"items": items, "counts": counts}
+
+    @app.get("/api/admin/feedback")
+    def admin_list_feedback(
+        status: str = "",
+        app_key: str = "",
+        category: str = "",
+        trigger: str = "",
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, snap = session
+        items, counts = fb_store.list_items(
+            status=status,
+            app_key=app_key,
+            category=category,
+            trigger=trigger,
+            force_refresh=True,
+        )
+        app_names = {key: entry["name"] for key, entry in snap.apps.items()}
+        return {"items": items, "counts": counts, "app_names": app_names}
+
+    @app.patch("/api/admin/feedback/{item_id}", dependencies=[Depends(require_csrf)])
+    def admin_patch_feedback(
+        item_id: str,
+        body: FeedbackPatchRequest,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        try:
+            updated = fb_store.update_item(
+                item_id,
+                status=body.status,
+                severity=body.severity,
+                category=body.category,
+                admin_notes=body.admin_notes,
+            )
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback item not found.")
+        return {"item": updated, "counts": fb_store.load().detailed_counts()}
+
+    @app.post("/api/admin/feedback/bulk", dependencies=[Depends(require_csrf)])
+    def admin_bulk_feedback(
+        body: FeedbackBulkRequest,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        try:
+            updated = fb_store.bulk_update(body.ids, status=body.status)
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "updated": updated, "counts": fb_store.load().detailed_counts()}
+
+    @app.delete("/api/admin/feedback/{item_id}", dependencies=[Depends(require_csrf)])
+    def admin_delete_feedback(
+        item_id: str,
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        removed = fb_store.delete_item(item_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Feedback item not found.")
+        return {"ok": True, "counts": fb_store.load().detailed_counts()}
 
     return app
 

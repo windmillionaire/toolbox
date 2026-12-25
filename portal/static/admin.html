@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>Admin | Wake Hub</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Allowlists | Wake Hub</title>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="/static/admin.js?v=5" defer></script>
+  <script src="/static/admin.js?v=6" defer></script>
 </head>
 <body>
   <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
@@ -39,7 +41,11 @@
         <span id="admin-user-email" class="topbar-user"></span>
       </div>
       <nav class="topbar-nav" aria-label="Primary">
-        <a class="btn btn--sm" href="/">App Chooser</a>
+        <a class="btn btn--sm" href="/">Apps</a>
+        <a id="admin-feedback-link" class="btn btn--sm" href="/feedback">
+          <span>Feedback</span>
+          <span id="admin-feedback-count" class="count-pill" hidden></span>
+        </a>
         <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
       </nav>
     </header>
@@ -57,13 +63,25 @@
           <span class="muted">Editing allowlists works even while the VM is asleep.</span>
         </div>
         <div class="status-bar-actions">
+          <button
+            id="toggle-all-btn"
+            type="button"
+            class="btn btn--sm"
+            commandfor="admin-apps-list"
+            command="--toggle-all"
+            aria-expanded="false"
+            hidden
+          >
+            <span class="expand-label">Expand all</span>
+            <span class="collapse-label">Collapse all</span>
+          </button>
           <button id="wake-vm-btn" type="button" class="btn btn--sm" hidden>Wake VM</button>
-          <button id="refresh-status-btn" type="button" class="btn btn--sm">Refresh status</button>
+          <button id="refresh-status-btn" type="button" class="btn btn--sm">Refresh</button>
           <button id="add-app-btn" type="button" class="btn btn--primary btn--sm">Add App</button>
         </div>
       </div>
 
-      <div id="admin-apps-list" class="admin-list"></div>
+      <section id="admin-apps-list" class="disclosure-list" aria-label="Configured apps"></section>
 
       <div id="admin-empty" class="card center-card" hidden>
         <p class="muted">No apps configured yet. Add your first app to start managing allowlists.</p>

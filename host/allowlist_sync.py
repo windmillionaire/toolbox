@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import tempfile
 import urllib.error
@@ -163,14 +164,105 @@ def sync_allowlists(
     return {"status": "updated", "written": written, "pruned": pruned}
 
 
+def flush_feedback_outbox(
+    *,
+    hub_url: str,
+    sync_token: str,
+    outbox_dir: Path,
+    batch_size: int = 50,
+    timeout_sec: float = 10.0,
+) -> dict[str, int]:
+    """Batch-POST queued feedback JSON files from outbox_dir to Wake Hub /internal/feedback."""
+    summary = {
+        "sent": 0,
+        "accepted": 0,
+        "merged": 0,
+        "deduped": 0,
+        "rejected": 0,
+        "quarantined": 0,
+    }
+    base = hub_url.strip().rstrip("/")
+    token = sync_token.strip()
+    if not base or not token or not outbox_dir.is_dir():
+        return summary
+
+    files = sorted(
+        p for p in outbox_dir.iterdir() if p.is_file() and not p.name.startswith(".") and p.suffix == ".json"
+    )
+    if not files:
+        return summary
+
+    corrupt_dir = outbox_dir / ".corrupt"
+    batch_files: list[Path] = []
+    events: list[dict[str, Any]] = []
+
+    for path in files[: max(1, min(batch_size, 100))]:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise TypeError("Not a JSON object")
+            events.append(raw)
+            batch_files.append(path)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.warning("Quarantining corrupt feedback file %s: %s", path.name, exc)
+            try:
+                corrupt_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(path), str(corrupt_dir / path.name))
+                summary["quarantined"] += 1
+            except OSError:
+                pass
+
+    if not events:
+        return summary
+
+    body = json.dumps({"events": events}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/internal/feedback",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "wake-hub-sync/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            resp_data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            logger.info("Wake Hub does not expose /internal/feedback yet; keeping %d queued item(s).", len(batch_files))
+            return summary
+        raise RuntimeError(f"Feedback flush HTTP {exc.code}: {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Feedback flush network error: {exc.reason}") from exc
+
+    for path in batch_files:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    summary["sent"] = len(batch_files)
+    for key in ("accepted", "merged", "deduped", "rejected"):
+        summary[key] = int(resp_data.get(key) or 0)
+    return summary
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(description="Sync per-app allowlists from wake-hub.")
+    parser = argparse.ArgumentParser(description="Sync per-app allowlists and flush feedback to wake-hub.")
     parser.add_argument("--hub-url", default=os.environ.get("WAKE_HUB_URL", ""))
     parser.add_argument("--sync-token", default=os.environ.get("SYNC_TOKEN", ""))
     parser.add_argument(
         "--output-dir",
         default=os.environ.get("ALLOWLIST_DIR", "/var/lib/wake-hub/allowlists"),
+    )
+    parser.add_argument(
+        "--feedback-outbox",
+        default=os.environ.get("FEEDBACK_OUTBOX_DIR", ""),
+        help="Optional feedback outbox directory (defaults to <output-dir>/../feedback-outbox).",
     )
     parser.add_argument(
         "--mode",
@@ -184,12 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    exit_code = 0
+    out_dir = Path(args.output_dir)
     try:
         file_mode = int(args.mode, 8)
         result = sync_allowlists(
             hub_url=args.hub_url,
             sync_token=args.sync_token,
-            output_dir=Path(args.output_dir),
+            output_dir=out_dir,
             file_mode=file_mode,
             prune_removed=not args.no_prune,
         )
@@ -199,10 +293,35 @@ def main(argv: list[str] | None = None) -> int:
                 result["written"],
                 result["pruned"],
             )
-        return 0
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("%s", exc)
-        return 1
+        exit_code = 1
+
+    outbox_dir = (
+        Path(args.feedback_outbox).expanduser()
+        if args.feedback_outbox.strip()
+        else out_dir.parent / "feedback-outbox"
+    )
+    try:
+        fb_res = flush_feedback_outbox(
+            hub_url=args.hub_url,
+            sync_token=args.sync_token,
+            outbox_dir=outbox_dir,
+        )
+        if fb_res["sent"] or fb_res["quarantined"]:
+            logger.info(
+                "Flushed feedback outbox: sent=%d accepted=%d merged=%d deduped=%d rejected=%d quarantined=%d",
+                fb_res["sent"],
+                fb_res["accepted"],
+                fb_res["merged"],
+                fb_res["deduped"],
+                fb_res["rejected"],
+                fb_res["quarantined"],
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.error("%s", exc)
+
+    return exit_code
 
 
 if __name__ == "__main__":

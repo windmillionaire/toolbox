@@ -36,6 +36,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "health-tracker",
         "focus-lab",
         "language-lab",
+        "giving-planner",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path
@@ -239,3 +240,49 @@ def test_language_lab_optional_youtube_api_key_vault_routing(tmp_path: Path) -> 
     focus_env = parse_env_file(root / "apps" / "focus-lab" / ".env")
     assert lang_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
     assert "YOUTUBE_API_KEY" not in focus_env
+
+
+def test_multiple_consumers_share_same_portfolio_bridge_token(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path)
+    allowlist_dir = tmp_path / "allowlists"
+    answers_path = tmp_path / "answers.json"
+    answers_path.write_text(
+        json.dumps(
+            {
+                "apps": ["portfolio", "spending", "giving"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "local_dev_bypass": True,
+                "enable_portfolio_spending_bridge": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"]({"gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef"})
+
+    code, payload = run_agent_install(
+        root,
+        answers_path=answers_path,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    assert payload["bridges_wired"] == ["portfolio->spending", "portfolio->giving"]
+    p_env = parse_env_file(root / "apps" / "portfolio-planner" / ".env")
+    s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
+    g_env = parse_env_file(root / "apps" / "giving-planner" / ".env")
+    tok = p_env["INTERNAL_CONTEXT_TOKEN"]
+    assert tok
+    assert s_env["PORTFOLIO_BRIDGE_TOKEN"] == tok
+    assert g_env["PORTFOLIO_BRIDGE_TOKEN"] == tok
+    assert g_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
