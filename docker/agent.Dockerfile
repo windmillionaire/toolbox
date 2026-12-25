@@ -40,8 +40,9 @@ RUN existing_user="$(getent passwd "${HOST_UID}" | cut -d: -f1 || true)"; \
   && mkdir -p /workspace /home/student/.gemini /feedback \
   && chown -R "${HOST_UID}:${HOST_GID}" /workspace /home/student /feedback
 
-COPY --chmod=0755 docker/toolbox-feedback /usr/local/bin/toolbox-feedback
-RUN ln -sf /usr/local/bin/toolbox-feedback /usr/local/bin/feedback
+COPY docker/toolbox-feedback /usr/local/bin/toolbox-feedback
+RUN chmod 0755 /usr/local/bin/toolbox-feedback \
+  && ln -sf /usr/local/bin/toolbox-feedback /usr/local/bin/feedback
 
 USER ${HOST_UID}:${HOST_GID}
 WORKDIR /workspace
