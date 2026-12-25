@@ -340,15 +340,44 @@ p, li {
   color: var(--accent);
 }
 
+.suite-switcher-btn.suite-switcher-mobile-only {
+  display: none;
+}
+
 .suite-popover {
-  min-inline-size: 224px;
-  max-inline-size: min(290px, calc(100vw - 16px));
-  padding: 0.45rem;
+  min-inline-size: 236px;
+  max-inline-size: min(300px, calc(100dvw - 16px));
+  max-block-size: calc(100dvh - 5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-md);
+}
+.suite-popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+  flex-direction: column;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .suite-popover {
+    opacity: 0;
+    translate: 0 -4px;
+    transition: opacity 0.14s ease, translate 0.14s ease, display 0.14s, overlay 0.14s;
+    transition-behavior: allow-discrete;
+  }
+  .suite-popover:is(:popover-open, .\:popover-open) {
+    opacity: 1;
+    translate: 0 0;
+  }
+  @starting-style {
+    .suite-popover:is(:popover-open, .\:popover-open) {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
 }
 
 @supports (position-area: block-end) {
@@ -431,12 +460,14 @@ p, li {
 }
 
 .suite-popover-footer {
-  margin-top: 0.4rem;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.suite-apps-section:not([hidden]) ~ .suite-popover-footer:not([hidden]) {
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
 }
 .suite-footer-link {
   display: flex;
@@ -451,6 +482,42 @@ p, li {
 .suite-footer-link:hover {
   background: var(--surface-2);
   color: var(--text);
+}
+
+.suite-mobile-account {
+  display: none;
+}
+.suite-account-user {
+  padding: 0.12rem 0.6rem 0.3rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suite-logout-action {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 0.48rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 550;
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.suite-logout-action:hover,
+.suite-logout-action:active {
+  background: color-mix(in srgb, var(--danger) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+  color: var(--danger);
 }
 
 .shortcuts-btn {
@@ -2647,6 +2714,28 @@ dialog h1 {
   .icon-btn.mobile-only {
     justify-content: center;
     flex-shrink: 0;
+  }
+
+  .suite-switcher-btn.suite-switcher-mobile-only {
+    display: inline-flex;
+  }
+
+  .suite-mobile-account:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .suite-popover > :not([hidden]) ~ .suite-mobile-account:not([hidden]) {
+    margin-top: 0.45rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .suite-app-link,
+  .suite-footer-link,
+  .suite-logout-action {
+    min-block-size: 42px;
   }
 
   .topbar {

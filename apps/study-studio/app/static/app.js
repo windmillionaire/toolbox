@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=8";
+import { renderMarkdown } from "/static/markdown.js?v=10";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -288,8 +288,32 @@ function initSuiteSwitcherFallbacks() {
   });
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = $("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch { /* ignore */ }
+  }
+  pop.classList.remove(":popover-open");
   const btn = $("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = $("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+  const btn = $("suite-switcher-btn");
+  const appsSection = $("suite-apps-section");
   const list = $("suite-app-list");
   const footer = $("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -299,12 +323,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -356,11 +384,35 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
+function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+  } catch { /* ignore */ }
+  return tz;
+}
+
+function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
 async function api(path, options = {}) {
-  const headers = { "X-Requested-With": "StudyStudio", ...(options.headers || {}) };
+  const headers = tzHeaders({ "X-Requested-With": "StudyStudio", ...(options.headers || {}) });
   if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
@@ -694,9 +746,12 @@ function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth =
 }
 
 function showAuthView(errorMsg = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   selectTopicSeq += 1;
   stopRunningTopicPoll();
   state.user = null;
+  renderSuiteSwitcher(null, { allowMobileMenu: false });
   state.searchResults = null;
   hideSelectionPopover();
   if (els.searchResultsPanel) {
@@ -1267,7 +1322,12 @@ function scheduleFullTextSearch(rawQuery) {
   const reqId = ++searchRequestSeq;
   state.searchResults = { query: trimmed, topics: [], turns: [], uploads: [], loading: true };
   renderTopicList();
-  searchDebounceTimer = setTimeout(async () => {
+  searchDebounceTimer = setTimeoutsyncTimezoneCookie();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncTimezoneCookie();
+});
+
+(async () => {
     searchDebounceTimer = null;
     if (!state.user || reqId !== searchRequestSeq) return;
     try {
@@ -2874,7 +2934,12 @@ async function ensureActiveTopicForComposer({ promptText = "", filenames = [] } 
   const model = els.modelSelect.value || "";
   const effort = els.effortSelect.value || "high";
 
-  _creatingTopicPromise = (async () => {
+  _creatingTopicPromise = syncTimezoneCookie();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncTimezoneCookie();
+});
+
+(async () => {
     const res = await api("/api/topics", {
       method: "POST",
       body: JSON.stringify({
@@ -3185,10 +3250,10 @@ async function streamTurnRequest({
   try {
     const resp = await fetch(url, {
       method: "POST",
-      headers: {
+      headers: tzHeaders({
         "Content-Type": "application/json",
         "X-Requested-With": "StudyStudio",
-      },
+      }),
       credentials: "same-origin",
       body: JSON.stringify(body),
     });
@@ -4393,6 +4458,7 @@ for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
 }
 
 async function handleLogout() {
+  closeSuiteSwitcherPopover();
   setDrawerOpen(false);
   await flushPendingToastCommit();
   stopRunningTopicPoll();
@@ -4540,6 +4606,7 @@ async function openUsageDialog(selectedMonth = "") {
 
 els.logoutBtn.addEventListener("click", handleLogout);
 els.mobileLogoutBtn.addEventListener("click", handleLogout);
+$("suite-logout-btn")?.addEventListener("click", handleLogout);
 els.adminUsageBtn.addEventListener("click", () => openUsageDialog(""));
 els.mobileUsageBtn.addEventListener("click", () => openUsageDialog(""));
 els.usageMonthSelect?.addEventListener("change", () => {
@@ -4573,6 +4640,7 @@ async function bootAuthenticated() {
   const badgeText = `${me.user.name} (${me.user.role})`;
   els.userBadge.textContent = badgeText;
   els.mobileUserBadge.textContent = badgeText;
+  updateSuiteAccountUser(me.user.email || me.user.name);
   const isAdmin = me.user.role === "admin";
   els.adminUsageBtn.hidden = !isAdmin;
   els.mobileUsageBtn.hidden = !isAdmin;
@@ -4605,6 +4673,11 @@ async function bootAuthenticated() {
 for (const node of document.querySelectorAll("form:not([data-auth-form]), input:not([type='hidden']):not([type='file']):not([type='checkbox']):not([type='radio']), textarea")) {
   disableAutofill(node);
 }
+
+syncTimezoneCookie();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncTimezoneCookie();
+});
 
 (async () => {
   try {

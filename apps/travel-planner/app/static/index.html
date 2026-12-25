@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -56,8 +56,8 @@
           type="button"
           class="icon-btn suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Switch app"
-          title="Switch Personal Suite app"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
           hidden
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -67,10 +67,23 @@
             <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
           </svg>
         </button>
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div class="suite-popover-header">Personal Suite</div>
-          <ul id="suite-app-list" class="suite-app-list"></ul>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+                <path d="M13.5 8H6"/>
+              </svg>
+              <span>Sign Out</span>
+            </button>
+          </div>
         </nav>
         <button
           id="sidebar-toggle-btn"
@@ -640,6 +653,10 @@
           <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
+      <label class="field" for="leg-tz-input">
+        <span>Timezone (IANA, optional — auto-detected for major cities)</span>
+        <input id="leg-tz-input" name="timezone" type="text" maxlength="64" placeholder="e.g. Europe/Madrid, Asia/Tokyo" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+      </label>
       <label class="field" for="leg-notes-input">
         <span>Notes</span>
         <input id="leg-notes-input" name="notes" type="text" maxlength="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -809,6 +826,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

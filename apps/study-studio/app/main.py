@@ -6,7 +6,6 @@ import json
 import re
 import shutil
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +53,7 @@ from app.prompts import (
     ensure_topic_workspace,
     normalize_study_level,
 )
+from app.tz import resolve_request_tz, today_iso_in_tz
 from app.uploads import UploadError, discover_artifacts, save_upload
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
@@ -728,6 +728,7 @@ def create_studio_app(
 
     @app.get("/api/topics/{topic_id}/export")
     def export_topic(
+        request: Request,
         topic_id: str,
         export_format: str = Query(default="md", alias="format"),
         pinned_only: bool = Query(default=False),
@@ -738,7 +739,7 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Topic not found.")
         turns = db.list_turns(topic_id, pinned_only=pinned_only)
         uploads = db.list_uploads(topic_id)
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        today = today_iso_in_tz(resolve_request_tz(request))
         slug = _slugify_filename(topic["title"], fallback=topic_id)
         suffix = "-pinned" if pinned_only else ""
         fmt = (export_format or "md").strip().lower()
@@ -779,6 +780,7 @@ def create_studio_app(
 
     @app.get("/api/export")
     def export_user_data(
+        request: Request,
         export_format: str = Query(default="json", alias="format"),
         user: dict[str, Any] = Depends(current_user),
     ) -> Response:
@@ -792,7 +794,7 @@ def create_studio_app(
                 "turns": db.list_turns(t["id"]),
                 "uploads": db.list_uploads(t["id"]),
             })
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        today = today_iso_in_tz(resolve_request_tz(request))
         payload = {
             "schema_version": 1,
             "app": "study",

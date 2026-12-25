@@ -5,7 +5,7 @@ import io
 import json
 import logging
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -31,6 +31,7 @@ from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import VALID_MED_EVENTS, FocusDB, new_id, utc_now_iso
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
+from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 
 logger = logging.getLogger("focus.main")
 
@@ -70,6 +71,7 @@ class PulseCreateRequest(BaseModel):
     local_date: str = ""
     occurred_at: str = ""
     time_label: str = ""
+    tz: str = ""
     focus: int | None = None
     mood: int | None = None
     energy: int | None = None
@@ -105,6 +107,18 @@ class TagCreateRequest(BaseModel):
     category: str = "context"
 
 
+class TagPatchRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=40)
+    category: str | None = None
+
+
+class FacetsPatchRequest(BaseModel):
+    facets: dict[str, Any] = Field(default_factory=dict)
+    show_meds: bool | None = None
+    continuity: str = "mapped"
+    value_maps: dict[str, Any] | None = None
+
+
 class MedicationCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     dose: str = ""
@@ -137,6 +151,7 @@ class ExperimentCreateRequest(BaseModel):
     goal: str = "custom"
     effort: str = ""
     lift: str = ""
+    status: str = "active"
     start_date: str = ""
     target_days: int = 7
 
@@ -237,6 +252,7 @@ def _export_user_workspace(
     user_id: str,
     today_str: str,
     window_days: int = 30,
+    tz_name: str = "UTC",
 ) -> tuple[Path, dict[str, Any]]:
     ws = cfg.user_workspace_dir(user_id)
     since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
@@ -245,6 +261,7 @@ def _export_user_workspace(
     experiments = db.list_experiments(user_id)
     checkins = db.list_experiment_checkins(user_id, since_date=since)
     profile = db.get_profile(user_id)
+    facet_config = db.get_facet_config(user_id)
     user_tags = db.list_user_tags(user_id)
     medications = db.list_medications(user_id)
     custom_ideas = db.list_custom_ideas(user_id)
@@ -257,6 +274,8 @@ def _export_user_workspace(
         window_days=window_days,
         user_tags=user_tags,
         medications=medications,
+        facet_config=facet_config,
+        tz_name=tz_name,
     )
     dismissed_slugs = db.list_dismissed_tag_suggestions(user_id)
     tag_suggestions = suggest_tags_from_history(
@@ -265,12 +284,15 @@ def _export_user_workspace(
     )
     snapshot = {
         "exported_today": today_str,
+        "effective_timezone": tz_name,
         "profile": {
-            "timezone": profile["timezone"],
+            "timezone": profile["timezone"] or tz_name,
+            "pinned_timezone": profile["timezone"],
             "med_name": profile["med_name"],
             "med_typical_dose": profile["med_typical_dose"],
             "notes": profile["notes"],
         },
+        "facet_config": facet_config,
         "medications": medications,
         "user_tags": user_tags,
         "tag_suggestions": tag_suggestions,
@@ -479,28 +501,77 @@ def create_focus_app(
 
     # ── Profile ──────────────────────────────────────────────────────────────
 
+    def _user_tz(request: Request, uid: str, profile: dict[str, Any] | None = None) -> str:
+        prof = profile if profile is not None else db.get_profile(uid)
+        return resolve_request_tz(request, pinned_tz=prof.get("timezone"))
+
     @app.get("/api/profile")
-    def get_profile(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        return {"profile": db.get_profile(user["id"])}
+    def get_profile(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        prof = db.get_profile(user["id"])
+        return {"profile": {**prof, "effective_timezone": _user_tz(request, user["id"], prof)}}
 
     @app.patch("/api/profile")
     def patch_profile(
+        request: Request,
         req: ProfilePatchRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         updates = req.model_dump(exclude_none=True)
-        return {"profile": db.update_profile(user["id"], updates)}
+        if "timezone" in updates:
+            raw_tz = str(updates["timezone"]).strip()
+            if raw_tz == "" or raw_tz.lower() == "auto":
+                updates["timezone"] = ""
+            else:
+                valid_tz = validate_tz(raw_tz)
+                if not valid_tz:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid IANA timezone: {raw_tz!r} (leave blank for Auto).",
+                    )
+                updates["timezone"] = valid_tz
+        prof = db.update_profile(user["id"], updates)
+        return {"profile": {**prof, "effective_timezone": _user_tz(request, user["id"], prof)}}
+
+    @app.get("/api/facets")
+    def get_facets(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        return {"facet_config": db.get_facet_config(user["id"])}
+
+    @app.patch("/api/facets")
+    def patch_facets(
+        req: FacetsPatchRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        raw = req.model_dump(exclude_unset=True)
+        updates: dict[str, Any] = {}
+        if "facets" in raw:
+            updates["facets"] = raw["facets"]
+        if "show_meds" in raw:
+            updates["show_meds"] = raw["show_meds"]
+        updated = db.update_facet_config(
+            user["id"],
+            updates,
+            continuity=req.continuity,
+            value_maps=req.value_maps,
+        )
+        return {"facet_config": updated}
+
+    @app.post("/api/facets/reset")
+    def reset_facets(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        return {"facet_config": db.reset_facet_config(user["id"])}
 
     # ── Dashboard & Daily Check-In ───────────────────────────────────────────
 
     @app.get("/api/dashboard")
     def get_dashboard(
+        request: Request,
         today: str = Query(default=""),
         window_days: int = Query(default=30, ge=7, le=90),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
-        today_str = _validate_date(today)
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        today_str = _validate_date(today, fallback=today_iso_in_tz(tz))
         since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
 
         daily_logs = db.list_daily_logs(uid, since_date=since, limit=120)
@@ -516,6 +587,7 @@ def create_focus_app(
             t.get("source") == "default" and int(t.get("active") or 0) == 0 for t in all_user_tags
         )
         medications = db.list_medications(uid)
+        facet_config = db.get_facet_config(uid)
         dismissed_slugs = db.list_dismissed_tag_suggestions(uid)
         tag_suggestions = suggest_tags_from_history(
             pulses=pulses,
@@ -531,10 +603,14 @@ def create_focus_app(
             window_days=window_days,
             user_tags=active_tags,
             medications=medications,
+            facet_config=facet_config,
+            tz_name=tz,
         )
 
+        f_cfg = facet_config["facets"]
         return {
             "today": today_str,
+            "effective_timezone": tz,
             "today_log": today_log,
             "today_pulses": today_pulses,
             "recent_daily_logs": daily_logs[:14],
@@ -543,14 +619,15 @@ def create_focus_app(
             "tag_suggestions": tag_suggestions,
             "has_hidden_defaults": has_hidden_defaults,
             "medications": medications,
+            "facet_config": facet_config,
             "analytics": analytics,
-            "profile": db.get_profile(uid),
+            "profile": {**profile, "effective_timezone": tz},
             "meta": {
                 "goals": GOALS,
                 "efforts": EFFORTS,
-                "focus_labels": FOCUS_LABELS,
-                "mood_labels": MOOD_LABELS,
-                "energy_labels": ENERGY_LABELS,
+                "focus_labels": {int(k): v for k, v in f_cfg["focus"]["options"].items()} if f_cfg.get("focus") else FOCUS_LABELS,
+                "mood_labels": {int(k): v for k, v in f_cfg["mood"]["options"].items()} if f_cfg.get("mood") else MOOD_LABELS,
+                "energy_labels": {int(k): v for k, v in f_cfg["energy"]["options"].items()} if f_cfg.get("energy") else ENERGY_LABELS,
                 "context_tags": CONTEXT_TAG_LABELS,
                 "med_feel_tags": MED_FEEL_LABELS,
             },
@@ -558,11 +635,13 @@ def create_focus_app(
 
     @app.put("/api/daily/{local_date}")
     def put_daily_log(
+        request: Request,
         local_date: str,
         req: DailyLogRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        day = _validate_date(local_date)
+        tz = _user_tz(request, user["id"])
+        day = _validate_date(local_date, fallback=today_iso_in_tz(tz))
         saved = db.upsert_daily_log(user["id"], day, req.model_dump())
         return {"daily_log": saved}
 
@@ -570,27 +649,33 @@ def create_focus_app(
 
     @app.get("/api/pulses")
     def list_pulses(
+        request: Request,
         local_date: str = Query(default=""),
         days: int = Query(default=14, ge=1, le=90),
         today: str = Query(default=""),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        tz = _user_tz(request, uid)
+        today_fb = today_iso_in_tz(tz)
         if local_date:
-            items = db.list_pulses(uid, local_date=_validate_date(local_date))
+            items = db.list_pulses(uid, local_date=_validate_date(local_date, fallback=today_fb))
         else:
-            ref_today = date.fromisoformat(_validate_date(today))
+            ref_today = date.fromisoformat(_validate_date(today, fallback=today_fb))
             since = (ref_today - timedelta(days=days - 1)).isoformat()
             items = db.list_pulses(uid, since_date=since, limit=1000)
         return {"pulses": items}
 
     @app.post("/api/pulses")
     def create_pulse(
+        request: Request,
         req: PulseCreateRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
+        tz = _user_tz(request, user["id"])
         data = req.model_dump()
-        data["local_date"] = _validate_date(req.local_date)
+        data["local_date"] = _validate_date(req.local_date, fallback=today_iso_in_tz(tz))
+        data["tz"] = validate_tz(req.tz) or tz
         # Server assigns authoritative timestamp unless supplied by an offline queued capture
         if not str(data.get("occurred_at") or "").strip():
             data.pop("occurred_at", None)
@@ -678,6 +763,25 @@ def create_focus_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"tag": tag}
 
+    @app.patch("/api/tags/{slug}")
+    def patch_tag(
+        slug: str,
+        req: TagPatchRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        try:
+            updated = db.rename_user_tag(
+                user["id"],
+                old_slug=slug,
+                new_label=req.label,
+                category=req.category,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail="Tag not found.")
+        return {"tag": updated}
+
     @app.delete("/api/tags/{slug}")
     def delete_tag(
         slug: str,
@@ -751,27 +855,33 @@ def create_focus_app(
 
     @app.post("/api/offline/sync")
     def sync_offline(
+        request: Request,
         req: OfflineSyncRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        tz = _user_tz(request, uid)
+        today_fb = today_iso_in_tz(tz)
         synced: list[str] = []
         errors: list[dict[str, str]] = []
         for item in req.items[:50]:
             try:
                 p = item.payload
                 if item.kind == "daily_log":
-                    day = _validate_date(str(p.get("local_date") or ""))
+                    day = _validate_date(str(p.get("local_date") or ""), fallback=today_fb)
                     db.upsert_daily_log(uid, day, p)
                 elif item.kind == "pulse":
                     pulse_payload = dict(p)
-                    pulse_payload["local_date"] = _validate_date(str(p.get("local_date") or ""))
+                    pulse_payload["local_date"] = _validate_date(
+                        str(p.get("local_date") or ""), fallback=today_fb
+                    )
+                    pulse_payload["tz"] = validate_tz(str(p.get("tz") or "")) or tz
                     if item.client_id and not pulse_payload.get("client_id"):
                         pulse_payload["client_id"] = item.client_id
                     db.create_pulse(uid, pulse_payload)
                 elif item.kind == "experiment_checkin":
                     eid = str(p.get("experiment_id") or "")
-                    day = _validate_date(str(p.get("local_date") or ""))
+                    day = _validate_date(str(p.get("local_date") or ""), fallback=today_fb)
                     status = str(p.get("status") or "done")
                     if status == "clear":
                         db.delete_experiment_checkin(uid, eid, day)
@@ -786,6 +896,7 @@ def create_focus_app(
 
     @app.get("/api/catalog/deal")
     def get_catalog_deal(
+        request: Request,
         goal: str = Query(default="all"),
         effort: str = Query(default=""),
         lift: str = Query(default=""),
@@ -796,6 +907,7 @@ def create_focus_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        tz = _user_tz(request, uid)
         experiments = db.list_experiments(uid)
         existing = {
             str(e["catalog_key"])
@@ -803,7 +915,7 @@ def create_focus_app(
             if e.get("catalog_key")
         }
         custom_ideas = db.list_custom_ideas(uid)
-        today_str = _validate_date(today)
+        today_str = _validate_date(today, fallback=today_iso_in_tz(tz))
         since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
         analytics = build_analytics_bundle(
             daily_logs=db.list_daily_logs(uid, since_date=since, limit=120),
@@ -814,6 +926,8 @@ def create_focus_app(
             window_days=window_days,
             user_tags=db.list_user_tags(uid),
             medications=db.list_medications(uid),
+            facet_config=db.get_facet_config(uid),
+            tz_name=tz,
         )
         excluded = {k.strip() for k in exclude.split(",") if k.strip()}
         chosen_effort = (effort or lift or "low_medium").strip().lower()
@@ -877,10 +991,12 @@ def create_focus_app(
 
     @app.post("/api/experiments")
     def create_experiment(
+        request: Request,
         req: ExperimentCreateRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        tz = _user_tz(request, uid)
         data = req.model_dump()
         tpl: dict[str, Any] | None = None
         if req.catalog_key:
@@ -899,20 +1015,23 @@ def create_focus_app(
             data["effort"] = normalize_effort(req.effort or req.lift or "low")
         if not str(data.get("title") or "").strip():
             raise HTTPException(status_code=400, detail="Experiment title is required.")
-        data["start_date"] = _validate_date(req.start_date)
+        data["start_date"] = _validate_date(req.start_date, fallback=today_iso_in_tz(tz))
         created = db.create_experiment(uid, data)
         return {"experiment": created}
 
     @app.patch("/api/experiments/{experiment_id}")
     def patch_experiment(
+        request: Request,
         experiment_id: str,
         req: ExperimentPatchRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
+        tz = _user_tz(request, user["id"])
+        today_dt = today_in_tz(tz)
         updates = req.model_dump(exclude_none=True)
         if "start_date" in updates:
-            updates["start_date"] = _validate_date(updates["start_date"])
-        updated = db.update_experiment(user["id"], experiment_id, updates)
+            updates["start_date"] = _validate_date(updates["start_date"], fallback=today_dt.isoformat())
+        updated = db.update_experiment(user["id"], experiment_id, updates, today_date=today_dt)
         if not updated:
             raise HTTPException(status_code=404, detail="Experiment not found.")
         return {"experiment": updated}
@@ -928,11 +1047,13 @@ def create_focus_app(
 
     @app.put("/api/experiments/{experiment_id}/checkin")
     def put_experiment_checkin(
+        request: Request,
         experiment_id: str,
         req: ExperimentCheckinRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        day = _validate_date(req.local_date)
+        tz = _user_tz(request, user["id"])
+        day = _validate_date(req.local_date, fallback=today_iso_in_tz(tz))
         saved = db.upsert_experiment_checkin(user["id"], experiment_id, day, req.status, req.note)
         if not saved:
             raise HTTPException(status_code=404, detail="Experiment not found.")
@@ -940,29 +1061,36 @@ def create_focus_app(
 
     @app.delete("/api/experiments/{experiment_id}/checkin/{local_date}")
     def delete_experiment_checkin(
+        request: Request,
         experiment_id: str,
         local_date: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, bool]:
-        db.delete_experiment_checkin(user["id"], experiment_id, _validate_date(local_date))
+        tz = _user_tz(request, user["id"])
+        db.delete_experiment_checkin(
+            user["id"], experiment_id, _validate_date(local_date, fallback=today_iso_in_tz(tz))
+        )
         return {"ok": True}
 
     # ── Prescriber / Doctor Visit Summary ────────────────────────────────────
 
     @app.get("/api/summary/prescriber")
     def get_prescriber_summary(
+        request: Request,
         today: str = Query(default=""),
         window_days: int = Query(default=30, ge=7, le=90),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
-        today_str = _validate_date(today)
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        today_str = _validate_date(today, fallback=today_iso_in_tz(tz))
         since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
         daily_logs = db.list_daily_logs(uid, since_date=since, limit=120)
         pulses = db.list_pulses(uid, since_date=since, limit=1000)
         experiments = db.list_experiments(uid)
         checkins = db.list_experiment_checkins(uid, since_date=since)
-        profile = db.get_profile(uid)
+        facet_config = db.get_facet_config(uid)
         user_tags = db.list_user_tags(uid)
         medications = db.list_medications(uid)
         analytics = build_analytics_bundle(
@@ -974,6 +1102,8 @@ def create_focus_app(
             window_days=window_days,
             user_tags=user_tags,
             medications=medications,
+            facet_config=facet_config,
+            tz_name=tz,
         )
         markdown = build_prescriber_summary_markdown(
             profile=profile,
@@ -981,6 +1111,7 @@ def create_focus_app(
             daily_logs=daily_logs,
             pulses=pulses,
             medications=medications,
+            facet_config=facet_config,
         )
         return {
             "today": today_str,
@@ -993,6 +1124,7 @@ def create_focus_app(
 
     @app.get("/api/export")
     def export_user_data(
+        request: Request,
         format: str = Query(default="json"),
         user: dict[str, Any] = Depends(_current_user),
     ) -> Response:
@@ -1001,7 +1133,8 @@ def create_focus_app(
         if fmt not in {"json", "csv"}:
             raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
 
-        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
+        tz = _user_tz(request, uid)
+        today_local = today_iso_in_tz(tz)
         pulses = db.list_pulses(uid, limit=10000)
 
         if fmt == "csv":
@@ -1013,6 +1146,7 @@ def create_focus_app(
                     "local_date",
                     "occurred_at",
                     "time_label",
+                    "tz",
                     "focus",
                     "mood",
                     "energy",
@@ -1036,6 +1170,7 @@ def create_focus_app(
                         p.get("local_date", ""),
                         p.get("occurred_at", ""),
                         p.get("time_label", ""),
+                        p.get("tz", ""),
                         "" if p.get("focus") is None else p["focus"],
                         "" if p.get("mood") is None else p["mood"],
                         "" if p.get("energy") is None else p["energy"],
@@ -1051,7 +1186,7 @@ def create_focus_app(
                 content=buf.getvalue().encode("utf-8"),
                 media_type="text/csv; charset=utf-8",
                 headers={
-                    "Content-Disposition": f'attachment; filename="focus-export-{today_utc}.csv"',
+                    "Content-Disposition": f'attachment; filename="focus-export-{today_local}.csv"',
                     "Cache-Control": "no-store",
                     "X-Content-Type-Options": "nosniff",
                 },
@@ -1066,10 +1201,12 @@ def create_focus_app(
             "data": {
                 "profile": {
                     "timezone": profile.get("timezone", ""),
+                    "effective_timezone": tz,
                     "med_name": profile.get("med_name", ""),
                     "med_typical_dose": profile.get("med_typical_dose", ""),
                     "notes": profile.get("notes", ""),
                 },
+                "facet_config": db.get_facet_config(uid),
                 "medications": db.list_medications(uid),
                 "tags": db.list_user_tags(uid, include_inactive=True),
                 "dismissed_tag_suggestions": sorted(db.list_dismissed_tag_suggestions(uid)),
@@ -1084,7 +1221,7 @@ def create_focus_app(
             content=json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8"),
             media_type="application/json; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="focus-export-{today_utc}.json"',
+                "Content-Disposition": f'attachment; filename="focus-export-{today_local}.json"',
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
             },
@@ -1134,6 +1271,7 @@ def create_focus_app(
 
     @app.post("/api/advisor/threads/{thread_id}/chat")
     async def chat_advisor(
+        request: Request,
         thread_id: str,
         req: AdvisorChatRequest,
         user: dict[str, Any] = Depends(_current_user),
@@ -1145,7 +1283,9 @@ def create_focus_app(
         auth_mode = coach.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
 
-        today_str = _validate_date(req.today)
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        today_str = _validate_date(req.today, fallback=today_iso_in_tz(tz))
         prior_msgs = db.list_messages(uid, thread_id)
         is_followup = bool(th.get("conversation_id") and prior_msgs)
         if not prior_msgs:
@@ -1153,8 +1293,8 @@ def create_focus_app(
             db.update_thread(uid, thread_id, title=short_title or "Advisor")
 
         db.add_message(uid, thread_id, role="user", content=req.message.strip())
-        ws, analytics = _export_user_workspace(db, cfg, uid, today_str)
-        profile = db.get_profile(uid)
+        ws, analytics = _export_user_workspace(db, cfg, uid, today_str, tz_name=tz)
+        facet_config = db.get_facet_config(uid)
         user_tags = db.list_user_tags(uid)
         medications = db.list_medications(uid)
         prompt = build_advisor_prompt(
@@ -1163,6 +1303,7 @@ def create_focus_app(
             analytics=analytics,
             user_tags=user_tags,
             medications=medications,
+            facet_config=facet_config,
             is_followup=is_followup,
         )
         model = cfg.resolve_auto_model(user["role"], "chat") if req.model in {"", "auto"} else req.model
@@ -1232,6 +1373,7 @@ def create_focus_app(
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
+        request: Request,
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
@@ -1242,6 +1384,8 @@ def create_focus_app(
         if prop["status"] == "applied":
             return {"ok": True, "proposal": prop, "result": prop.get("applied_result", {})}
 
+        tz = _user_tz(request, uid)
+        today_fb = today_iso_in_tz(tz)
         action = prop["action_type"]
         payload = prop.get("payload") or {}
         result: dict[str, Any] = {}
@@ -1261,7 +1405,7 @@ def create_focus_app(
                     "why_it_helps": str(payload.get("why_it_helps") or tpl.get("why_it_helps") or ""),
                     "goal": str(payload.get("goal") or tpl.get("goal") or "custom"),
                     "effort": normalize_effort(payload.get("effort") or payload.get("lift") or tpl.get("effort") or "low"),
-                    "start_date": _validate_date(str(payload.get("start_date") or "")),
+                    "start_date": _validate_date(str(payload.get("start_date") or ""), fallback=today_fb),
                     "target_days": int(payload.get("target_days") or 7),
                 },
             )
@@ -1285,6 +1429,53 @@ def create_focus_app(
             if not added_tags:
                 raise HTTPException(status_code=400, detail="No valid tag found in proposal.")
             result = {"tags": added_tags}
+        elif action == "manage_tags":
+            added: list[dict[str, Any]] = []
+            renamed: list[dict[str, Any]] = []
+            removed: list[str] = []
+
+            for item in payload.get("add") or payload.get("tags") or []:
+                if isinstance(item, str):
+                    lbl, slg, cat = item, "", "context"
+                elif isinstance(item, dict):
+                    lbl = str(item.get("label") or item.get("tag") or item.get("slug") or "")
+                    slg = str(item.get("slug") or "")
+                    cat = str(item.get("category") or "context")
+                else:
+                    continue
+                if lbl.strip():
+                    added.append(db.add_user_tag(uid, label=lbl, slug=slg, category=cat, source="advisor"))
+
+            for item in payload.get("rename") or []:
+                if not isinstance(item, dict):
+                    continue
+                old_s = str(item.get("from_slug") or item.get("from") or item.get("old_slug") or "").strip()
+                new_l = str(item.get("to_label") or item.get("to") or item.get("label") or "").strip()
+                cat = item.get("category")
+                if old_s and new_l:
+                    try:
+                        upd = db.rename_user_tag(uid, old_s, new_l, category=cat)
+                        if upd:
+                            renamed.append(upd)
+                    except ValueError:
+                        pass
+
+            for item in payload.get("remove") or []:
+                slg = item if isinstance(item, str) else (str(item.get("slug") or item.get("label") or "") if isinstance(item, dict) else "")
+                if slg.strip() and db.remove_user_tag(uid, slg):
+                    removed.append(slg.strip())
+
+            if not (added or renamed or removed):
+                raise HTTPException(status_code=400, detail="No valid tag changes found in proposal.")
+            result = {"added": added, "renamed": renamed, "removed": removed}
+        elif action == "update_facets":
+            updated_cfg = db.update_facet_config(
+                uid,
+                payload,
+                continuity=str(payload.get("continuity") or "mapped"),
+                value_maps=payload.get("value_maps") if isinstance(payload.get("value_maps"), dict) else None,
+            )
+            result = {"facet_config": updated_cfg}
         elif action == "add_catalog_idea":
             idea = db.create_custom_idea(
                 uid,

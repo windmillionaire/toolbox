@@ -1,10 +1,32 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.db import Database, utc_now
+from app.tz import infer_destination_tz, validate_tz
+
+
+def _parse_duration_minutes(raw: str) -> int | None:
+    s = (raw or "").strip().lower()
+    if not s:
+        return None
+    m = re.match(r"^(?:(\d+)\s*h(?:r|rs|our|ours)?)?\s*(?:(\d+)\s*m(?:in|ins|inutes)?)?$", s)
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    return int(m.group(1) or 0) * 60 + int(m.group(2) or 0)
+
+
+def _leg_tz(leg: dict[str, Any] | None) -> str:
+    if not leg:
+        return ""
+    return validate_tz(leg.get("timezone")) or infer_destination_tz(
+        str(leg.get("name") or ""),
+        str(leg.get("region") or ""),
+        str(leg.get("country") or ""),
+    )
 
 _TIME_RE = re.compile(
     r"^\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?(?:\s*\(\s*\+(\d+)\s*\))?",
@@ -100,6 +122,7 @@ def resolve_trip_days(
                         "leg_id": leg["id"],
                         "leg_name": leg["name"],
                         "leg_country": leg.get("country", ""),
+                        "leg_timezone": _leg_tz(leg),
                         "leg_day_num": leg_day_num,
                         "stays": stays_by_leg.get(leg["id"], []),
                         "transit": [],
@@ -111,6 +134,7 @@ def resolve_trip_days(
                         if d["day_date"] == iso:
                             d["arrival_leg_id"] = leg["id"]
                             d["arrival_leg_name"] = leg["name"]
+                            d["arrival_leg_timezone"] = _leg_tz(leg)
                             if not d["stays"]:
                                 d["stays"] = stays_by_leg.get(leg["id"], [])
                             else:
@@ -128,6 +152,7 @@ def resolve_trip_days(
                     "leg_id": leg["id"],
                     "leg_name": leg["name"],
                     "leg_country": leg.get("country", ""),
+                    "leg_timezone": _leg_tz(leg),
                     "leg_day_num": idx,
                     "stays": stays_by_leg.get(leg["id"], []),
                     "transit": [],
@@ -353,7 +378,12 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
             "END:VEVENT",
         ])
 
-    def _append_transit_event(tr: dict[str, Any], fallback_date: date | None, fallback_loc: str = "") -> None:
+    def _append_transit_event(
+        tr: dict[str, Any],
+        fallback_date: date | None,
+        fallback_loc: str = "",
+        fallback_tz: str = "",
+    ) -> None:
         details = tr.get("details") or {}
         explicit_date = _parse_iso_date(str(details.get("date") or details.get("depart_date") or ""))
         ev_date = explicit_date or fallback_date
@@ -364,6 +394,8 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
         arr_raw = str(details.get("arrive_time") or "").strip()
         dep_parsed = _parse_clock_time(dep_raw)
         arr_parsed = _parse_clock_time(arr_raw)
+        dep_tz = validate_tz(str(details.get("depart_tz") or ""))
+        arr_tz = validate_tz(str(details.get("arrive_tz") or ""))
 
         mode = str(details.get("mode") or "flight").strip().lower()
         title = str(tr.get("title") or "Transit").strip()
@@ -407,15 +439,36 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
         if dep_parsed is not None:
             dh, dm, d_off = dep_parsed
             start_dt = datetime(ev_date.year, ev_date.month, ev_date.day, dh, dm) + timedelta(days=d_off)
-            if arr_parsed is not None:
+            local_tz_fallback = validate_tz(fallback_tz) if mode != "flight" else None
+            eff_dep_tz = dep_tz or local_tz_fallback
+            eff_arr_tz = arr_tz or (eff_dep_tz if mode != "flight" else None)
+
+            if eff_dep_tz and eff_arr_tz and arr_parsed is not None:
                 ah, am, a_off = arr_parsed
                 end_dt = datetime(ev_date.year, ev_date.month, ev_date.day, ah, am) + timedelta(days=a_off)
-                while end_dt <= start_dt:
+                start_z = start_dt.replace(tzinfo=ZoneInfo(eff_dep_tz))
+                end_z = end_dt.replace(tzinfo=ZoneInfo(eff_arr_tz))
+                while end_z.astimezone(UTC) <= start_z.astimezone(UTC):
                     end_dt += timedelta(days=1)
+                    end_z = end_dt.replace(tzinfo=ZoneInfo(eff_arr_tz))
+                lines.append(f"DTSTART;TZID={eff_dep_tz}:{start_dt.strftime('%Y%m%dT%H%M00')}")
+                lines.append(f"DTEND;TZID={eff_arr_tz}:{end_dt.strftime('%Y%m%dT%H%M00')}")
+            elif eff_dep_tz:
+                dur_mins = _parse_duration_minutes(str(details.get("duration") or ""))
+                start_z = start_dt.replace(tzinfo=ZoneInfo(eff_dep_tz))
+                end_z = start_z + timedelta(minutes=dur_mins or 120)
+                lines.append(f"DTSTART;TZID={eff_dep_tz}:{start_dt.strftime('%Y%m%dT%H%M00')}")
+                lines.append(f"DTEND:{end_z.astimezone(UTC).strftime('%Y%m%dT%H%M00Z')}")
             else:
-                end_dt = start_dt + timedelta(hours=2)
-            lines.append(f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M00')}")
-            lines.append(f"DTEND:{end_dt.strftime('%Y%m%dT%H%M00')}")
+                if arr_parsed is not None:
+                    ah, am, a_off = arr_parsed
+                    end_dt = datetime(ev_date.year, ev_date.month, ev_date.day, ah, am) + timedelta(days=a_off)
+                    while end_dt <= start_dt:
+                        end_dt += timedelta(days=1)
+                else:
+                    end_dt = start_dt + timedelta(hours=2)
+                lines.append(f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M00')}")
+                lines.append(f"DTEND:{end_dt.strftime('%Y%m%dT%H%M00')}")
         else:
             next_d = ev_date + timedelta(days=1)
             lines.append(f"DTSTART;VALUE=DATE:{ev_date.strftime('%Y%m%d')}")
@@ -438,13 +491,14 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
     seen_transit_ids: set[str] = set()
     for day in plan.get("days") or []:
         dd = _parse_iso_date(day.get("day_date") or "")
+        day_tz = validate_tz(day.get("arrival_leg_timezone") or day.get("leg_timezone")) or ""
         for tr in day.get("transit") or []:
             tr_id = str(tr.get("id") or "")
             if tr_id and tr_id in seen_transit_ids:
                 continue
             if tr_id:
                 seen_transit_ids.add(tr_id)
-            _append_transit_event(tr, dd, str(day.get("leg_name") or ""))
+            _append_transit_event(tr, dd, str(day.get("leg_name") or ""), day_tz)
 
         if not dd:
             continue
@@ -469,8 +523,12 @@ def build_ics_calendar(plan: dict[str, Any]) -> str:
                 else:
                     end_h = min(23, int(st[:2]) + 1)
                     end_str = f"{dd.strftime('%Y%m%d')}T{end_h:02d}{st[3:]}00"
-                lines.append(f"DTSTART:{start_str}")
-                lines.append(f"DTEND:{end_str}")
+                if day_tz:
+                    lines.append(f"DTSTART;TZID={day_tz}:{start_str}")
+                    lines.append(f"DTEND;TZID={day_tz}:{end_str}")
+                else:
+                    lines.append(f"DTSTART:{start_str}")
+                    lines.append(f"DTEND:{end_str}")
             else:
                 next_d = dd + timedelta(days=1)
                 lines.append(f"DTSTART;VALUE=DATE:{dd.strftime('%Y%m%d')}")

@@ -36,6 +36,7 @@ from app.prompts import (
     build_weekly_review_prompt,
     extract_proposals_from_response,
 )
+from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 
 logger = logging.getLogger("health_tracker.main")
 
@@ -317,7 +318,9 @@ def _set_session_cookie(response: Response, token: str, settings: Settings) -> N
     )
 
 
-def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tuple[Path, dict[str, Any]]:
+def _export_user_workspace(
+    db: Database, settings: Settings, user_id: str, *, tz_name: str = "UTC"
+) -> tuple[Path, dict[str, Any]]:
     """Export sanitized per-user health data to /workspace for exact Python advisor analytics."""
     ws = settings.user_workspace_dir(user_id)
     profile = db.get_profile(user_id)
@@ -329,6 +332,7 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
     interventions = db.list_interventions(user_id)
     checkins = db.list_intervention_checkins(user_id)
     protocols = db.list_protocols(user_id)
+    ref_today = today_in_tz(tz_name)
 
     dashboard = compute_dashboard(
         profile=profile,
@@ -340,9 +344,11 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
         interventions=interventions,
         checkins=checkins,
         days=90,
+        today=ref_today,
     )
     dashboard["protocols"] = protocols
-    daily = build_daily_series(entries, vitals, med_events, days=180)
+    dashboard["effective_timezone"] = tz_name
+    daily = build_daily_series(entries, vitals, med_events, days=180, end_date=ref_today)
 
     # 1. health_daily.csv
     if daily:
@@ -447,7 +453,10 @@ def _export_user_workspace(db: Database, settings: Settings, user_id: str) -> tu
         encoding="utf-8",
     )
     (ws / "protocols.json").write_text(json.dumps(protocols, indent=2), encoding="utf-8")
-    (ws / "profile.json").write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    exported_profile = {**profile, "effective_timezone": tz_name}
+    if not exported_profile.get("timezone"):
+        exported_profile["timezone"] = tz_name
+    (ws / "profile.json").write_text(json.dumps(exported_profile, indent=2), encoding="utf-8")
     return ws, dashboard
 
 
@@ -653,18 +662,41 @@ def create_health_app(
 
     # ── Profile, Sample Data & Dashboard ──────────────────────────────────────
 
+    def _user_tz(request: Request, uid: str, profile: dict[str, Any] | None = None) -> str:
+        prof = profile if profile is not None else db.get_profile(uid)
+        return resolve_request_tz(request, pinned_tz=prof.get("timezone"))
+
     @app.get("/api/profile")
-    def get_profile(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        return db.get_profile(user["id"])
+    def get_profile(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        prof = db.get_profile(user["id"])
+        return {**prof, "effective_timezone": _user_tz(request, user["id"], prof)}
 
     @app.put("/api/profile")
-    def update_profile(req: ProfileUpdateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+    def update_profile(
+        request: Request,
+        req: ProfileUpdateRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
         updates = req.model_dump(exclude_none=True)
-        return db.update_profile(user["id"], updates)
+        if "timezone" in updates:
+            raw_tz = str(updates["timezone"]).strip()
+            if raw_tz == "" or raw_tz.lower() == "auto":
+                updates["timezone"] = ""
+            else:
+                valid_tz = validate_tz(raw_tz)
+                if not valid_tz:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid IANA timezone: {raw_tz!r} (leave blank for Auto).",
+                    )
+                updates["timezone"] = valid_tz
+        prof = db.update_profile(user["id"], updates)
+        return {**prof, "effective_timezone": _user_tz(request, user["id"], prof)}
 
     @app.post("/api/sample/seed")
-    def seed_sample(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        counts = db.seed_sample_data(user["id"])
+    def seed_sample(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        tz = _user_tz(request, user["id"])
+        counts = db.seed_sample_data(user["id"], today=today_in_tz(tz))
         return {"ok": True, **counts}
 
     @app.post("/api/sample/clear")
@@ -674,11 +706,13 @@ def create_health_app(
 
     @app.get("/api/dashboard")
     def get_dashboard(
+        request: Request,
         days: int = Query(default=30, ge=7, le=365),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
         profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
         entries = db.list_entries(uid, limit=1500)
         vitals = db.list_vitals(uid, limit=2000)
         meds = db.list_meds(uid)
@@ -696,19 +730,24 @@ def create_health_app(
             interventions=interventions,
             checkins=checkins,
             days=days,
+            today=today_in_tz(tz),
         )
-        dash["profile"] = profile
+        dash["profile"] = {**profile, "effective_timezone": tz}
+        dash["effective_timezone"] = tz
         dash["protocols"] = db.list_protocols(uid)
         return dash
 
     @app.get("/api/doctor-summary")
     def get_doctor_summary(
+        request: Request,
         days: int = Query(default=90, ge=14, le=365),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
         return build_doctor_summary(
-            profile=db.get_profile(uid),
+            profile=profile,
             entries=db.list_entries(uid, limit=1500),
             vitals=db.list_vitals(uid, limit=2000),
             meds=db.list_meds(uid),
@@ -717,10 +756,12 @@ def create_health_app(
             interventions=db.list_interventions(uid),
             checkins=db.list_intervention_checkins(uid),
             days=days,
+            today=today_in_tz(tz),
         )
 
     @app.get("/api/export")
     def export_user_data(
+        request: Request,
         format: str = Query(default="json"),
         user: dict[str, Any] = Depends(_current_user),
     ) -> Response:
@@ -728,8 +769,9 @@ def create_health_app(
         if fmt not in {"json", "csv"}:
             raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
         uid = user["id"]
+        tz = _user_tz(request, uid)
         now_utc = datetime.now(UTC).replace(microsecond=0)
-        today_str = now_utc.strftime("%Y-%m-%d")
+        today_str = today_iso_in_tz(tz)
         exported_at = now_utc.isoformat().replace("+00:00", "Z")
         headers = {
             "Content-Disposition": f'attachment; filename="health-export-{today_str}.{fmt}"',
@@ -867,10 +909,11 @@ def create_health_app(
         file_name: str = "",
         keep_lab_file: bool = False,
         use_ai: bool = True,
+        request: Request | None = None,
     ) -> dict[str, Any]:
         uid = user["id"]
         profile = db.get_profile(uid)
-        tz = profile.get("timezone") or "America/Chicago"
+        tz = resolve_request_tz(request, pinned_tz=profile.get("timezone"))
         client_ref_dt: datetime | None = None
         if occurred_at:
             try:
@@ -1021,6 +1064,7 @@ def create_health_app(
 
     @app.post("/api/omni-log")
     async def omni_log(
+        request: Request,
         text: str = Form(default=""),
         local_date: str = Form(default=""),
         occurred_at: str = Form(default=""),
@@ -1045,10 +1089,12 @@ def create_health_app(
             file_name=file_name,
             keep_lab_file=keep_lab_file,
             use_ai=use_ai,
+            request=request,
         )
 
     @app.post("/api/omni-log/batch-sync")
     async def omni_log_batch_sync(
+        request: Request,
         req: BatchSyncRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
@@ -1075,6 +1121,7 @@ def create_health_app(
                     file_name=file_name,
                     keep_lab_file=item.keep_lab_file,
                     use_ai=True,
+                    request=request,
                 )
                 results.append({"client_id": item.client_id, "ok": True, **res})
             except Exception as exc:
@@ -1105,8 +1152,13 @@ def create_health_app(
         return {"entries": items}
 
     @app.post("/api/entries")
-    def create_entry(req: EntryCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        return db.create_entry(user["id"], req.model_dump())
+    def create_entry(
+        request: Request, req: EntryCreateRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
+        data = req.model_dump()
+        if not data.get("local_date"):
+            data["local_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
+        return db.create_entry(user["id"], data)
 
     @app.patch("/api/entries/{entry_id}")
     def update_entry(
@@ -1140,14 +1192,17 @@ def create_health_app(
         }
 
     @app.post("/api/vitals")
-    def create_vital(req: VitalCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+    def create_vital(
+        request: Request, req: VitalCreateRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
         if req.vital_type == "bp" and (req.systolic is None or req.diastolic is None):
             raise HTTPException(
                 status_code=400,
                 detail="Blood pressure readings require both systolic and diastolic values.",
             )
+        today_s = today_iso_in_tz(_user_tz(request, user["id"]))
         if req.vital_type == "checkin":
-            ld = (req.local_date or date.today().isoformat())[:10]
+            ld = (req.local_date or today_s)[:10]
             rec = req.recorded_at or f"{ld}T12:00"
             return db.upsert_daily_checkin(
                 user["id"],
@@ -1158,7 +1213,10 @@ def create_health_app(
                 stress=req.stress,
                 notes=req.notes,
             )
-        return db.create_vital(user["id"], req.model_dump())
+        data = req.model_dump()
+        if not data.get("local_date"):
+            data["local_date"] = today_s
+        return db.create_vital(user["id"], data)
 
     @app.patch("/api/vitals/{vital_id}")
     def update_vital(
@@ -1185,8 +1243,13 @@ def create_health_app(
         }
 
     @app.post("/api/meds")
-    def create_med(req: MedCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        return db.create_med(user["id"], req.model_dump())
+    def create_med(
+        request: Request, req: MedCreateRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
+        data = req.model_dump()
+        if not data.get("started_on"):
+            data["started_on"] = today_iso_in_tz(_user_tz(request, user["id"]))
+        return db.create_med(user["id"], data)
 
     @app.post("/api/meds/extract")
     async def extract_med_from_photo(
@@ -1252,8 +1315,10 @@ def create_health_app(
         return {"ok": True}
 
     @app.post("/api/meds/log-stack")
-    def log_med_stack(req: MedStackLogRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        ld = req.local_date or date.today().isoformat()
+    def log_med_stack(
+        request: Request, req: MedStackLogRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
+        ld = req.local_date or today_iso_in_tz(_user_tz(request, user["id"]))
         taken_at = req.taken_at or f"{ld}T08:00"
         events = db.log_med_stack(
             user["id"],
@@ -1266,9 +1331,12 @@ def create_health_app(
 
     @app.post("/api/med-events")
     def create_med_event(
-        req: MedEventCreateRequest, user: dict[str, Any] = Depends(_current_user)
+        request: Request, req: MedEventCreateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
-        return db.log_med_event(user["id"], req.model_dump())
+        data = req.model_dump()
+        if not data.get("local_date"):
+            data["local_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
+        return db.log_med_event(user["id"], data)
 
     @app.delete("/api/med-events/{event_id}")
     def delete_med_event(event_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
@@ -1283,8 +1351,13 @@ def create_health_app(
         return {"labs": db.list_labs(user["id"])}
 
     @app.post("/api/labs")
-    def create_lab(req: LabCreateRequest, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-        return db.create_lab(user["id"], req.model_dump())
+    def create_lab(
+        request: Request, req: LabCreateRequest, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, Any]:
+        data = req.model_dump()
+        if not data.get("test_date"):
+            data["test_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
+        return db.create_lab(user["id"], data)
 
     @app.patch("/api/labs/{lab_id}")
     def update_lab(
@@ -1312,10 +1385,12 @@ def create_health_app(
     # ── Interventions & Playbook ──────────────────────────────────────────────
 
     @app.get("/api/interventions")
-    def list_interventions(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+    def list_interventions(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         uid = user["id"]
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
         dash = compute_dashboard(
-            profile=db.get_profile(uid),
+            profile=profile,
             entries=db.list_entries(uid, limit=1500),
             vitals=db.list_vitals(uid, limit=2000),
             meds=db.list_meds(uid),
@@ -1324,6 +1399,7 @@ def create_health_app(
             interventions=db.list_interventions(uid),
             checkins=db.list_intervention_checkins(uid),
             days=90,
+            today=today_in_tz(tz),
         )
         return {
             "interventions": dash["interventions"],
@@ -1332,10 +1408,12 @@ def create_health_app(
 
     @app.post("/api/interventions")
     def create_intervention(
-        req: InterventionCreateRequest, user: dict[str, Any] = Depends(_current_user)
+        request: Request,
+        req: InterventionCreateRequest,
+        user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         data = req.model_dump()
-        start_s = data.get("start_date") or date.today().isoformat()
+        start_s = data.get("start_date") or today_iso_in_tz(_user_tz(request, user["id"]))
         data["start_date"] = start_s
         if not data.get("planned_end_date") and data.get("status") in {"testing", "idea"}:
             data["planned_end_date"] = (
@@ -1345,11 +1423,18 @@ def create_health_app(
 
     @app.patch("/api/interventions/{intervention_id}")
     def update_intervention(
+        request: Request,
         intervention_id: str,
         req: InterventionUpdateRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        updated = db.update_intervention(user["id"], intervention_id, req.model_dump(exclude_none=True))
+        tz = _user_tz(request, user["id"])
+        updated = db.update_intervention(
+            user["id"],
+            intervention_id,
+            req.model_dump(exclude_none=True),
+            today_date=today_in_tz(tz),
+        )
         if not updated:
             raise HTTPException(status_code=404, detail="Intervention not found.")
         return updated
@@ -1364,11 +1449,12 @@ def create_health_app(
 
     @app.post("/api/interventions/{intervention_id}/checkin")
     def checkin_intervention(
+        request: Request,
         intervention_id: str,
         req: InterventionCheckinRequest,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        ld = (req.local_date or date.today().isoformat())[:10]
+        ld = (req.local_date or today_iso_in_tz(_user_tz(request, user["id"])))[:10]
         if req.status == "clear":
             db.delete_intervention_checkin(user["id"], intervention_id, ld)
             return {"ok": True, "cleared": True}
@@ -1471,6 +1557,7 @@ def create_health_app(
 
     @app.post("/api/advisor/threads/{thread_id}/chat")
     async def chat_advisor(
+        request: Request,
         thread_id: str,
         req: ChatRequest,
         user: dict[str, Any] = Depends(_current_user),
@@ -1489,8 +1576,9 @@ def create_health_app(
             db.update_thread(uid, thread_id, title=short_title or "Health Advisor")
 
         db.add_message(uid, thread_id, role="user", content=req.message.strip())
-        ws, dashboard = _export_user_workspace(db, cfg, uid)
         profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        ws, dashboard = _export_user_workspace(db, cfg, uid, tz_name=tz)
         prompt = build_advisor_prompt(
             user_message=req.message.strip(),
             profile=profile,
@@ -1555,7 +1643,9 @@ def create_health_app(
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
-        proposal_id: str, user: dict[str, Any] = Depends(_current_user)
+        request: Request,
+        proposal_id: str,
+        user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
         prop = db.get_proposal(uid, proposal_id)
@@ -1564,12 +1654,14 @@ def create_health_app(
         if prop["status"] == "applied":
             return {"ok": True, "proposal": prop, "result": {}}
 
+        tz = _user_tz(request, uid)
+        today_dt = today_in_tz(tz)
         action = prop["action"]
         payload = prop.get("payload") or {}
         result: dict[str, Any] = {}
 
         if action in {"start_experiment", "save_experiment_idea"}:
-            start_s = str(payload.get("start_date") or date.today().isoformat())[:10]
+            start_s = str(payload.get("start_date") or today_dt.isoformat())[:10]
             dur = max(3, min(180, int(payload.get("duration_days") or 14)))
             iv_data: dict[str, Any] = {
                 "title": str(payload.get("title") or prop["title"]),
@@ -1621,10 +1713,10 @@ def create_health_app(
             if upd.get("status") == "testing":
                 existing_iv = db.get_intervention(uid, iid)
                 if existing_iv and existing_iv.get("status") == "idea":
-                    today_s = date.today().isoformat()
+                    today_s = today_dt.isoformat()
                     upd.setdefault("start_date", today_s)
-                    upd.setdefault("planned_end_date", (date.today() + timedelta(days=14)).isoformat())
-            updated = db.update_intervention(uid, iid, upd)
+                    upd.setdefault("planned_end_date", (today_dt + timedelta(days=14)).isoformat())
+            updated = db.update_intervention(uid, iid, upd, today_date=today_dt)
             if not updated:
                 raise HTTPException(status_code=404, detail="Target intervention not found.")
             result["intervention"] = updated
@@ -1674,12 +1766,15 @@ def create_health_app(
         return {"reviews": db.list_weekly_reviews(user["id"])}
 
     @app.post("/api/weekly-reviews/generate")
-    async def generate_weekly_review(user: dict[str, Any] = Depends(_current_user)) -> StreamingResponse:
+    async def generate_weekly_review(
+        request: Request, user: dict[str, Any] = Depends(_current_user)
+    ) -> StreamingResponse:
         uid = user["id"]
         auth_mode = agy.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
-        ws, dashboard = _export_user_workspace(db, cfg, uid)
         profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        ws, dashboard = _export_user_workspace(db, cfg, uid, tz_name=tz)
         prompt = build_weekly_review_prompt(profile=profile, dashboard=dashboard)
         model = cfg.resolve_auto_model(user["role"], "heavy")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort

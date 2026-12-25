@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS user_profile (
     sex TEXT NOT NULL DEFAULT '',
     height_in REAL,
     units TEXT NOT NULL DEFAULT 'us',
-    timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+    timezone TEXT NOT NULL DEFAULT '',
     target_weight_lb REAL,
     target_bp_sys INTEGER DEFAULT 120,
     target_bp_dia INTEGER DEFAULT 80,
@@ -1259,7 +1259,12 @@ class Database:
             return dict(row) if row else None
 
     def update_intervention(
-        self, user_id: str, intervention_id: str, updates: dict[str, Any]
+        self,
+        user_id: str,
+        intervention_id: str,
+        updates: dict[str, Any],
+        *,
+        today_date: date | None = None,
     ) -> dict[str, Any] | None:
         allowed = {
             "title",
@@ -1310,15 +1315,16 @@ class Database:
                                 planned_days = diff
                         except ValueError:
                             planned_days = 14
+                    ref_today = today_date or date.today()
                     if not str(data.get("start_date") or "").strip():
-                        data["start_date"] = date.today().isoformat()
+                        data["start_date"] = ref_today.isoformat()
                     if not str(data.get("planned_end_date") or "").strip():
                         try:
                             data["planned_end_date"] = (
                                 date.fromisoformat(str(data["start_date"])[:10]) + timedelta(days=planned_days)
                             ).isoformat()
                         except ValueError:
-                            data["planned_end_date"] = (date.today() + timedelta(days=planned_days)).isoformat()
+                            data["planned_end_date"] = (ref_today + timedelta(days=planned_days)).isoformat()
             cols: list[str] = []
             vals: list[Any] = []
             for k, v in data.items():

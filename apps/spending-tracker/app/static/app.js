@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=27";
-import { renderMarkdown } from "/static/markdown.js?v=27";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=29";
+import { renderMarkdown } from "/static/markdown.js?v=29";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=27";
+} from "/static/offline_queue.js?v=29";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -984,11 +984,38 @@ async function syncOfflineQueue({ silent = false } = {}) {
   return okCount;
 }
 
+function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+  } catch {
+    /* ignore cookie restrictions */
+  }
+  return tz;
+}
+
+function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
 async function api(path, options = {}) {
   const opts = { credentials: "same-origin", redirect: "manual", ...options };
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body === "object") {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers = tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) });
     opts.body = JSON.stringify(opts.body);
+  } else {
+    opts.headers = tzHeaders(opts.headers || {});
   }
   let resp;
   try {
@@ -1214,8 +1241,34 @@ function initSuiteSwitcherFallbacks() {
   });
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = document.getElementById("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      /* ignore */
+    }
+  }
+  pop.classList.remove(":popover-open");
   const btn = document.getElementById("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = document.getElementById("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+  const btn = document.getElementById("suite-switcher-btn");
+  const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
   const footer = document.getElementById("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -1225,12 +1278,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -1282,6 +1339,7 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
@@ -1315,9 +1373,12 @@ function mountGoogleSignInButton(slotEl, options = {}) {
 }
 
 function showAuthGate(errorText = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   clearDupScanPoll({ resetCount: true });
   state.user = null;
   state.suite = null;
+  renderSuiteSwitcher(null, { allowMobileMenu: false });
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   const errEl = $("auth-error");
@@ -1372,6 +1433,7 @@ async function bootAuthenticated() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
   $("user-pill").textContent = state.user.email;
+  updateSuiteAccountUser(state.user.email);
   renderSuiteSwitcher(state.suite);
   await refreshPendingOfflineActions();
   await Promise.all([refreshAll(), refreshPortfolioContext(), loadAdvisorThread()]);
@@ -1528,7 +1590,10 @@ async function downloadExport(format = "csv") {
     } else {
       params = new URLSearchParams({ format: "json" });
     }
-    const resp = await fetch(`/api/export?${params.toString()}`, { credentials: "same-origin" });
+    const resp = await fetch(`/api/export?${params.toString()}`, {
+      credentials: "same-origin",
+      headers: tzHeaders(),
+    });
     if (resp.status === 401) {
       showAuthGate();
       return;
@@ -4827,6 +4892,7 @@ async function startCategorizeSwarm() {
     const resp = await fetch("/api/categorize/swarm", {
       method: "POST",
       credentials: "same-origin",
+      headers: tzHeaders(),
     });
     if (!resp.ok) throw new Error(`Swarm failed (${resp.status})`);
     const reader = resp.body.getReader();
@@ -5220,7 +5286,7 @@ async function openMerchantDrilldown(merchantRef) {
     const ov = state.overview || {};
     const winFrom = ov.date_from || "";
     const winTo = ov.date_to || "";
-    const anchorYear = (winTo || rows[0]?.tx_date || new Date().toISOString()).slice(0, 4);
+    const anchorYear = (winTo || rows[0]?.tx_date || localIsoDate(0)).slice(0, 4);
 
     const hasExpenseRows = summary
       ? (summary.expense_count > 0 || rows.some((r) => r.flow_kind === "refund"))
@@ -6045,7 +6111,7 @@ async function sendAdvisorMessage(text) {
     const resp = await fetch("/api/chat/stream", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: tzHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         message: clean,
         thread_id: state.activeThreadId,
@@ -6227,6 +6293,7 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
+  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -6268,6 +6335,7 @@ function wireAdvisorSplitPane(appPrefix) {
     const next = Boolean(open);
     layout.classList.toggle("advisor-collapsed", !next);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
     syncScrim(next);
     if (persist && !isMobile()) {
       try { localStorage.setItem(OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
@@ -6345,6 +6413,10 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
   });
+  menuAdvisorBtn?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
+  });
   scrim?.addEventListener("click", () => setAdvisorOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -6357,7 +6429,8 @@ function wireAdvisorSplitPane(appPrefix) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setAdvisorOpen(false, { persist: false });
-      toggleBtn?.focus();
+      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : document.getElementById("suite-switcher-btn");
+      returnFocusEl?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -6422,7 +6495,8 @@ function wireEvents() {
     }
   });
 
-  $("logout-btn").addEventListener("click", async () => {
+  const handleLogout = async () => {
+    closeSuiteSwitcherPopover();
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
     await clearOfflineActions();
     state.pendingOfflineActions = [];
@@ -6441,7 +6515,9 @@ function wireEvents() {
       ).catch(() => {});
     }
     showAuthGate();
-  });
+  };
+  $("logout-btn").addEventListener("click", handleLogout);
+  $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   $("offline-sync-btn")?.addEventListener("click", () => {
     syncOfflineQueue({ silent: false });
@@ -6465,8 +6541,11 @@ function wireEvents() {
     if (state.user) syncOfflineQueue({ silent: true });
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.user && (state.offlineMode || state.pendingOfflineActions.length)) {
-      syncOfflineQueue({ silent: true });
+    if (document.visibilityState === "visible") {
+      syncTimezoneCookie();
+      if (state.user && (state.offlineMode || state.pendingOfflineActions.length)) {
+        syncOfflineQueue({ silent: true });
+      }
     }
   });
 
@@ -7226,5 +7305,6 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+syncTimezoneCookie();
 wireEvents();
 bootAuthenticated();

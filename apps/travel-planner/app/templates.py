@@ -68,7 +68,8 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
           "highlights": ["Shibuya", "Yanaka", "Tsukiji"],
           "transit_from_prev": "Arrive HND/NRT",
           "lat": 35.6762,
-          "lng": 139.6503
+          "lng": 139.6503,
+          "timezone": "Asia/Tokyo"
         },
         {
           "name": "Kyoto",
@@ -104,6 +105,8 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
       "route_label": "JFK → HND",
       "depart_time": "11:45",
       "arrive_time": "15:10 (+1)",
+      "depart_tz": "America/New_York",
+      "arrive_tz": "Asia/Tokyo",
       "duration": "14h 25m",
       "stops": "Nonstop",
       "estimated_price": 1150,
@@ -801,6 +804,7 @@ def normalize_plan_updates_payload(
             "nights": nights,
             "lat": _clean_float(item.get("lat")),
             "lng": _clean_float(item.get("lng")),
+            "timezone": str(item.get("timezone") or "").strip()[:64],
             "notes": str(item.get("notes") or "").strip()[:260],
         })
 
@@ -936,7 +940,7 @@ def apply_plan_updates_to_db(
         if existing:
             upd_fields = {
                 k: spec[k]
-                for k in ("region", "country", "start_date", "end_date", "notes")
+                for k in ("region", "country", "start_date", "end_date", "timezone", "notes")
                 if spec.get(k)
             }
             if spec.get("nights"):
@@ -959,6 +963,7 @@ def apply_plan_updates_to_db(
                 nights=spec.get("nights", 0),
                 lat=spec.get("lat"),
                 lng=spec.get("lng"),
+                timezone=spec.get("timezone", ""),
                 notes=spec.get("notes", ""),
             )
             by_leg_name[key] = created

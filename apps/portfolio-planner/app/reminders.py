@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from app.tz import validate_tz
+
 CADENCE_META: dict[str, dict[str, Any]] = {
     "quarterly": {"label": "Quarterly", "days": 90, "rrule": "FREQ=MONTHLY;INTERVAL=3"},
     "semi_annual": {"label": "Semi-Annual", "days": 182, "rrule": "FREQ=MONTHLY;INTERVAL=6"},
@@ -10,12 +12,17 @@ CADENCE_META: dict[str, dict[str, Any]] = {
 }
 
 
-def compute_review_status(policy: dict[str, Any], accounts: list[dict[str, Any]]) -> dict[str, Any]:
+def compute_review_status(
+    policy: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
     cadence_key = str(policy.get("review_cadence") or "quarterly")
     meta = CADENCE_META.get(cadence_key, CADENCE_META["quarterly"])
     last_raw = str(policy.get("last_reviewed_at") or "").strip()
 
-    today = date.today()
+    ref_today = today or date.today()
     last_date: date | None = None
     if last_raw:
         try:
@@ -25,13 +32,13 @@ def compute_review_status(policy: dict[str, Any], accounts: list[dict[str, Any]]
 
     if last_date is None:
         # Suggest next review on the upcoming quarter/period start or 7 days out
-        next_due = today
+        next_due = ref_today
         status = "never_reviewed"
         days_until = 0
         message = f"No review logged yet. Once you finish reviewing your allocation, click 'Mark Reviewed' to start your {meta['label'].lower()} cadence."
     else:
         next_due = last_date + timedelta(days=meta["days"])
-        days_until = (next_due - today).days
+        days_until = (next_due - ref_today).days
         if days_until < 0:
             status = "overdue"
             message = f"Portfolio review is {abs(days_until)} day(s) overdue (last reviewed {last_date.isoformat()})."
@@ -74,21 +81,27 @@ def generate_review_ics(
     policy: dict[str, Any],
     app_origin: str,
     user_email: str = "",
+    today: date | None = None,
+    tz_name: str = "",
 ) -> str:
     """Generate a standards-compliant RFC 5545 recurring .ics calendar reminder."""
     cadence_key = str(policy.get("review_cadence") or "quarterly")
     meta = CADENCE_META.get(cadence_key, CADENCE_META["quarterly"])
-    review = compute_review_status(policy, [])
+    ref_today = today or date.today()
+    review = compute_review_status(policy, [], today=ref_today)
 
     # Schedule first occurrence on next_review_due (or next Saturday if overdue/today) at 10:00 local time
     due = date.fromisoformat(review["next_review_due"])
-    if due <= date.today():
+    if due <= ref_today:
         # Pick upcoming Saturday (weekday 5) so it's a relaxed weekend review
-        days_to_sat = (5 - date.today().weekday()) % 7 or 7
-        due = date.today() + timedelta(days=days_to_sat)
+        days_to_sat = (5 - ref_today.weekday()) % 7 or 7
+        due = ref_today + timedelta(days=days_to_sat)
 
     dtstart = due.strftime("%Y%m%d") + "T100000"
     dtend = due.strftime("%Y%m%d") + "T104500"
+    valid_tz = validate_tz(tz_name)
+    dtstart_line = f"DTSTART;TZID={valid_tz}:{dtstart}" if (valid_tz and valid_tz != "UTC") else f"DTSTART:{dtstart}"
+    dtend_line = f"DTEND;TZID={valid_tz}:{dtend}" if (valid_tz and valid_tz != "UTC") else f"DTEND:{dtend}"
     dtstamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     uid = f"portfolio-review-{cadence_key}@portfolio-planner"
     app_url = app_origin.rstrip("/")
@@ -111,8 +124,8 @@ def generate_review_ics(
         "BEGIN:VEVENT",
         f"UID:{uid}",
         f"DTSTAMP:{dtstamp}",
-        f"DTSTART:{dtstart}",
-        f"DTEND:{dtend}",
+        dtstart_line,
+        dtend_line,
         f"RRULE:{meta['rrule']}",
         f"SUMMARY:{summary_text}",
         f"DESCRIPTION:{description}",

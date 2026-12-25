@@ -1764,5 +1764,398 @@ def test_pattern_matched_lab_deck_recommendations(tmp_path: Path) -> None:
     assert all(i["key"] != "no_caffeine_with_meds" for i in after)
 
 
+def test_custom_facets_mapped_discontinuous_reset_summary_and_isolation(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    # 1. Default facets shape
+    f0 = client.get("/api/facets").json()["facet_config"]
+    assert f0["facets"]["focus"]["label"] == "Focus"
+    assert f0["facets"]["focus"]["options"] == {"1": "Low", "2": "Okay", "3": "High"}
+    assert f0["show_meds"] is None
+    assert f0["history"] == []
+
+    # 2. Seed historical pulses
+    p1 = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-20",
+            "occurred_at": "2026-12-20T09:00:00+00:00",
+            "time_label": "09:00",
+            "focus": 1,
+            "mood": 3,
+            "energy": 2,
+            "tags": ["moved"],
+        },
+    ).json()["pulse"]
+    p2 = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-21",
+            "occurred_at": "2026-12-21T10:00:00+00:00",
+            "time_label": "10:00",
+            "focus": 3,
+            "mood": 2,
+            "energy": 1,
+            "tags": ["moved"],
+        },
+    ).json()["pulse"]
+
+    # 3. Mapped update with historical value_maps remapping (focus: 1->2, 3->1)
+    mapped_res = client.patch(
+        "/api/facets",
+        json={
+            "facets": {
+                "focus": {
+                    "label": "Locked in",
+                    "options": {"1": "Scattered", "2": "Mid", "3": "Locked"},
+                    "enabled": True,
+                }
+            },
+            "continuity": "mapped",
+            "value_maps": {"focus": {"1": 2, "3": 1}},
+            "show_meds": False,
+        },
+    )
+    assert mapped_res.status_code == 200
+    f1 = mapped_res.json()["facet_config"]
+    assert f1["facets"]["focus"]["label"] == "Locked in"
+    assert f1["facets"]["focus"]["options"]["3"] == "Locked"
+    assert f1["facets"]["focus"]["effective_from"] == ""
+    assert f1["show_meds"] is False
+    assert len(f1["history"]) == 1
+
+    # Verify old pulses were remapped atomically (p1: 1->2, p2: 3->1)
+    pulses_after_map = {
+        p["id"]: p
+        for p in client.get("/api/pulses?days=14&today=2026-12-24").json()["pulses"]
+    }
+    assert pulses_after_map[p1["id"]]["focus"] == 2
+    assert pulses_after_map[p2["id"]]["focus"] == 1
+
+    # 4. Discontinuous change on mood sets effective_from on mood only
+    disc_res = client.patch(
+        "/api/facets",
+        json={
+            "facets": {
+                "mood": {
+                    "label": "Stress",
+                    "options": {"1": "Calm", "2": "Tense", "3": "Stressed"},
+                    "enabled": True,
+                }
+            },
+            "continuity": "discontinuous",
+        },
+    )
+    assert disc_res.status_code == 200
+    f2 = disc_res.json()["facet_config"]
+    assert f2["facets"]["mood"]["label"] == "Stress"
+    assert f2["facets"]["mood"]["effective_from"] != ""
+    assert f2["facets"]["focus"]["effective_from"] == ""
+    assert len(f2["history"]) == 2
+
+    # Pre-break pulses keep raw mood in DB, but analytics excludes them from mood series/aggregates
+    dash_before_new = client.get("/api/dashboard?today=2026-12-24&window_days=14").json()
+    series_by_date = {pt["date"]: pt for pt in dash_before_new["analytics"]["series"]}
+    assert series_by_date["2026-12-20"]["focus"] == 2.0
+    assert series_by_date["2026-12-20"]["mood"] is None
+    assert series_by_date["2026-12-21"]["focus"] == 1.0
+    assert series_by_date["2026-12-21"]["mood"] is None
+
+    # Adding a new pulse AFTER the effective_from cutoff appears in analytics
+    assert client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "occurred_at": "2099-01-01T12:00:00+00:00",
+            "time_label": "12:00",
+            "focus": 3,
+            "mood": 2,
+            "energy": 3,
+        },
+    ).status_code == 200
+    dash_after_new = client.get("/api/dashboard?today=2026-12-24&window_days=14").json()
+    s24 = next(pt for pt in dash_after_new["analytics"]["series"] if pt["date"] == "2026-12-24")
+    assert s24["mood"] == 2.0
+    assert s24["focus"] == 3.0
+
+    # 5. Adding a medication automatically resets explicit show_meds=False back to auto (None)
+    assert client.post(
+        "/api/medications",
+        json={"name": "Concerta", "dose": "18mg", "med_type": "stimulant"},
+    ).status_code == 200
+    assert client.get("/api/facets").json()["facet_config"]["show_meds"] is None
+
+    # 6. Export includes facet_config; prescriber summary uses custom labels & Habits (not Playbook)
+    exp_habit = client.post(
+        "/api/experiments",
+        json={
+            "title": "Morning stretch",
+            "rule_text": "Stretch 5 minutes after waking up.",
+            "status": "playbook",
+            "start_date": "2026-12-24",
+        },
+    )
+    assert exp_habit.status_code == 200
+    assert exp_habit.json()["experiment"]["status"] == "playbook"
+
+    export_data = client.get("/api/export?format=json").json()
+    assert export_data["data"]["facet_config"]["facets"]["focus"]["label"] == "Locked in"
+    assert export_data["data"]["facet_config"]["facets"]["mood"]["label"] == "Stress"
+
+    summary_md = client.get("/api/summary/prescriber?window_days=30&today=2026-12-24").json()["markdown"]
+    assert "Locked in" in summary_md
+    assert "Stress" in summary_md
+    assert "## Habits & Experiments" in summary_md
+    assert "Playbook" not in summary_md
+
+    # 7. Strict per-user isolation BEFORE resetting admin's custom facets
+    from app.auth import SESSION_COOKIE, TokenSigner
+    from app.db import FocusDB
+
+    db = FocusDB(cfg.db_path)
+    user_b = db.upsert_user(email="son@example.com", name="Son", picture="", role="member")
+    signer = TokenSigner(cfg.app_secret_key)
+    client_son = TestClient(app)
+    client_son.cookies.set(SESSION_COOKIE, signer.sign_session(user_b["id"], user_b["email"], "member"))
+    son_facets = client_son.get("/api/facets").json()["facet_config"]
+    assert son_facets["facets"]["focus"]["label"] == "Focus"
+    assert son_facets["facets"]["mood"]["label"] == "Mood"
+    assert son_facets["history"] == []
+
+    # 8. Reset restores defaults without losing pulses
+    reset_res = client.post("/api/facets/reset")
+    assert reset_res.status_code == 200
+    f_reset = reset_res.json()["facet_config"]
+    assert f_reset["facets"]["focus"]["label"] == "Focus"
+    assert f_reset["facets"]["mood"]["label"] == "Mood"
+    assert len(client.get("/api/pulses?days=14&today=2026-12-24").json()["pulses"]) == 3
+
+
+def test_tag_rename_and_advisor_facets_and_manage_tags_proposals(tmp_path: Path) -> None:
+    reply = (
+        "Got it — I can swap the Focus bar labels and tidy up your tags.\n\n"
+        "```focus-proposal\n"
+        + json.dumps(
+            {
+                "action_type": "update_facets",
+                "title": "Customize Focus bar",
+                "summary": "Rename Focus buttons to Foggy / Fine / Sharp.",
+                "payload": {
+                    "continuity": "mapped",
+                    "facets": {
+                        "focus": {
+                            "label": "Brain",
+                            "options": {"1": "Foggy", "2": "Fine", "3": "Sharp"},
+                            "enabled": True,
+                        }
+                    },
+                },
+            }
+        )
+        + "\n```\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "action_type": "manage_tags",
+                "title": "Tidy tags",
+                "summary": "Add Gaming, rename Moved to Workout, hide Stuck.",
+                "payload": {
+                    "add": [{"label": "Gaming", "category": "context"}],
+                    "rename": [{"from_slug": "moved", "to_label": "Workout"}],
+                    "remove": ["stuck"],
+                },
+            }
+        )
+        + "\n```"
+    )
+    fake_runner = FakeCoachRunner(reply)
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg, coach_runner=fake_runner)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    # 1. Create a typo tag, log a pulse with it, then rename via PATCH /api/tags/{slug}
+    assert client.post("/api/tags", json={"label": "Excercised", "category": "context"}).status_code == 200
+    p = client.post(
+        "/api/pulses",
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "09:30",
+            "focus": 3,
+            "tags": ["excercised", "moved"],
+        },
+    ).json()["pulse"]
+
+    ren = client.patch("/api/tags/excercised", json={"label": "Exercised"})
+    assert ren.status_code == 200
+    assert ren.json()["tag"]["slug"] == "exercised"
+
+    pulses = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    assert pulses[0]["id"] == p["id"]
+    assert "exercised" in pulses[0]["tags"]
+    assert "excercised" not in pulses[0]["tags"]
+
+    # 2. Run Advisor chat & inspect prompt + proposals + zero-leak SSE
+    th = client.post("/api/advisor/threads", json={"title": "Custom setup"}).json()["thread"]
+    resp = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "Can we rename Focus to Brain and fix my tags?", "today": "2026-12-24"},
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
+    deltas = "".join(e.get("content", "") for e in events if e["type"] == "delta")
+    assert "focus-proposal" not in deltas
+
+    done_ev = next(e for e in events if e["type"] == "done")
+    assert "focus-proposal" not in (done_ev.get("message", {}).get("content", ""))
+    props = done_ev["proposals"]
+    assert len(props) == 2
+    assert {pr["action_type"] for pr in props} == {"update_facets", "manage_tags"}
+
+    # Check Turn 1 prompt tone, brevity, habits, no-internal-filename, and facet summary
+    prompt_1 = fake_runner.calls[0]["prompt"]
+    assert "teacher or therapist" in prompt_1
+    assert "2–5 short sentences" in prompt_1
+    assert "Never mention internal filenames" in prompt_1
+    assert '"Habits"' in prompt_1
+    assert "update_facets" in prompt_1
+    assert "manage_tags" in prompt_1
+    assert "Current button bars (1-3):" in prompt_1
+
+    # Apply both proposals
+    for pr in props:
+        res = client.post(f"/api/advisor/proposals/{pr['id']}/apply")
+        assert res.status_code == 200
+        assert res.json()["proposal"]["status"] == "applied"
+
+    # Verify update_facets took effect
+    fc = client.get("/api/facets").json()["facet_config"]
+    assert fc["facets"]["focus"]["label"] == "Brain"
+    assert fc["facets"]["focus"]["options"] == {"1": "Foggy", "2": "Fine", "3": "Sharp"}
+
+    # Verify manage_tags added Gaming, renamed Moved -> Workout (migrating pulse!), hid Stuck
+    tags_after = {t["slug"]: t for t in client.get("/api/tags").json()["tags"]}
+    assert "gaming" in tags_after
+    assert "workout" in tags_after
+    assert "moved" not in tags_after
+    assert "stuck" not in tags_after
+
+    pulses_after = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    assert "workout" in pulses_after[0]["tags"]
+    assert "moved" not in pulses_after[0]["tags"]
+
+    # Check Turn 2 follow-up prompt includes brevity reminder
+    resp2 = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "Thanks!", "today": "2026-12-24"},
+    )
+    assert resp2.status_code == 200
+    prompt_2 = fake_runner.calls[1]["prompt"]
+    assert "2–5 short sentences" in prompt_2
+    assert "1–2 short questions" in prompt_2
+
+
+def test_timezone_awareness_and_travel_day_post_dose(tmp_path: Path, monkeypatch) -> None:
+    """Focus Lab follows X-Timezone by default, preserves pulse tz, and computes cross-tz post-dose lag by UTC instant."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
+    client = TestClient(app)
+    assert client.post("/api/auth/dev-login", json={"email": "admin@example.com"}).status_code == 200
+
+    # New profile defaults to Auto ("") — NOT Chicago — and resolves X-Timezone
+    prof = client.get("/api/profile", headers={"X-Timezone": "America/Los_Angeles"}).json()["profile"]
+    assert prof["timezone"] == ""
+    assert prof["effective_timezone"] == "America/Los_Angeles"
+
+    # Dashboard without ?today= falls back to client's local date (Dec 24 PST, not Dec 25 UTC)
+    dash = client.get("/api/dashboard", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert dash["today"] == "2026-12-24"
+    assert dash["effective_timezone"] == "America/Los_Angeles"
+
+    # Travel day: take stimulant at 08:00 PST (16:00Z), fly east, log crash at 17:00 EST (22:00Z)
+    # True physical elapsed time = 6.0h (NOT 17:00 - 08:00 = 9.0h!)
+    p1 = client.post(
+        "/api/pulses",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "08:00",
+            "occurred_at": "2026-12-24T16:00:00Z",
+            "focus": 3,
+            "med_event": "took_med",
+        },
+    )
+    assert p1.status_code == 200
+    assert p1.json()["pulse"]["tz"] == "America/Los_Angeles"
+
+    p2 = client.post(
+        "/api/pulses",
+        headers={"X-Timezone": "America/New_York"},
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "17:00",
+            "occurred_at": "2026-12-24T22:00:00Z",
+            "focus": 1,
+            "med_event": "crash",
+            "note": "Post-flight dip",
+        },
+    )
+    assert p2.status_code == 200
+    assert p2.json()["pulse"]["tz"] == "America/New_York"
+
+    # Editing note without changing time must preserve exact occurred_at instant!
+    upd = client.patch(
+        f"/api/pulses/{p2.json()['pulse']['id']}",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={"note": "Post-flight dip updated"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["pulse"]["occurred_at"] == "2026-12-24T22:00:00Z"
+
+    # Pulse with missing time_label uses tz to determine local hour (2026-12-25T01:30Z = 17:30 PST -> evening, NOT morning!)
+    p3 = client.post(
+        "/api/pulses",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={
+            "local_date": "2026-12-24",
+            "time_label": "",
+            "occurred_at": "2026-12-25T01:30:00Z",
+            "mood": 2,
+        },
+    )
+    assert p3.status_code == 200
+
+    dash2 = client.get("/api/dashboard", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    analytics = dash2["analytics"]
+    assert analytics["med_comparison"]["avg_hours_to_drop"] == 6.0
+    assert analytics["time_of_day"]["evening"]["count"] == 2  # 17:00 EST + 17:30 PST
+
+    # Export filename honors toolbox_tz cookie
+    client.cookies.set("toolbox_tz", "America/Los_Angeles")
+    exp = client.get("/api/export?format=csv")
+    assert exp.status_code == 200
+    assert "focus-export-2026-12-24.csv" in exp.headers.get("Content-Disposition", "")
+    assert "America/New_York" in exp.text
+
+    # Invalid profile timezone rejected
+    assert client.patch("/api/profile", json={"timezone": "Not/A_Zone"}).status_code == 400
+
+
+
+
 
 

@@ -345,15 +345,44 @@ p, li {
   color: var(--accent);
 }
 
+.suite-switcher-btn.suite-switcher-mobile-only {
+  display: none;
+}
+
 .suite-popover {
-  min-inline-size: 224px;
-  max-inline-size: min(290px, calc(100vw - 16px));
-  padding: 0.45rem;
+  min-inline-size: 236px;
+  max-inline-size: min(300px, calc(100dvw - 16px));
+  max-block-size: calc(100dvh - 5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-md);
+}
+.suite-popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+  flex-direction: column;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .suite-popover {
+    opacity: 0;
+    translate: 0 -4px;
+    transition: opacity 0.14s ease, translate 0.14s ease, display 0.14s, overlay 0.14s;
+    transition-behavior: allow-discrete;
+  }
+  .suite-popover:is(:popover-open, .\:popover-open) {
+    opacity: 1;
+    translate: 0 0;
+  }
+  @starting-style {
+    .suite-popover:is(:popover-open, .\:popover-open) {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
 }
 
 /* Native CSS Anchor Positioning (Chrome/Edge/Safari with implicit popovertarget anchor) */
@@ -488,12 +517,14 @@ kbd {
 }
 
 .suite-popover-footer {
-  margin-top: 0.4rem;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.suite-apps-section:not([hidden]) ~ .suite-popover-footer:not([hidden]) {
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
 }
 .suite-footer-link {
   display: flex;
@@ -508,6 +539,88 @@ kbd {
 .suite-footer-link:hover {
   background: var(--surface-2);
   color: var(--text);
+}
+
+.suite-mobile-actions,
+.suite-mobile-account {
+  display: none;
+}
+
+.suite-advisor-action {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  inline-size: 100%;
+  min-block-size: 42px;
+  padding: 0.5rem 0.68rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 650;
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.suite-advisor-action:hover,
+.suite-advisor-action:active {
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+}
+.suite-action-label {
+  flex: 1 1 auto;
+}
+.suite-action-chevron {
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0.78;
+}
+
+.suite-account-user {
+  padding: 0.12rem 0.6rem 0.3rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suite-logout-action {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 0.48rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 550;
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.suite-logout-action:hover,
+.suite-logout-action:active {
+  background: color-mix(in srgb, var(--danger) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+  color: var(--danger);
+}
+
+.trends-charts-header {
+  gap: 0.65rem;
+  padding-inline: 0.1rem;
+}
+.trends-charts-header h3 {
+  margin: 0;
+}
+.trends-timeframe-wrap {
+  flex-shrink: 0;
+  gap: 0.45rem;
 }
 
 .alert-banner, .sample-banner {
@@ -3719,46 +3832,54 @@ thead th {
   .topbar {
     flex-wrap: nowrap;
     min-block-size: 52px;
-    padding: 0.32rem max(0.55rem, env(safe-area-inset-right, 0px)) 0.32rem max(0.55rem, env(safe-area-inset-left, 0px));
+    padding: 0.32rem max(0.65rem, env(safe-area-inset-right, 0px)) 0.32rem max(0.65rem, env(safe-area-inset-left, 0px));
     padding-top: max(0.32rem, env(safe-area-inset-top, 0px));
-    gap: 0.35rem;
+    gap: 0.45rem;
   }
-  .topbar-left,
-  .topbar-right {
+  .topbar-left {
+    flex: 1 1 auto;
     flex-wrap: nowrap;
-    gap: 0.35rem;
+    gap: 0.55rem;
   }
-  .brand-title {
-    font-size: 0.98rem;
-    gap: 0.42rem;
-    white-space: nowrap;
-  }
-  .brand-sub,
+  .topbar-right,
+  #toggle-advisor-btn,
   #shortcuts-btn {
     display: none;
   }
-  .advisor-btn-prefix {
-    display: none;
+  .suite-switcher-btn.suite-switcher-mobile-only {
+    display: inline-flex;
   }
-  #toggle-advisor-btn {
-    padding: 0.36rem 0.62rem;
-    font-size: 0.8rem;
+  .suite-mobile-actions:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
   }
-  #days-select {
-    padding: 0.24rem 0.4rem;
-    width: auto;
-    flex-shrink: 0;
+  .suite-mobile-account:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
   }
-  .logout-label {
-    display: none;
+  .suite-mobile-actions:not([hidden]) ~ .suite-apps-section:not([hidden]),
+  .suite-mobile-actions:not([hidden]) ~ .suite-popover-footer:not([hidden]),
+  .suite-popover > :not([hidden]) ~ .suite-mobile-account:not([hidden]) {
+    margin-top: 0.45rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--border);
   }
-  .logout-icon {
-    display: block;
+  .suite-app-link,
+  .suite-footer-link,
+  .suite-logout-action {
+    min-block-size: 42px;
   }
-  .logout-btn {
-    padding: 0;
-    min-inline-size: 44px;
-    inline-size: 44px;
+  .brand-title {
+    font-size: 1.02rem;
+    white-space: nowrap;
+  }
+  .trends-charts-header {
+    align-items: flex-end;
+  }
+  .trends-timeframe-wrap {
+    margin-inline-start: auto;
   }
 
   .tabs-bar {

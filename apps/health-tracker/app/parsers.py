@@ -5,9 +5,10 @@ import json
 import re
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pypdf import PdfReader
+
+from app.tz import now_in_tz as _tz_now_in_tz
 
 _JSON_OBJ_FENCE_RE = re.compile(r"```(?:json)?\s*\n(\{.*?\})\n```", re.DOTALL)
 
@@ -57,15 +58,11 @@ _TIME_12H_RE = re.compile(r"(?i)\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b")
 _TIME_24H_RE = re.compile(r"\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b")
 
 
-def now_in_tz(tz_name: str = "America/Chicago") -> datetime:
-    try:
-        tz = ZoneInfo(tz_name or "America/Chicago")
-    except ZoneInfoNotFoundError:
-        tz = ZoneInfo("America/Chicago")
-    return datetime.now(tz)
+def now_in_tz(tz_name: str = "UTC") -> datetime:
+    return _tz_now_in_tz(tz_name)
 
 
-def infer_local_datetime(text: str, tz_name: str = "America/Chicago", ref_dt: datetime | None = None) -> tuple[str, str, str]:
+def infer_local_datetime(text: str, tz_name: str = "UTC", ref_dt: datetime | None = None) -> tuple[str, str, str]:
     """Infer (local_date, occurred_at, meal_slot) from natural language hints."""
     now = ref_dt or now_in_tz(tz_name)
     low = (text or "").lower()
@@ -176,7 +173,7 @@ def _extract_bp_matches(text: str) -> list[tuple[int, int, int | None, list[tupl
 
 
 def parse_quick_local(
-    raw_text: str, *, tz_name: str = "America/Chicago", ref_dt: datetime | None = None
+    raw_text: str, *, tz_name: str = "UTC", ref_dt: datetime | None = None
 ) -> dict[str, Any]:
     """
     Deterministic fast-path parser for obvious structured numbers (BP, weight, sleep, simple walks)

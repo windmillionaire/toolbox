@@ -1,16 +1,16 @@
 /* Service Worker for Spending Tracker PWA — resilient to offline mode and sleeping devbox (Wake Hub). */
-const SHELL_CACHE = "spending-tracker-shell-v27";
-const DATA_CACHE = "spending-tracker-data-v27";
+const SHELL_CACHE = "spending-tracker-shell-v29";
+const DATA_CACHE = "spending-tracker-data-v29";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=27",
-  "/static/markdown.js?v=27",
-  "/static/charts.js?v=27",
-  "/static/offline_queue.js?v=27",
-  "/static/app.js?v=27",
+  "/static/styles.css?v=29",
+  "/static/markdown.js?v=29",
+  "/static/charts.js?v=29",
+  "/static/offline_queue.js?v=29",
+  "/static/app.js?v=29",
 ];
 
 const CACHEABLE_API_PATHS = new Set([

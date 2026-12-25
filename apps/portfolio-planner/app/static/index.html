@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Portfolio Planner</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -41,8 +41,8 @@
           type="button"
           class="icon-btn suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Switch app"
-          title="Switch Personal Suite app"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
           hidden
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -53,14 +53,35 @@
           </svg>
         </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div class="suite-popover-header">Personal Suite</div>
-          <ul id="suite-app-list" class="suite-app-list"></ul>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-mobile-actions" class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 1.75 9.65 6.35 14.25 8 9.65 9.65 8 14.25 6.35 9.65 1.75 8 6.35 6.35 8 1.75Z"/>
+              </svg>
+              <span class="suite-action-label">AI Advisor</span>
+              <span class="suite-action-chevron" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+                <path d="M13.5 8H6"/>
+              </svg>
+              <span>Sign Out</span>
+            </button>
+          </div>
         </nav>
 
         <div class="brand-title">
-          <span class="brand-mark">P</span>
           <span>Portfolio Planner</span>
         </div>
         <span id="topbar-total" class="pill num strong">—</span>
@@ -975,6 +996,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=12"></script>
 </body>
 </html>

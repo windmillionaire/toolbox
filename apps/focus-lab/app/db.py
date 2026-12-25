@@ -25,10 +25,12 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS user_profile (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+    timezone TEXT NOT NULL DEFAULT '',
     med_name TEXT NOT NULL DEFAULT '',
     med_typical_dose TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
+    facet_config_json TEXT NOT NULL DEFAULT '',
+    facet_history_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -57,6 +59,7 @@ CREATE TABLE IF NOT EXISTS moment_pulses (
     local_date TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
     time_label TEXT NOT NULL DEFAULT '',
+    tz TEXT NOT NULL DEFAULT '',
     focus INTEGER,
     mood INTEGER,
     energy INTEGER,
@@ -214,12 +217,6 @@ CREATE TABLE IF NOT EXISTS dismissed_tag_suggestions (
 """
 
 DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
-    ("smooth", "Smooth", "feel"),
-    ("flat", "Flat", "feel"),
-    ("wired", "Wired", "feel"),
-    ("anxious", "Anxious", "feel"),
-    ("no_appetite", "No appetite", "feel"),
-    ("headache", "Headache", "feel"),
     ("bad_sleep", "Rough sleep", "context"),
     ("good_sleep", "Good sleep", "context"),
     ("ate_protein", "Ate protein", "context"),
@@ -230,7 +227,119 @@ DEFAULT_USER_TAGS: list[tuple[str, str, str]] = [
     ("phone_spiral", "Screen spiral", "context"),
     ("in_flow", "In flow", "context"),
     ("stuck", "Stuck", "context"),
+    ("smooth", "Smooth", "feel"),
+    ("flat", "Flat", "feel"),
+    ("wired", "Wired", "feel"),
+    ("anxious", "Anxious", "feel"),
+    ("no_appetite", "No appetite", "feel"),
+    ("headache", "Headache", "feel"),
 ]
+
+FACET_SLOTS: tuple[str, ...] = ("focus", "mood", "energy")
+
+DEFAULT_FACETS: dict[str, dict[str, Any]] = {
+    "focus": {
+        "label": "Focus",
+        "options": {"1": "Low", "2": "Okay", "3": "High"},
+        "enabled": True,
+        "effective_from": "",
+    },
+    "mood": {
+        "label": "Mood",
+        "options": {"1": "Low", "2": "Flat", "3": "Good"},
+        "enabled": True,
+        "effective_from": "",
+    },
+    "energy": {
+        "label": "Energy",
+        "options": {"1": "Low", "2": "Steady", "3": "Wired"},
+        "enabled": True,
+        "effective_from": "",
+    },
+}
+
+
+def default_facet_config() -> dict[str, Any]:
+    return {
+        "facets": {
+            slot: {
+                "label": spec["label"],
+                "options": dict(spec["options"]),
+                "enabled": bool(spec["enabled"]),
+                "effective_from": "",
+            }
+            for slot, spec in DEFAULT_FACETS.items()
+        },
+        "show_meds": None,
+        "history": [],
+    }
+
+
+def _normalize_options(raw_opts: Any, fallback: dict[str, str]) -> dict[str, str]:
+    out = dict(fallback)
+    if isinstance(raw_opts, list) and len(raw_opts) == 3:
+        for idx, k in enumerate(("1", "2", "3")):
+            val = str(raw_opts[idx] or "").strip()[:20]
+            if val:
+                out[k] = val
+    elif isinstance(raw_opts, dict):
+        for k in ("1", "2", "3"):
+            raw_v = raw_opts.get(k)
+            if raw_v is None:
+                raw_v = raw_opts.get(int(k))
+            if raw_v is not None:
+                val = str(raw_v or "").strip()[:20]
+                if val:
+                    out[k] = val
+    return out
+
+
+def _normalize_facet_config(raw_cfg: Any, raw_history: Any = None) -> dict[str, Any]:
+    base = default_facet_config()
+    if isinstance(raw_cfg, dict):
+        raw_facets = raw_cfg.get("facets") if isinstance(raw_cfg.get("facets"), dict) else raw_cfg
+        for slot in FACET_SLOTS:
+            item = raw_facets.get(slot) if isinstance(raw_facets, dict) else None
+            if not isinstance(item, dict):
+                continue
+            cur = base["facets"][slot]
+            lbl = str(item.get("label") or "").strip()[:24]
+            if lbl:
+                cur["label"] = lbl
+            if "options" in item:
+                cur["options"] = _normalize_options(item.get("options"), cur["options"])
+            if "enabled" in item:
+                cur["enabled"] = bool(item.get("enabled"))
+            if "effective_from" in item:
+                cur["effective_from"] = str(item.get("effective_from") or "").strip()[:40]
+        if "show_meds" in raw_cfg:
+            sm = raw_cfg.get("show_meds")
+            base["show_meds"] = None if sm is None else bool(sm)
+    if isinstance(raw_history, list):
+        base["history"] = [h for h in raw_history if isinstance(h, dict)][-50:]
+    return base
+
+
+def _clean_value_map(raw_map: Any) -> dict[int, int] | None:
+    if not isinstance(raw_map, dict):
+        return None
+    out: dict[int, int] = {1: 1, 2: 2, 3: 3}
+    changed = False
+    for k in (1, 2, 3):
+        raw_v = raw_map.get(str(k))
+        if raw_v is None:
+            raw_v = raw_map.get(k)
+        if raw_v is None:
+            continue
+        try:
+            iv = int(raw_v)
+        except (TypeError, ValueError):
+            continue
+        if iv in VALID_SCALES:
+            if iv != k:
+                changed = True
+            out[k] = iv
+    return out if changed else None
 
 VALID_MED_TYPES = {
     "stimulant",
@@ -335,6 +444,13 @@ class FocusDB:
                 conn.execute("ALTER TABLE moment_pulses ADD COLUMN med_name TEXT NOT NULL DEFAULT ''")
             if "med_events_json" not in cols:
                 conn.execute("ALTER TABLE moment_pulses ADD COLUMN med_events_json TEXT NOT NULL DEFAULT '[]'")
+            if "tz" not in cols:
+                conn.execute("ALTER TABLE moment_pulses ADD COLUMN tz TEXT NOT NULL DEFAULT ''")
+            prof_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
+            if "facet_config_json" not in prof_cols:
+                conn.execute("ALTER TABLE user_profile ADD COLUMN facet_config_json TEXT NOT NULL DEFAULT ''")
+            if "facet_history_json" not in prof_cols:
+                conn.execute("ALTER TABLE user_profile ADD COLUMN facet_history_json TEXT NOT NULL DEFAULT '[]'")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
@@ -364,7 +480,7 @@ class FocusDB:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO user_profile (user_id, timezone, med_name, med_typical_dose, notes, created_at, updated_at)
-                VALUES (?, 'America/Chicago', '', '', '', ?, ?)
+                VALUES (?, '', '', '', '', ?, ?)
                 """,
                 (uid, now, now),
             )
@@ -383,7 +499,7 @@ class FocusDB:
             row = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
             if not row:
                 conn.execute(
-                    "INSERT OR IGNORE INTO user_profile (user_id, timezone, med_name, med_typical_dose, notes, created_at, updated_at) VALUES (?, 'America/Chicago', '', '', '', ?, ?)",
+                    "INSERT OR IGNORE INTO user_profile (user_id, timezone, med_name, med_typical_dose, notes, created_at, updated_at) VALUES (?, '', '', '', '', ?, ?)",
                     (user_id, now, now),
                 )
                 row = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
@@ -408,6 +524,167 @@ class FocusDB:
             with self._lock, self._connect() as conn:
                 conn.execute(f"UPDATE user_profile SET {', '.join(cols)} WHERE user_id = ?", vals)
         return self.get_profile(user_id)
+
+    def get_facet_config(self, user_id: str) -> dict[str, Any]:
+        prof = self.get_profile(user_id)
+        raw_cfg = _loads_json(prof.get("facet_config_json"), {})
+        raw_hist = _loads_json(prof.get("facet_history_json"), [])
+        return _normalize_facet_config(raw_cfg, raw_hist)
+
+    def update_facet_config(
+        self,
+        user_id: str,
+        updates: dict[str, Any],
+        *,
+        continuity: str = "mapped",
+        value_maps: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cur = self.get_facet_config(user_id)
+        now = utc_now_iso()
+        facets_in = updates.get("facets") if isinstance(updates.get("facets"), dict) else {}
+        # Also allow flat slot keys at top level for resilience with LLM payloads
+        for slot in FACET_SLOTS:
+            if slot not in facets_in and isinstance(updates.get(slot), dict):
+                facets_in = {**facets_in, slot: updates[slot]}
+
+        def _norm_cont(raw_c: Any) -> str:
+            c = str(raw_c or continuity or "mapped").strip().lower()
+            if c in {"discontinuous", "fresh", "reset", "new", "new_metric", "break"}:
+                return "discontinuous"
+            return "mapped"
+
+        history = list(cur.get("history") or [])
+        remaps_to_apply: list[tuple[str, dict[int, int]]] = []
+        vmaps_dict = value_maps if isinstance(value_maps, dict) else {}
+
+        for slot in FACET_SLOTS:
+            patch = facets_in.get(slot)
+            if not isinstance(patch, dict):
+                continue
+            prev = cur["facets"][slot]
+            next_label = prev["label"]
+            if "label" in patch and str(patch.get("label") or "").strip():
+                next_label = str(patch["label"]).strip()[:24]
+            next_options = (
+                _normalize_options(patch.get("options"), prev["options"])
+                if "options" in patch
+                else dict(prev["options"])
+            )
+            next_enabled = bool(patch["enabled"]) if "enabled" in patch else bool(prev["enabled"])
+            slot_cont = _norm_cont(patch.get("continuity") or continuity)
+
+            raw_vm = patch.get("value_map") if "value_map" in patch else vmaps_dict.get(slot)
+            clean_vm = _clean_value_map(raw_vm) if slot_cont == "mapped" else None
+
+            meaning_changed = next_label != prev["label"] or next_options != prev["options"]
+            next_eff = prev.get("effective_from", "")
+            if meaning_changed or clean_vm:
+                if slot_cont == "discontinuous":
+                    next_eff = now
+                elif clean_vm:
+                    remaps_to_apply.append((slot, clean_vm))
+                history.append(
+                    {
+                        "changed_at": now,
+                        "slot": slot,
+                        "old_label": prev["label"],
+                        "old_options": dict(prev["options"]),
+                        "new_label": next_label,
+                        "new_options": dict(next_options),
+                        "continuity": slot_cont,
+                        "value_map": {str(k): v for k, v in clean_vm.items()} if clean_vm else None,
+                    }
+                )
+            elif slot_cont == "discontinuous" and patch.get("reset_effective_from"):
+                next_eff = now
+
+            cur["facets"][slot] = {
+                "label": next_label,
+                "options": next_options,
+                "enabled": next_enabled,
+                "effective_from": next_eff,
+            }
+
+        if "show_meds" in updates:
+            sm = updates.get("show_meds")
+            cur["show_meds"] = None if sm is None else bool(sm)
+
+        history = history[-50:]
+        stored_cfg = {"facets": cur["facets"], "show_meds": cur["show_meds"]}
+
+        with self._lock, self._connect() as conn:
+            for slot, vm in remaps_to_apply:
+                if slot not in FACET_SLOTS:
+                    continue
+                conn.execute(
+                    f"""
+                    UPDATE moment_pulses
+                    SET {slot} = CASE {slot}
+                        WHEN 1 THEN ?
+                        WHEN 2 THEN ?
+                        WHEN 3 THEN ?
+                        ELSE {slot}
+                    END
+                    WHERE user_id = ? AND {slot} IN (1, 2, 3)
+                    """,
+                    (vm[1], vm[2], vm[3], user_id),
+                )
+                conn.execute(
+                    f"""
+                    UPDATE daily_logs
+                    SET {slot} = CASE {slot}
+                        WHEN 1 THEN ?
+                        WHEN 2 THEN ?
+                        WHEN 3 THEN ?
+                        ELSE {slot}
+                    END
+                    WHERE user_id = ? AND {slot} IN (1, 2, 3)
+                    """,
+                    (vm[1], vm[2], vm[3], user_id),
+                )
+            conn.execute(
+                """
+                UPDATE user_profile
+                SET facet_config_json = ?, facet_history_json = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (json.dumps(stored_cfg), json.dumps(history), now, user_id),
+            )
+        return self.get_facet_config(user_id)
+
+    def reset_facet_config(self, user_id: str) -> dict[str, Any]:
+        cur = self.get_facet_config(user_id)
+        defaults = default_facet_config()
+        now = utc_now_iso()
+        history = list(cur.get("history") or [])
+        for slot in FACET_SLOTS:
+            prev = cur["facets"][slot]
+            dflt = defaults["facets"][slot]
+            if prev["label"] != dflt["label"] or prev["options"] != dflt["options"] or prev.get("effective_from"):
+                history.append(
+                    {
+                        "changed_at": now,
+                        "slot": slot,
+                        "old_label": prev["label"],
+                        "old_options": dict(prev["options"]),
+                        "new_label": dflt["label"],
+                        "new_options": dict(dflt["options"]),
+                        "continuity": "mapped",
+                        "value_map": None,
+                    }
+                )
+        history = history[-50:]
+        stored_cfg = {"facets": defaults["facets"], "show_meds": None}
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE user_profile
+                SET facet_config_json = ?, facet_history_json = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (json.dumps(stored_cfg), json.dumps(history), now, user_id),
+            )
+        return self.get_facet_config(user_id)
 
     # ── Daily Logs ───────────────────────────────────────────────────────────
 
@@ -638,6 +915,7 @@ class FocusDB:
             local_date = str(data.get("local_date") or date.today().isoformat())[:10]
             occurred_at = str(data.get("occurred_at") or now)[:40]
             time_label = str(data.get("time_label") or "")[:16]
+            tz = str(data.get("tz") or "").strip()[:64]
             focus = _clean_scale(data.get("focus"))
             mood = _clean_scale(data.get("mood"))
             energy = _clean_scale(data.get("energy"))
@@ -692,11 +970,11 @@ class FocusDB:
             conn.execute(
                 """
                 INSERT INTO moment_pulses (
-                    id, user_id, local_date, occurred_at, time_label,
+                    id, user_id, local_date, occurred_at, time_label, tz,
                     focus, mood, energy, med_event, med_id, med_name,
                     med_events_json, tags_json, activity, note, client_id, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pid,
@@ -704,6 +982,7 @@ class FocusDB:
                     local_date,
                     occurred_at,
                     time_label,
+                    tz,
                     focus,
                     mood,
                     energy,
@@ -775,7 +1054,10 @@ class FocusDB:
         )
         if "occurred_at" in updates and str(updates["occurred_at"] or "").strip():
             occurred_at = str(updates["occurred_at"]).strip()[:40]
-        elif "local_date" in updates or "time_label" in updates:
+        elif (
+            ("local_date" in updates and local_date != cur["local_date"])
+            or ("time_label" in updates and time_label != cur["time_label"])
+        ):
             hhmm = time_label if (len(time_label) == 5 and time_label[2] == ":") else "12:00"
             occurred_at = f"{local_date}T{hhmm}:00+00:00"
         else:
@@ -1052,6 +1334,115 @@ class FocusDB:
                 conn.execute("DELETE FROM user_tags WHERE id = ?", (row["id"],))
             return True
 
+    def rename_user_tag(
+        self,
+        user_id: str,
+        old_slug: str,
+        new_label: str,
+        *,
+        category: str | None = None,
+    ) -> dict[str, Any] | None:
+        clean_old = slugify_tag(old_slug)
+        clean_label = str(new_label or "").strip()[:40]
+        clean_new = slugify_tag(clean_label)
+        if not clean_old or not clean_new:
+            raise ValueError("Tag label must include letters or numbers.")
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            self._ensure_default_tags(conn, user_id)
+            src_row = conn.execute(
+                "SELECT * FROM user_tags WHERE user_id = ? AND slug = ?",
+                (user_id, clean_old),
+            ).fetchone()
+            if not src_row:
+                return None
+            next_cat = (
+                category.strip().lower()
+                if category and category.strip().lower() in VALID_TAG_CATEGORIES
+                else str(src_row["category"] or "context")
+            )
+            if clean_new == clean_old:
+                conn.execute(
+                    "UPDATE user_tags SET label = ?, category = ?, active = 1 WHERE id = ?",
+                    (clean_label, next_cat, src_row["id"]),
+                )
+                row = conn.execute("SELECT * FROM user_tags WHERE id = ?", (src_row["id"],)).fetchone()
+                assert row is not None
+                return dict(row)
+
+            # Check if destination slug already exists (merge cleanly)
+            dst_row = conn.execute(
+                "SELECT * FROM user_tags WHERE user_id = ? AND slug = ?",
+                (user_id, clean_new),
+            ).fetchone()
+            if dst_row:
+                conn.execute(
+                    "UPDATE user_tags SET label = ?, category = ?, active = 1 WHERE id = ?",
+                    (clean_label, next_cat, dst_row["id"]),
+                )
+                if src_row["source"] == "default":
+                    conn.execute("UPDATE user_tags SET active = 0 WHERE id = ?", (src_row["id"],))
+                else:
+                    conn.execute("DELETE FROM user_tags WHERE id = ?", (src_row["id"],))
+                target_id = dst_row["id"]
+            elif src_row["source"] == "default":
+                conn.execute("UPDATE user_tags SET active = 0 WHERE id = ?", (src_row["id"],))
+                target_id = new_id("tag")
+                conn.execute(
+                    """
+                    INSERT INTO user_tags (id, user_id, slug, label, category, source, active, sort_order, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'user', 1, ?, ?)
+                    """,
+                    (target_id, user_id, clean_new, clean_label, next_cat, int(src_row["sort_order"]), now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE user_tags SET slug = ?, label = ?, category = ?, active = 1 WHERE id = ?",
+                    (clean_new, clean_label, next_cat, src_row["id"]),
+                )
+                target_id = src_row["id"]
+
+            # Migrate historical tag slugs in pulses and legacy daily_logs
+            pulse_rows = conn.execute(
+                "SELECT id, tags_json FROM moment_pulses WHERE user_id = ? AND tags_json LIKE ?",
+                (user_id, f'%"{clean_old}"%'),
+            ).fetchall()
+            for pr in pulse_rows:
+                tags = _loads_json(pr["tags_json"], [])
+                if not isinstance(tags, list) or clean_old not in tags:
+                    continue
+                replaced: list[str] = []
+                for t in tags:
+                    nt = clean_new if t == clean_old else t
+                    if nt and nt not in replaced:
+                        replaced.append(nt)
+                conn.execute(
+                    "UPDATE moment_pulses SET tags_json = ? WHERE id = ?",
+                    (json.dumps(replaced), pr["id"]),
+                )
+
+            daily_rows = conn.execute(
+                "SELECT id, context_tags_json FROM daily_logs WHERE user_id = ? AND context_tags_json LIKE ?",
+                (user_id, f'%"{clean_old}"%'),
+            ).fetchall()
+            for dr in daily_rows:
+                tags = _loads_json(dr["context_tags_json"], [])
+                if not isinstance(tags, list) or clean_old not in tags:
+                    continue
+                replaced = []
+                for t in tags:
+                    nt = clean_new if t == clean_old else t
+                    if nt and nt not in replaced:
+                        replaced.append(nt)
+                conn.execute(
+                    "UPDATE daily_logs SET context_tags_json = ? WHERE id = ?",
+                    (json.dumps(replaced), dr["id"]),
+                )
+
+            row = conn.execute("SELECT * FROM user_tags WHERE id = ?", (target_id,)).fetchone()
+            assert row is not None
+            return dict(row)
+
     def restore_default_tags(self, user_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             self._ensure_default_tags(conn, user_id)
@@ -1162,6 +1553,19 @@ class FocusDB:
                 """,
                 (mid, user_id, name, dose, med_type, notes, now, now),
             )
+            # If the user had manually hidden meds earlier, re-enable auto-visibility upon adding a med
+            prof_row = conn.execute(
+                "SELECT facet_config_json FROM user_profile WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if prof_row and prof_row["facet_config_json"]:
+                cfg_obj = _loads_json(prof_row["facet_config_json"], {})
+                if isinstance(cfg_obj, dict) and cfg_obj.get("show_meds") is False:
+                    cfg_obj["show_meds"] = None
+                    conn.execute(
+                        "UPDATE user_profile SET facet_config_json = ?, updated_at = ? WHERE user_id = ?",
+                        (json.dumps(cfg_obj), now, user_id),
+                    )
             row = conn.execute("SELECT * FROM medications WHERE id = ?", (mid,)).fetchone()
             assert row is not None
             return dict(row)
@@ -1384,7 +1788,12 @@ class FocusDB:
             return dict(row) if row else None
 
     def update_experiment(
-        self, user_id: str, experiment_id: str, updates: dict[str, Any]
+        self,
+        user_id: str,
+        experiment_id: str,
+        updates: dict[str, Any],
+        *,
+        today_date: date | None = None,
     ) -> dict[str, Any] | None:
         cur = self.get_experiment(user_id, experiment_id)
         if not cur:
@@ -1452,15 +1861,17 @@ class FocusDB:
                             rotate_days = max(7, min(180, int(updates["rotate_days"])))
                     except (TypeError, ValueError):
                         pass
-                    rotate_date = (date.today() + timedelta(days=rotate_days)).isoformat()
+                    ref_today = today_date or date.today()
+                    rotate_date = (ref_today + timedelta(days=rotate_days)).isoformat()
                     cols.append("rotate_after_date = ?")
                     vals.append(str(updates.get("rotate_after_date") or rotate_date)[:10])
                 elif new_status == "archived":
                     cols.append("archived_at = ?")
                     vals.append(now)
                 elif new_status == "active" and cur["status"] != "active":
+                    ref_today = today_date or date.today()
                     cols.append("start_date = ?")
-                    vals.append(str(updates.get("start_date") or date.today().isoformat())[:10])
+                    vals.append(str(updates.get("start_date") or ref_today.isoformat())[:10])
                     cols.append("rotated_count = ?")
                     vals.append(int(cur.get("rotated_count") or 0) + 1)
 

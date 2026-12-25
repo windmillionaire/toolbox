@@ -36,12 +36,14 @@ def resolve_timeframe(
     date_from: str = "",
     date_to: str = "",
     all_dates: list[str] | None = None,
+    today: date | None = None,
 ) -> tuple[str, str, str]:
     """Return (start_iso, end_iso, human_label) anchored to latest transaction date or today."""
+    ref_today = today or date.today()
     valid_dates = sorted(d for d in (all_dates or []) if len(d) >= 10)
-    anchor = _parse_iso(valid_dates[-1]) if valid_dates else date.today()
+    anchor = _parse_iso(valid_dates[-1]) if valid_dates else ref_today
     if anchor is None:
-        anchor = date.today()
+        anchor = ref_today
 
     tf = (timeframe or "12m").strip().lower()
     if tf == "custom" and (date_from or date_to):
@@ -744,7 +746,9 @@ def compute_overview(
     date_to: str = "",
     duplicate_reviews: dict[str, dict[str, Any]] | None = None,
     require_ai_review: bool = False,
+    today: date | None = None,
 ) -> dict[str, Any]:
+    ref_today = today or date.today()
     all_dates = [t["tx_date"] for t in all_transactions if t.get("tx_date")]
     start_iso, end_iso, tf_label = resolve_timeframe(
         timeframe=timeframe,
@@ -753,6 +757,7 @@ def compute_overview(
         date_from=date_from,
         date_to=date_to,
         all_dates=all_dates,
+        today=ref_today,
     )
 
     in_window_all = [t for t in all_transactions if start_iso <= t["tx_date"] <= end_iso]
@@ -1069,9 +1074,9 @@ def compute_overview(
         else:
             visible_duplicates.append({**cand, "ai_reviewed": False})
 
-    anchor_date = _parse_iso(max(all_dates)) if all_dates else date.today()
+    anchor_date = _parse_iso(max(all_dates)) if all_dates else ref_today
     if anchor_date is None:
-        anchor_date = date.today()
+        anchor_date = ref_today
     recurring_summary = _detect_recurring_charges(
         all_transactions=all_transactions,
         cat_by_id=cat_by_id,

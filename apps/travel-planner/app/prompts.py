@@ -41,6 +41,7 @@ You are an exploratory travel research & planning assistant inside a shared trip
       "nights": 4,
       "lat": 38.7117,
       "lng": -9.1456,
+      "timezone": "Europe/Lisbon",
       "notes": "Central walkable base"
     }
   ],
@@ -277,9 +278,14 @@ def build_turn_prompt(
     viewing_context: str = "",
     intervening_turns: list[dict[str, Any]] | None = None,
     is_first_for_speaker: bool = False,
+    viewer_date: str = "",
+    viewer_tz: str = "",
 ) -> str:
+    date_part = ""
+    if viewer_date:
+        date_part = f" · Current Date: {viewer_date}" + (f" ({viewer_tz})" if viewer_tz else "")
     prefix_parts: list[str] = [
-        f"[Speaker: {speaker_name} ({speaker_role}) · Active Stage: {stage_context}]"
+        f"[Speaker: {speaker_name} ({speaker_role}) · Active Stage: {stage_context}{date_part}]"
     ]
     if is_first_for_speaker:
         prefix_parts.append(

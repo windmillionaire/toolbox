@@ -596,6 +596,13 @@ a { color: var(--accent); }
   align-items: center;
   gap: 0.4rem;
   margin-top: 0.6rem;
+  min-width: 0;
+}
+.meta-chips .chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 /* Editorial Badge & Pill System (Type A / Type B) */

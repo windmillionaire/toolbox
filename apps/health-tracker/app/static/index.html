@@ -11,7 +11,7 @@
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=20">
+  <link rel="stylesheet" href="/static/styles.css?v=21">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -45,8 +45,8 @@
           type="button"
           class="icon-btn suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Switch app"
-          title="Switch Personal Suite app"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
           hidden
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -57,14 +57,35 @@
           </svg>
         </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div class="suite-popover-header">Personal Suite</div>
-          <ul id="suite-app-list" class="suite-app-list"></ul>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-mobile-actions" class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 1.75 9.65 6.35 14.25 8 9.65 9.65 8 14.25 6.35 9.65 1.75 8 6.35 6.35 8 1.75Z"/>
+              </svg>
+              <span class="suite-action-label">AI Advisor</span>
+              <span class="suite-action-chevron" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+                <path d="M13.5 8H6"/>
+              </svg>
+              <span>Sign Out</span>
+            </button>
+          </div>
         </nav>
 
         <div class="brand-title">
-          <span class="brand-mark">H</span>
           <span class="brand-name">Health<span class="brand-sub"> Tracker</span></span>
         </div>
         <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false" title="Toggle AI Advisor (Cmd/Ctrl+. or A)">
@@ -74,11 +95,6 @@
       </div>
 
       <div class="topbar-right topbar-controls">
-        <select id="days-select" class="select-sm" aria-label="Trend timeframe">
-          <option value="14">14 Days</option>
-          <option value="30" selected>30 Days</option>
-          <option value="90">90 Days</option>
-        </select>
         <button
           id="shortcuts-btn"
           type="button"
@@ -465,6 +481,21 @@
             <div id="correlations-grid" class="corr-grid"></div>
           </div>
 
+          <div class="row-between trends-charts-header">
+            <div>
+              <h3>Trend Charts</h3>
+              <p class="muted" style="font-size:0.84rem;">Daily weight, blood pressure, sleep, activity, and check-ins over the selected window.</p>
+            </div>
+            <div class="row-inline trends-timeframe-wrap">
+              <label for="days-select" class="muted" style="font-size:0.82rem;">Timeframe</label>
+              <select id="days-select" class="select-sm" aria-label="Trend timeframe">
+                <option value="14">14 Days</option>
+                <option value="30" selected>30 Days</option>
+                <option value="90">90 Days</option>
+              </select>
+            </div>
+          </div>
+
           <div class="charts-grid">
             <div class="card">
               <div class="row-between">
@@ -615,9 +646,11 @@
               <div class="field">
                 <label for="prof-tz">Timezone</label>
                 <div class="tz-input-row">
-                  <input id="prof-tz" name="timezone" type="text" placeholder="America/Chicago" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  <button type="button" id="detect-tz-btn" class="btn btn-sm" title="Detect browser timezone">Detect</button>
+                  <input id="prof-tz" name="timezone" type="text" placeholder="Auto (device timezone)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <button type="button" id="auto-tz-btn" class="btn btn-sm btn-ghost" title="Follow your device timezone automatically">Auto</button>
+                  <button type="button" id="detect-tz-btn" class="btn btn-sm" title="Pin to current browser timezone">Pin</button>
                 </div>
+                <small id="prof-tz-hint" class="muted" style="font-size:0.76rem;display:block;margin-top:0.25rem;"></small>
               </div>
               <div class="field">
                 <label id="prof-target-weight-label" for="prof-target-weight">Target Weight (lb)</label>
@@ -1134,6 +1167,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=16"></script>
+  <script type="module" src="/static/app.js?v=18"></script>
 </body>
 </html>

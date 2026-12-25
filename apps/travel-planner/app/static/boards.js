@@ -1,5 +1,5 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=10";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=10";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=13";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=13";
 import {
   flashCopyButtonState,
   flashTemporaryLabel,
@@ -7,7 +7,7 @@ import {
   formatBookingStatusLabel,
   formatCategoryLabel,
   formatTimeSlotLabel,
-} from "/static/travel_utils.js?v=10";
+} from "/static/travel_utils.js?v=13";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",

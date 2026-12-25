@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import numpy as np
@@ -45,12 +45,12 @@ INSTITUTION_PROXY_PREFS: dict[str, dict[str, list[str]]] = {
 }
 
 
-def _days_since(iso_date: str) -> int | None:
+def _days_since(iso_date: str, today: date | None = None) -> int | None:
     if not iso_date:
         return None
     try:
         d = date.fromisoformat(iso_date[:10])
-        return max(0, (date.today() - d).days)
+        return max(0, ((today or date.today()) - d).days)
     except ValueError:
         return None
 
@@ -133,6 +133,7 @@ def compute_portfolio_overview(
     policy: dict[str, Any],
     market_cache: dict[str, dict[str, Any]],
     pricing_mode: str = "statement",
+    today: date | None = None,
 ) -> dict[str, Any]:
     """Deterministically compute complete portfolio rollups, drift bands, guardrails, and timeline."""
     use_live = pricing_mode == "live"
@@ -350,7 +351,7 @@ def compute_portfolio_overview(
             acc_holdings_out.append(h_out)
             enriched_holdings.append(h_out)
 
-        days_old = _days_since(snap["as_of_date"]) if snap else None
+        days_old = _days_since(snap["as_of_date"], today=today) if snap else None
         is_stale = days_old is not None and days_old > cadence_days
         enriched_accounts.append(
             {
@@ -1479,7 +1480,7 @@ def _finalize_rebalance_output(
 
 
 def apply_completed_plan_as_interim_snapshots(
-    db: Database, user_id: str, plan_id: str
+    db: Database, user_id: str, plan_id: str, *, today: date | None = None
 ) -> list[dict[str, Any]]:
     """Create interim_rebalance snapshots for accounts that have completed checklist actions."""
     plan = db.get_rebalance_plan(user_id, plan_id)
@@ -1496,7 +1497,7 @@ def apply_completed_plan_as_interim_snapshots(
     for act in completed:
         by_acct.setdefault(act["account_id"], []).append(act)
 
-    today_str = date.today().isoformat()
+    today_str = (today or date.today()).isoformat()
     created_snaps: list[dict[str, Any]] = []
 
     for acc_id, acts in by_acct.items():
@@ -2063,5 +2064,5 @@ def analyze_whatif_scenario(
         "stress_tests": stress_tests,
         "sizing_ladder": sizing_ladder,
         "account_placement_tip": account_tip,
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
     }

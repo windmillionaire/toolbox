@@ -258,6 +258,7 @@ def _build_receipt_prompt(
     *,
     llc_label: str = "LLC",
     default_scope: str = "personal",
+    today_iso: str = "",
 ) -> str:
     cat_lines = [
         f"- `{c['slug']}` ({c.get('entity_scope', 'personal')}): {c['name']}"
@@ -265,7 +266,7 @@ def _build_receipt_prompt(
         if c.get("slug") and c.get("name")
     ]
     cats_block = "\n".join(cat_lines) if cat_lines else "- (no categories configured)"
-    today_iso = date.today().isoformat()
+    today_iso = (today_iso or "").strip()[:10] or date.today().isoformat()
     return f"""Extract transaction details from this receipt, invoice, screenshot, or PDF so the user can log a manual transaction.
 
 Context:
@@ -311,6 +312,7 @@ class GeminiReceiptExtractor:
         categories: list[dict[str, Any]] | None = None,
         llc_label: str = "LLC",
         default_scope: str = "personal",
+        today_iso: str = "",
     ) -> dict[str, Any]:
         api_key = self.settings.gemini_api_key.strip()
         if not api_key:
@@ -321,7 +323,9 @@ class GeminiReceiptExtractor:
 
         prepared_bytes, resolved_mime = _prepare_receipt_bytes(raw_bytes, mime_type, filename)
         cats = categories or []
-        prompt = _build_receipt_prompt(cats, llc_label=llc_label, default_scope=default_scope)
+        prompt = _build_receipt_prompt(
+            cats, llc_label=llc_label, default_scope=default_scope, today_iso=today_iso
+        )
         encoded = base64.b64encode(prepared_bytes).decode("ascii")
 
         payload = {

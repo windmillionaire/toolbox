@@ -46,6 +46,7 @@ from app.prompts import (
     extract_statement_json,
 )
 from app.reminders import compute_review_status, generate_review_ics
+from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
 
 logger = logging.getLogger("portfolio_planner.main")
 
@@ -114,7 +115,7 @@ class HoldingUpdateRequest(BaseModel):
 
 
 class SnapshotCreateRequest(BaseModel):
-    as_of_date: str = Field(default_factory=lambda: date.today().isoformat())
+    as_of_date: str = ""
     source_type: str = "manual"
     reported_total_usd: float | None = None
     notes: str = ""
@@ -195,7 +196,7 @@ class StageRowsRequest(BaseModel):
     account_name: str = Field(default="Quick Paste Import", max_length=120)
     existing_account_id: str = ""
     institution: str = Field(default="", max_length=80)
-    as_of_date: str = Field(default_factory=lambda: date.today().isoformat())
+    as_of_date: str = ""
     tax_bucket: str = "taxable"
     source_label: str = Field(default="Quick Paste", max_length=120)
     holdings: list[HoldingPayload] = Field(..., min_length=1)
@@ -334,6 +335,7 @@ def _build_full_overview(
     market: MarketDataService,
     user_id: str,
     pricing_mode: str = "statement",
+    today: date | None = None,
 ) -> dict[str, Any]:
     latest = db.get_latest_snapshots_per_account(user_id)
     all_snaps = db.list_snapshots(user_id)
@@ -359,11 +361,12 @@ def _build_full_overview(
         policy=policy,
         market_cache=market_cache,
         pricing_mode=pricing_mode,
+        today=today,
     )
     overview["policy"] = policy
     overview["target_buckets"] = buckets
     overview["classifications"] = classifications
-    overview["review_status"] = compute_review_status(policy, overview["accounts"])
+    overview["review_status"] = compute_review_status(policy, overview["accounts"], today=today)
     sample_fingerprints = {
         ("Fidelity Individual Brokerage", "****4821"),
         ("Fidelity Roth IRA", "****9034"),
@@ -739,13 +742,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/portfolio/overview")
     def portfolio_overview(
+        request: Request,
         pricing_mode: str = Query(default="statement", pattern="^(statement|live)$"),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        return _build_full_overview(db, market, user["id"], pricing_mode=pricing_mode)
+        ref_today = today_in_tz(resolve_request_tz(request))
+        return _build_full_overview(db, market, user["id"], pricing_mode=pricing_mode, today=ref_today)
 
     @app.post("/api/portfolio/refresh-prices")
     async def refresh_prices(
+        request: Request,
         include_analytics: bool = Query(default=True),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
@@ -760,21 +766,26 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         )
         if symbols:
             await asyncio.to_thread(market.refresh_symbols, symbols, force=True, include_analytics=include_analytics)
-        return _build_full_overview(db, market, user["id"], pricing_mode="live")
+        ref_today = today_in_tz(resolve_request_tz(request))
+        return _build_full_overview(db, market, user["id"], pricing_mode="live", today=ref_today)
 
     @app.post("/api/portfolio/mark-reviewed")
-    def mark_reviewed(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        policy = db.update_policy(user["id"], {"last_reviewed_at": date.today().isoformat()})
-        overview = _build_full_overview(db, market, user["id"], pricing_mode="statement")
+    def mark_reviewed(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        ref_today = today_in_tz(resolve_request_tz(request))
+        policy = db.update_policy(user["id"], {"last_reviewed_at": ref_today.isoformat()})
+        overview = _build_full_overview(db, market, user["id"], pricing_mode="statement", today=ref_today)
         return {"policy": policy, "review_status": overview["review_status"]}
 
     @app.get("/api/reminders/calendar.ics")
-    def download_review_ics(user: dict[str, Any] = Depends(get_current_user)) -> Response:
+    def download_review_ics(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> Response:
+        tz = resolve_request_tz(request)
         policy = db.get_policy(user["id"])
         ics_body = generate_review_ics(
             policy=policy,
             app_origin=cfg.portfolio_origin,
             user_email=user["email"],
+            today=today_in_tz(tz),
+            tz_name=tz,
         )
         return Response(
             content=ics_body,
@@ -784,13 +795,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/export")
     def export_portfolio_data(
+        request: Request,
         format: str = Query(default="json", pattern="^(json|csv)$"),
         pricing_mode: str = Query(default="statement", pattern="^(statement|live)$"),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> Response:
         """Authenticated, strictly user-scoped data portability export (JSON or holdings CSV)."""
-        overview = _build_full_overview(db, market, user["id"], pricing_mode=pricing_mode)
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        tz = resolve_request_tz(request)
+        ref_today = today_in_tz(tz)
+        overview = _build_full_overview(db, market, user["id"], pricing_mode=pricing_mode, today=ref_today)
+        today = ref_today.isoformat()
         base_headers = {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
@@ -945,15 +959,21 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/accounts/{account_id}/snapshots")
     def create_snapshot(
+        request: Request,
         account_id: str,
         body: SnapshotCreateRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        as_of = (
+            body.as_of_date[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "")
+            else today_iso_in_tz(resolve_request_tz(request))
+        )
         try:
             snap = db.create_snapshot(
                 user["id"],
                 account_id=account_id,
-                as_of_date=body.as_of_date,
+                as_of_date=as_of,
                 holdings=[h.model_dump() for h in body.holdings],
                 source_type=body.source_type,
                 reported_total_usd=body.reported_total_usd,
@@ -1025,6 +1045,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/holdings/extract-screenshot")
     async def extract_holding_screenshot(
+        request: Request,
         file: UploadFile = File(...),
         stage: bool = Form(default=False),
         mode: str = Form(default="table"),
@@ -1129,7 +1150,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 "account_type": existing_acc["account_type"] if existing_acc else inferred_type,
                 "tax_bucket": existing_acc["tax_bucket"] if existing_acc else inferred_tb,
                 "is_auto_rebalancing": bool(existing_acc["is_auto_rebalancing"]) if existing_acc else False,
-                "as_of_date": extracted.get("as_of_date") or date.today().isoformat(),
+                "as_of_date": extracted.get("as_of_date") or today_iso_in_tz(resolve_request_tz(request)),
                 "reported_total_usd": round(sum(float(h.get("market_value_usd") or 0.0) for h in holdings), 2),
                 "holdings": holdings,
                 "include_in_import": True,
@@ -1162,6 +1183,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/imports/stage-rows")
     def stage_quick_paste_rows(
+        request: Request,
         body: StageRowsRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
@@ -1189,7 +1211,11 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         tax_bucket = existing_acc["tax_bucket"] if existing_acc else (
             body.tax_bucket if body.tax_bucket in {"taxable", "tax_deferred", "tax_free"} else inferred_tb
         )
-        as_of = body.as_of_date[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "") else date.today().isoformat()
+        as_of = (
+            body.as_of_date[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "")
+            else today_iso_in_tz(resolve_request_tz(request))
+        )
         total_val = round(sum(float(h.get("market_value_usd") or 0.0) for h in staged_holdings), 2)
 
         staged = db.create_staged_import(
@@ -1468,6 +1494,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/imports/{import_id}/commit")
     def commit_staged_import(
+        request: Request,
         import_id: str,
         body: StagedImportCommitRequest,
         user: dict[str, Any] = Depends(get_current_user),
@@ -1522,7 +1549,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             snap = db.create_snapshot(
                 user["id"],
                 account_id=target_acc["id"],
-                as_of_date=str(acct_in.get("as_of_date") or date.today().isoformat())[:10],
+                as_of_date=str(acct_in.get("as_of_date") or today_iso_in_tz(resolve_request_tz(request)))[:10],
                 holdings=holdings_in,
                 source_type=imp["source_type"],
                 source_filename=imp["filename"],
@@ -1663,10 +1690,13 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/rebalance/plans")
     def create_rebalance_plan(
-        body: RebalancePlanCreateRequest, user: dict[str, Any] = Depends(get_current_user)
+        request: Request,
+        body: RebalancePlanCreateRequest,
+        user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        today_s = today_iso_in_tz(resolve_request_tz(request))
         if body.empty:
-            title = body.title.strip() or f"{date.today().isoformat()} — Action Checklist"
+            title = body.title.strip() or f"{today_s} — Action Checklist"
             saved = db.create_rebalance_plan(
                 user["id"],
                 title=title,
@@ -1707,7 +1737,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             "tax_advantaged_only": "Tax-Advantaged Only",
             "full_tax_aware": "Full Tax-Aware",
         }
-        title = body.title.strip() or f"{date.today().isoformat()} — {mode_labels.get(body.mode, body.mode)} Rebalance"
+        title = body.title.strip() or f"{today_s} — {mode_labels.get(body.mode, body.mode)} Rebalance"
         saved = db.create_rebalance_plan(
             user["id"],
             title=title,
@@ -1768,9 +1798,13 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/rebalance/plans/{plan_id}/apply-interim")
-    def apply_plan_interim(plan_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def apply_plan_interim(
+        request: Request, plan_id: str, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
         try:
-            snaps = apply_completed_plan_as_interim_snapshots(db, user["id"], plan_id)
+            snaps = apply_completed_plan_as_interim_snapshots(
+                db, user["id"], plan_id, today=today_in_tz(resolve_request_tz(request))
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"snapshots": snaps}
@@ -1829,7 +1863,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/whatif/promote-to-plan")
     def promote_whatif_to_plan(
-        body: WhatIfPromoteRequest, user: dict[str, Any] = Depends(get_current_user)
+        request: Request, body: WhatIfPromoteRequest, user: dict[str, Any] = Depends(get_current_user)
     ) -> dict[str, Any]:
         plans = db.list_rebalance_plans(user["id"])
         target_plan = None
@@ -1840,7 +1874,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         if not target_plan:
             target_plan = db.create_rebalance_plan(
                 user["id"],
-                title=f"{date.today().isoformat()} — Action Checklist",
+                title=f"{today_iso_in_tz(resolve_request_tz(request))} — Action Checklist",
                 mode="full_tax_aware",
                 new_cash_usd=body.trade_usd if body.funding_source == "new_cash" else 0.0,
                 min_trade_usd=250.0,
@@ -2212,7 +2246,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         return StreamingResponse(_event_gen(), media_type="text/event-stream")
 
     @app.post("/api/chat/proposals/{proposal_id}/apply")
-    def apply_chat_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def apply_chat_proposal(
+        request: Request, proposal_id: str, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
         prop = db.get_chat_proposal(user["id"], proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
@@ -2263,7 +2299,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             if not plan:
                 plan = db.create_rebalance_plan(
                     user["id"],
-                    title=f"{date.today().isoformat()} — Advisor Action Checklist",
+                    title=f"{today_iso_in_tz(resolve_request_tz(request))} — Advisor Action Checklist",
                     mode="full_tax_aware",
                     new_cash_usd=0.0,
                     min_trade_usd=250.0,

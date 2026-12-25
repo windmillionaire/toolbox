@@ -86,12 +86,48 @@ function isTypingTarget(el) {
 
 const $ = (id) => document.getElementById(id);
 
+function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+  } catch {
+    /* ignore cookie restrictions */
+  }
+  return tz;
+}
+
+function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
 function localIsoDate() {
+  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.plainDateISO) {
+    try {
+      return globalThis.Temporal.Now.plainDateISO().toString();
+    } catch {
+      /* fall through */
+    }
+  }
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function activeTodayIso() {
+  return state.dashboard?.today || localIsoDate();
 }
 
 function localIsoDatetime() {
@@ -1160,8 +1196,8 @@ function parseInterventionQuickFill(rawText) {
 async function apiJson(url, opts = {}) {
   const resp = await fetch(url, {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
+    headers: tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) }),
   });
   if (resp.status === 401) {
     showAuthGate();
@@ -1313,8 +1349,34 @@ function initSuiteSwitcherFallbacks() {
   });
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = $("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      /* ignore */
+    }
+  }
+  pop.classList.remove(":popover-open");
   const btn = $("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = $("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+  const btn = $("suite-switcher-btn");
+  const appsSection = $("suite-apps-section");
   const list = $("suite-app-list");
   const footer = $("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -1324,12 +1386,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -1381,6 +1447,7 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
@@ -1456,6 +1523,8 @@ async function flushOfflineQueue(silent = false) {
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
 function showAuthGate(errMsg = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   state.user = null;
   state.suite = null;
   $("auth-view").hidden = false;
@@ -1523,8 +1592,9 @@ function initGoogleSignIn() {
 }
 
 async function checkAuthAndBoot() {
+  syncTimezoneCookie();
   try {
-    const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
+    const resp = await fetch("/api/auth/me", { credentials: "same-origin", headers: tzHeaders() });
     if (!resp.ok) throw new Error("offline");
     const data = await resp.json();
     state.config = data.config || {};
@@ -1544,6 +1614,8 @@ async function checkAuthAndBoot() {
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
     setText("user-pill", "Offline Capture");
+    updateSuiteAccountUser("Offline Capture");
+    renderSuiteSwitcher(null, { allowMobileMenu: true });
     setText("omni-status", "Server unreachable/asleep — entries & screenshots will queue locally on this device.");
     await refreshOfflineQueueBanner();
   }
@@ -1568,6 +1640,7 @@ async function bootstrapAuthenticated() {
   if (state.user) {
     const label = state.user.email || state.user.name || "Signed in";
     setText("user-pill", `${label} (${state.user.role || "member"})`);
+    updateSuiteAccountUser(label);
   }
   await refreshOfflineQueueBanner();
   await flushOfflineQueue(true);
@@ -4570,7 +4643,25 @@ function renderMedsLabsProfile(prof) {
         ? (Number(prof.height_in) * CM_PER_IN).toFixed(1)
         : prof.height_in
       : "";
-  $("prof-tz").value = prof.timezone || "America/Chicago";
+  const pinnedTz = (prof.timezone || "").trim();
+  const deviceTz = detectClientTimezone();
+  $("prof-tz").value = pinnedTz;
+  $("prof-tz").placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
+  const tzHint = $("prof-tz-hint");
+  if (tzHint) {
+    if (!pinnedTz) {
+      tzHint.textContent = deviceTz
+        ? `Following device timezone automatically (${deviceTz}).`
+        : "Following device timezone automatically.";
+      tzHint.className = "muted";
+    } else if (deviceTz && pinnedTz !== deviceTz) {
+      tzHint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
+      tzHint.className = "text-warm";
+    } else {
+      tzHint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
+      tzHint.className = "muted";
+    }
+  }
   $("prof-target-weight").value =
     prof.target_weight_lb != null
       ? units === "metric"
@@ -4602,7 +4693,7 @@ async function toggleInterventionOnDate(id, localDate, status) {
 }
 
 async function toggleInterventionToday(id, status) {
-  await toggleInterventionOnDate(id, localIsoDate(), status);
+  await toggleInterventionOnDate(id, activeTodayIso(), status);
 }
 
 function formatFileSize(bytes) {
@@ -4805,7 +4896,12 @@ async function handleOmniSubmit(e) {
     if (fileObj) {
       fd.append("file", fileObj, fileObj.name || "screenshot.png");
     }
-    const resp = await fetch("/api/omni-log", { method: "POST", body: fd, credentials: "same-origin" });
+    const resp = await fetch("/api/omni-log", {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+      headers: tzHeaders(),
+    });
     if (resp.status === 401) {
       showAuthGate();
       $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
@@ -4965,7 +5061,12 @@ async function extractMedFromPhoto(file) {
     fd.append("file", file, file.name || "bottle.png");
     const extraTxt = $("mf-quickfill")?.value.trim() || "";
     if (extraTxt) fd.append("text", extraTxt);
-    const resp = await fetch("/api/meds/extract", { method: "POST", body: fd, credentials: "same-origin" });
+    const resp = await fetch("/api/meds/extract", {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+      headers: tzHeaders(),
+    });
     if (resp.status === 401) {
       showAuthGate();
       $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
@@ -5218,6 +5319,7 @@ async function downloadExport(format) {
   try {
     const resp = await fetch(`/api/export?format=${encodeURIComponent(format)}`, {
       credentials: "same-origin",
+      headers: tzHeaders(),
     });
     if (resp.status === 401) {
       showAuthGate();
@@ -5889,7 +5991,11 @@ function renderAdvisorMessages() {
 }
 
 async function streamSse(url, opts, onEvent) {
-  const resp = await fetch(url, { credentials: "same-origin", ...opts });
+  const resp = await fetch(url, {
+    credentials: "same-origin",
+    ...opts,
+    headers: tzHeaders(opts?.headers || {}),
+  });
   if (!resp.ok || !resp.body) {
     const errBody = await resp.json().catch(() => ({}));
     throw new Error(errBody.detail || `Stream failed (${resp.status})`);
@@ -6166,6 +6272,7 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = $("workspace-layout");
   const resizer = $("advisor-resizer");
   const toggleBtn = $("toggle-advisor-btn");
+  const menuAdvisorBtn = $("suite-advisor-btn");
   const scrim = $("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -6216,6 +6323,7 @@ function wireAdvisorSplitPane(appPrefix) {
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
     syncScrim(next);
     if (persist && !isMobile()) {
       try {
@@ -6317,6 +6425,10 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setOpen(layout.classList.contains("advisor-collapsed"));
   });
+  menuAdvisorBtn?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    setOpen(layout.classList.contains("advisor-collapsed"));
+  });
   scrim?.addEventListener("click", () => setOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -6329,7 +6441,8 @@ function wireAdvisorSplitPane(appPrefix) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setOpen(false, { persist: false });
-      toggleBtn?.focus();
+      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : $("suite-switcher-btn");
+      returnFocusEl?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -6373,7 +6486,8 @@ function wireEvents() {
     }
   });
 
-  $("logout-btn").addEventListener("click", async () => {
+  const handleLogout = async () => {
+    closeSuiteSwitcherPopover();
     await flushPendingDeletesNow();
     try {
       await apiJson("/api/auth/logout", { method: "POST" });
@@ -6383,12 +6497,15 @@ function wireEvents() {
     if (navigator.serviceWorker?.controller) {
       navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
     }
+    state.user = null;
     state.suite = null;
-    renderSuiteSwitcher(null);
+    renderSuiteSwitcher(null, { allowMobileMenu: false });
     showAuthGate();
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     initGoogleSignIn();
-  });
+  };
+  $("logout-btn").addEventListener("click", handleLogout);
+  $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   $("days-select").addEventListener("change", (e) => {
     const val = Number(e.target.value) || 30;
@@ -6960,7 +7077,12 @@ function wireEvents() {
       fd.append("occurred_at", localIsoDatetime());
       fd.append("keep_lab_file", "true");
       fd.append("file", file, file.name);
-      const resp = await fetch("/api/omni-log", { method: "POST", body: fd, credentials: "same-origin" });
+      const resp = await fetch("/api/omni-log", {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+      headers: tzHeaders(),
+    });
       if (resp.status === 401) {
         showAuthGate();
         $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
@@ -7039,16 +7161,21 @@ function wireEvents() {
     setProfileDirty(true);
   });
   $("detect-tz-btn")?.addEventListener("click", () => {
-    try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (tz) {
-        $("prof-tz").value = tz;
-        setProfileDirty(true);
-        showToast(`Detected timezone: ${tz}`, { tone: "info" });
-      }
-    } catch {
+    const tz = detectClientTimezone();
+    if (tz) {
+      $("prof-tz").value = tz;
+      setProfileDirty(true);
+      showToast(`Pinned timezone to ${tz}`, { tone: "info" });
+    } else {
       showToast("Could not detect browser timezone", { tone: "warm" });
     }
+  });
+  $("auto-tz-btn")?.addEventListener("click", () => {
+    $("prof-tz").value = "";
+    const tz = detectClientTimezone();
+    $("prof-tz").placeholder = tz ? `Auto (${tz})` : "Auto (device timezone)";
+    setProfileDirty(true);
+    showToast(tz ? `Timezone set to Auto (${tz})` : "Timezone set to Auto (device)", { tone: "info" });
   });
   $("export-json-btn")?.addEventListener("click", () => downloadExport("json"));
   $("export-csv-btn")?.addEventListener("click", () => downloadExport("csv"));
@@ -7075,7 +7202,7 @@ function wireEvents() {
           sex: $("prof-sex").value.trim(),
           height_in: heightIn,
           units,
-          timezone: $("prof-tz").value.trim() || "America/Chicago",
+          timezone: $("prof-tz").value.trim(),
           target_weight_lb: targetWeightLb,
           target_sleep_hours: numOrNull("prof-target-sleep"),
           target_bp_sys: numOrNull("prof-target-bp"),
@@ -7306,6 +7433,25 @@ function wireEvents() {
     ),
   );
 }
+
+let _lastSeenLocalDate = localIsoDate();
+let _lastSeenTz = detectClientTimezone();
+
+function handleLifecycleRollover() {
+  if (document.visibilityState && document.visibilityState !== "visible") return;
+  const nowTz = syncTimezoneCookie();
+  const nowDate = localIsoDate();
+  if (nowTz !== _lastSeenTz || nowDate !== _lastSeenLocalDate) {
+    _lastSeenTz = nowTz;
+    _lastSeenLocalDate = nowDate;
+    if (state.user) {
+      loadAllData().catch(() => {});
+    }
+  }
+}
+
+document.addEventListener("visibilitychange", handleLifecycleRollover);
+window.addEventListener("pageshow", handleLifecycleRollover);
 
 registerServiceWorker();
 wireEvents();

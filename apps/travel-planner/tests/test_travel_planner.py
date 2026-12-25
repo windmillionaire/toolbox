@@ -1703,10 +1703,10 @@ def test_t7_ics_export_includes_locked_flights_and_transit(tmp_path: Path) -> No
     assert "Confirmation: ANA99X" in body
     assert "https://ana.example.com/booking" in body
 
-    # Train exported with mode-aware Train: summary and same-day times
+    # Train exported with mode-aware Train: summary and destination TZID times (Asia/Tokyo)
     assert f"UID:transit-{train_dec['id']}@travel-planner" in body
-    assert "DTSTART:20261113T093000" in body
-    assert "DTEND:20261113T114500" in body
+    assert "DTSTART;TZID=Asia/Tokyo:20261113T093000" in body
+    assert "DTEND;TZID=Asia/Tokyo:20261113T114500" in body
     assert "SUMMARY:Train: Nozomi Shinkansen Tokyo -> Kyoto" in body
     assert "LOCATION:Tokyo Station -> Kyoto Station" in body
     assert "Confirmation: JR-772" in body
@@ -1825,19 +1825,19 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v10
+    # Verify static cache-busters & sw.js v13
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v10" in sw_text
-    assert "/static/travel_utils.js?v=10" in sw_text
-    assert not re.search(r"\?v=[1-9]\b", sw_text)
+    assert "travel-plan-shell-v13" in sw_text
+    assert "/static/travel_utils.js?v=13" in sw_text
+    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=10" in index_html
-    assert "/static/app.js?v=10" in index_html
-    assert not re.search(r"\?v=[1-9]\b", index_html)
+    assert "/static/styles.css?v=13" in index_html
+    assert "/static/app.js?v=13" in index_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", index_html)
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=10" in plan_html
-    assert "/static/plan.js?v=10" in plan_html
-    assert not re.search(r"\?v=[1-9]\b", plan_html)
+    assert "/static/plan.css?v=13" in plan_html
+    assert "/static/plan.js?v=13" in plan_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1954,14 +1954,14 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert 'zone.closest("[hidden]")' in app_js
     assert 'zone?.closest("details")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..9) across all static HTML/JS files
+    # 4. Zero stale cache-busters (?v=1..11) across all static HTML/JS files
     for static_file in sorted(static_dir.iterdir()):
         if static_file.suffix not in {".html", ".js"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=[1-9]\b", text)
+        stale = re.findall(r"\?v=(?:[1-9]|1[0-2])\b", text)
         assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v10" in (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "travel-plan-shell-v13" in (static_dir / "sw.js").read_text(encoding="utf-8")
 
 
 def test_helium_decision_prefill_endpoint_and_normalization(tmp_path: Path) -> None:
@@ -2110,7 +2110,9 @@ def test_badge_optical_centering_and_google_maps_default_links() -> None:
 
     # 1. Text-only Editorial Badges render as inline-block under @supports (text-box) so cap/alphabetic trim applies
     assert ".tag-chip:not(:has(*))" in styles_css
+    assert ".meta-row .tag-chip" in styles_css
     assert ".chip:not(:has(*))" in plan_css
+    assert ".meta-chips .chip" in plan_css
     assert "padding-block: 0.3125rem;" in styles_css
     assert "padding-block: 0.3125rem;" in plan_css
 
@@ -2130,3 +2132,113 @@ def test_badge_optical_centering_and_google_maps_default_links() -> None:
     assert '"Apple Maps ↗"' not in plan_js
     assert "includeDirections: isToday" in plan_js
     assert "if (cleanAddr)" in travel_utils_js
+
+
+def test_destination_timezones_ics_tzid_and_viewer_prompt(tmp_path: Path, monkeypatch) -> None:
+    """Leg destination timezone auto-inference, .ics TZID & dual-TZID flight blocks, and viewer date in chat."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    cfg = _make_settings(tmp_path)
+    runner = FakeRunner()
+    app = create_travel_app(cfg, runner=runner)
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Barcelona 2027", "home_origin": "SFO"},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # Creating a Barcelona leg auto-infers Europe/Madrid; invalid IANA timezone is rejected with 400
+    bad_leg = admin.post(
+        f"/api/trips/{tid}/legs",
+        headers=CSRF_HEADERS,
+        json={"name": "Barcelona", "country": "Spain", "timezone": "Not/A_Zone"},
+    )
+    assert bad_leg.status_code == 400
+
+    leg_res = admin.post(
+        f"/api/trips/{tid}/legs",
+        headers=CSRF_HEADERS,
+        json={
+            "name": "Barcelona",
+            "country": "Spain",
+            "start_date": "2027-07-10",
+            "end_date": "2027-07-12",
+            "nights": 2,
+        },
+    )
+    assert leg_res.status_code == 200
+    leg = leg_res.json()["leg"]
+    assert leg["timezone"] == "Europe/Madrid"
+
+    # Add a timed dinner in Barcelona and a cross-timezone flight SFO -> BCN
+    item_res = admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Dinner at El Nacional",
+            "day_date": "2027-07-11",
+            "time_slot": "dinner",
+            "start_time": "20:00",
+            "end_time": "22:00",
+            "leg_id": leg["id"],
+        },
+    )
+    assert item_res.status_code == 200
+
+    flt_res = admin.post(
+        f"/api/trips/{tid}/decisions",
+        headers=CSRF_HEADERS,
+        json={
+            "stage": "flights",
+            "title": "IB 2622 SFO → BCN",
+            "summary": "Nonstop overnight",
+            "booking_status": "booked",
+            "details": {
+                "mode": "flight",
+                "date": "2027-07-09",
+                "depart_time": "17:00",
+                "arrive_time": "13:15 (+1)",
+                "depart_tz": "America/Los_Angeles",
+                "arrive_tz": "Europe/Madrid",
+                "duration": "11h 15m",
+            },
+        },
+    )
+    assert flt_res.status_code == 200
+
+    # Plan payload includes leg_timezone on expanded days
+    plan = admin.get(f"/api/trips/{tid}/plan").json()
+    day2 = next(d for d in plan["days"] if d["day_date"] == "2027-07-11")
+    assert day2["leg_timezone"] == "Europe/Madrid"
+
+    # .ics export emits TZID=Europe/Madrid for destination dinner AND dual-TZID for SFO -> BCN flight
+    ics_resp = admin.get(f"/api/trips/{tid}/export.ics")
+    assert ics_resp.status_code == 200
+    ics_text = ics_resp.text
+    assert "DTSTART;TZID=Europe/Madrid:20270711T200000" in ics_text
+    assert "DTEND;TZID=Europe/Madrid:20270711T220000" in ics_text
+    assert "DTSTART;TZID=America/Los_Angeles:20270709T170000" in ics_text
+    assert "DTEND;TZID=Europe/Madrid:20270710T131500" in ics_text
+
+    # Chat turn carries viewer's local date (Dec 24 PST, not Dec 25 UTC) into AI prompt
+    turn_resp = admin.post(
+        f"/api/trips/{tid}/turns",
+        headers={**CSRF_HEADERS, "X-Timezone": "America/Los_Angeles"},
+        json={"prompt": "When should we book Sagrada Familia tickets?"},
+    )
+    assert turn_resp.status_code == 200
+    assert "Current Date: 2026-12-24 (America/Los_Angeles)" in runner.calls[-1]["prompt"]
+

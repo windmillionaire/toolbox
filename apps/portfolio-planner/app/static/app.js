@@ -7,8 +7,8 @@ import {
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=10";
-import { renderMarkdown } from "./markdown.js?v=10";
+} from "./charts.js?v=11";
+import { renderMarkdown } from "./markdown.js?v=11";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 
@@ -324,11 +324,72 @@ function writeHashState(nextState, { replace = true } = {}) {
   }
 }
 
+function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+  } catch {
+    // ignore cookie restrictions
+  }
+  return tz;
+}
+
+function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
+function localPlainDateIso() {
+  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.plainDateISO) {
+    try {
+      return globalThis.Temporal.Now.plainDateISO().toString();
+    } catch {
+      // fall through
+    }
+  }
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function diffPlainDaysFromToday(isoDate) {
+  const s = String(isoDate || "").trim().slice(0, 10);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const todayIso = localPlainDateIso();
+  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.PlainDate) {
+    try {
+      return globalThis.Temporal.PlainDate.from(todayIso).until(
+        globalThis.Temporal.PlainDate.from(s),
+        { largestUnit: "day" },
+      ).days;
+    } catch {
+      // fall through
+    }
+  }
+  const tm = todayIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!tm) return null;
+  const startMs = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  const endMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Math.round((endMs - startMs) / 86400000);
+}
+
 async function api(path, options = {}) {
   const opts = { credentials: "same-origin", ...options };
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== "string") {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers = tzHeaders({ "Content-Type": "application/json", ...(opts.headers || {}) });
     opts.body = JSON.stringify(opts.body);
+  } else {
+    opts.headers = tzHeaders(opts.headers || {});
   }
   const resp = await fetch(path, opts);
   if (resp.status === 401 && path !== "/api/me") {
@@ -625,8 +686,34 @@ function initSuiteSwitcherFallbacks() {
   );
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = document.getElementById("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      /* ignore */
+    }
+  }
+  pop.classList.remove(":popover-open");
   const btn = document.getElementById("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = document.getElementById("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+  const btn = document.getElementById("suite-switcher-btn");
+  const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
   const footer = document.getElementById("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -636,12 +723,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -693,10 +784,13 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
 function showAuthView(errorMsg = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   state.user = null;
   state.suite = null;
   state.rebalancePlans = [];
@@ -707,7 +801,10 @@ function showAuthView(errorMsg = "") {
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   const switcherBtn = $("suite-switcher-btn");
-  if (switcherBtn) switcherBtn.hidden = true;
+  if (switcherBtn) {
+    switcherBtn.hidden = true;
+    switcherBtn.classList.remove("suite-switcher-mobile-only");
+  }
   const errEl = $("auth-error");
   if (errorMsg) {
     errEl.textContent = errorMsg;
@@ -883,6 +980,7 @@ async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
   $("user-pill").textContent = state.user.email;
+  updateSuiteAccountUser(state.user.email);
   renderSuiteSwitcher(state.suite);
   await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
   if (state.activeTab === "whatif" && !state.whatifResult && state.overview?.accounts.length) {
@@ -939,12 +1037,16 @@ function wireTopbarAndTabs() {
     }
   });
 
-  $("logout-btn").addEventListener("click", async () => {
+  const handleLogout = async () => {
+    closeSuiteSwitcherPopover();
     await api("/api/auth/logout", { method: "POST" });
     state.user = null;
     state.suite = null;
+    renderSuiteSwitcher(null, { allowMobileMenu: false });
     showAuthView();
-  });
+  };
+  $("logout-btn").addEventListener("click", handleLogout);
+  $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   const tabs = Array.from(document.querySelectorAll('.tabs-bar [role="tab"]'));
   tabs.forEach((tab, idx) => {
@@ -1061,6 +1163,7 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
+  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -1111,6 +1214,7 @@ function wireAdvisorSplitPane(appPrefix) {
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
     syncScrim(next);
     if (persist && !isMobile()) {
       try {
@@ -1212,6 +1316,10 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setOpen(layout.classList.contains("advisor-collapsed"));
   });
+  menuAdvisorBtn?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    setOpen(layout.classList.contains("advisor-collapsed"));
+  });
   scrim?.addEventListener("click", () => setOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -1224,7 +1332,8 @@ function wireAdvisorSplitPane(appPrefix) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setOpen(false, { persist: false });
-      toggleBtn?.focus();
+      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : document.getElementById("suite-switcher-btn");
+      returnFocusEl?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -2375,12 +2484,10 @@ function renderFixedIncomeCard(ov) {
     void loadTreasuryCurve(false);
   }
 
-  const todayMs = new Date().setHours(0, 0, 0, 0);
   const datedBonds = fiHoldings
     .filter((h) => Boolean(h.maturity_date))
     .map((h) => {
-      const matMs = new Date(`${h.maturity_date}T00:00:00`).getTime();
-      const daysLeft = Number.isFinite(matMs) ? Math.round((matMs - todayMs) / 86400000) : null;
+      const daysLeft = diffPlainDaysFromToday(h.maturity_date);
       return {
         ...h,
         daysLeft,
@@ -7968,7 +8075,7 @@ async function sendAdvisorMessage(message) {
     const resp = await fetch("/api/chat/stream", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: tzHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         message,
         thread_id: state.activeThreadId || "",
@@ -8081,4 +8188,8 @@ async function sendAdvisorMessage(message) {
   }
 }
 
+syncTimezoneCookie();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncTimezoneCookie();
+});
 bootstrap();

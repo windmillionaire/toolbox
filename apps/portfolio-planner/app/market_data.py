@@ -8,13 +8,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import numpy as np
 
 from app.db import Database, utc_now
 from app.privacy import is_cusip_symbol
+from app.tz import today_in_tz
+
+US_MARKET_TZ = "America/New_York"
 
 logger = logging.getLogger("portfolio_planner.market_data")
 
@@ -290,7 +293,7 @@ class MarketDataService:
             ):
                 return dict(self._treasury_cache)
 
-        today = date.today()
+        today = today_in_tz(US_MARKET_TZ)
         prev_month_date = today.replace(day=1) - timedelta(days=1)
         months_to_try = [today.strftime("%Y%m"), prev_month_date.strftime("%Y%m")]
 
@@ -399,7 +402,7 @@ class MarketDataService:
 
         # Fetch 3-year weekly adjusted closes (or recent 10d daily close if we only need an EOD quote for a mutual fund)
         if need_meta or quote_price is None:
-            start = (date.today() - timedelta(days=1110 if need_meta else 14)).isoformat()
+            start = (today_in_tz(US_MARKET_TZ) - timedelta(days=1110 if need_meta else 14)).isoformat()
             params: dict[str, str] = {"startDate": start}
             if need_meta:
                 params["resampleFreq"] = "weekly"

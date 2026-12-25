@@ -466,3 +466,36 @@ def test_cross_account_electronic_withdrawal_auto_matches_chase_and_cc(tmp_path:
     assert any("Chase Personal Checking" in t["memo"] for t in sw_txs)
     assert any("Chase Sapphire" in t["memo"] for t in sw_txs)
 
+
+def test_timezone_awareness_on_overview_receipt_and_export(tmp_path: Path, monkeypatch) -> None:
+    """At 01:30 UTC Dec 25, America/Los_Angeles clients get Dec 24 for overview anchor, receipt prompt, and export."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+    from app.extractor import _build_receipt_prompt
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    cfg = _make_settings(tmp_path)
+    app = create_spending_app(cfg)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    ov = client.get("/api/overview", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert ov["date_to"] == "2026-12-24"
+
+    client.cookies.set("toolbox_tz", "America/Los_Angeles")
+    exp = client.get("/api/export?format=json")
+    assert exp.status_code == 200
+    assert "spending-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+    prompt = _build_receipt_prompt([], today_iso="2026-12-24")
+    assert "Today's date: 2026-12-24" in prompt
+
+

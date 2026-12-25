@@ -52,6 +52,7 @@ from app.templates import (
     snapshot_artifact_mtimes,
     sync_workspace_artifacts_to_db,
 )
+from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from app.uploads import UploadError, save_upload
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
@@ -90,6 +91,7 @@ class LegInput(BaseModel):
     nights: int = 0
     lat: float | None = None
     lng: float | None = None
+    timezone: str = ""
     notes: str = ""
 
 
@@ -103,6 +105,7 @@ class LegUpdateRequest(BaseModel):
     nights: int | None = None
     lat: float | None = None
     lng: float | None = None
+    timezone: str | None = None
     notes: str | None = None
 
 
@@ -792,6 +795,8 @@ def create_travel_app(
         admin: dict[str, Any] = Depends(require_admin),
     ) -> dict[str, Any]:
         require_trip(trip_id, admin)
+        if body.timezone.strip() and not validate_tz(body.timezone):
+            raise HTTPException(status_code=400, detail=f"Invalid IANA timezone: {body.timezone!r}")
         leg = db.create_leg(trip_id, **body.model_dump())
         bundle = _schedule_bundle(trip_id)
         event_hub.publish(trip_id, "schedule_updated", bundle)
@@ -805,6 +810,8 @@ def create_travel_app(
         admin: dict[str, Any] = Depends(require_admin),
     ) -> dict[str, Any]:
         require_trip(trip_id, admin)
+        if body.timezone is not None and body.timezone.strip() and not validate_tz(body.timezone):
+            raise HTTPException(status_code=400, detail=f"Invalid IANA timezone: {body.timezone!r}")
         leg = db.update_leg(trip_id, leg_id, **body.model_dump(exclude_none=True))
         if not leg:
             raise HTTPException(status_code=404, detail="Leg not found.")
@@ -2043,6 +2050,7 @@ def create_travel_app(
 
     @app.post("/api/trips/{trip_id}/turns", dependencies=[Depends(require_csrf)])
     async def create_turn_stream(
+        request: Request,
         trip_id: str,
         body: TurnCreateRequest,
         user: dict[str, Any] = Depends(current_user),
@@ -2066,6 +2074,7 @@ def create_travel_app(
         session = db.get_agent_session(trip_id, user["id"])
         last_seq = session["last_synced_seq"] if session else 0
         intervening = db.turns_after_seq(trip_id, last_seq)
+        viewer_tz = resolve_request_tz(request)
 
         effective_prompt = build_turn_prompt(
             speaker_name=user["name"],
@@ -2076,6 +2085,8 @@ def create_travel_app(
             viewing_context=body.viewing_context,
             intervening_turns=intervening,
             is_first_for_speaker=session is None,
+            viewer_date=today_iso_in_tz(viewer_tz),
+            viewer_tz=viewer_tz,
         )
 
         return _stream_trip_turn(
@@ -2091,6 +2102,7 @@ def create_travel_app(
 
     @app.post("/api/trips/{trip_id}/artifacts/generate", dependencies=[Depends(require_csrf)])
     async def generate_artifact_stream(
+        request: Request,
         trip_id: str,
         body: ArtifactGenerateRequest,
         user: dict[str, Any] = Depends(current_user),
@@ -2139,6 +2151,7 @@ def create_travel_app(
         session = db.get_agent_session(trip_id, user["id"])
         last_seq = session["last_synced_seq"] if session else 0
         intervening = db.turns_after_seq(trip_id, last_seq)
+        viewer_tz = resolve_request_tz(request)
 
         effective_prompt = build_turn_prompt(
             speaker_name=user["name"],
@@ -2148,6 +2161,8 @@ def create_travel_app(
             attachments=[],
             intervening_turns=intervening,
             is_first_for_speaker=session is None,
+            viewer_date=today_iso_in_tz(viewer_tz),
+            viewer_tz=viewer_tz,
         )
 
         workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")

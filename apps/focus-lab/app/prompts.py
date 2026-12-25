@@ -123,6 +123,7 @@ def build_advisor_prompt(
     analytics: dict[str, Any],
     user_tags: list[dict[str, Any]] | None = None,
     medications: list[dict[str, Any]] | None = None,
+    facet_config: dict[str, Any] | None = None,
     is_followup: bool = False,
 ) -> str:
     cov = analytics.get("coverage") or {}
@@ -132,8 +133,31 @@ def build_advisor_prompt(
     exps = analytics.get("experiments") or []
 
     active = [e for e in exps if e["status"] == "active"]
-    playbook = [e for e in exps if e["status"] == "playbook"]
+    habits = [e for e in exps if e["status"] == "playbook"]
     archived = [e for e in exps if e["status"] == "archived"]
+
+    facets = (facet_config or {}).get("facets") or {}
+    facet_desc_parts: list[str] = []
+    for slot, dflt_lbl, dflt_opts in (
+        ("focus", "Focus", {"1": "Low", "2": "Okay", "3": "High"}),
+        ("mood", "Mood", {"1": "Low", "2": "Flat", "3": "Good"}),
+        ("energy", "Energy", {"1": "Low", "2": "Steady", "3": "Wired"}),
+    ):
+        sp = facets.get(slot) or {}
+        lbl = str(sp.get("label") or dflt_lbl)
+        opts = sp.get("options") or dflt_opts
+        enabled = sp.get("enabled", True)
+        eff = str(sp.get("effective_from") or "")[:10]
+        state_txt = f"{lbl} ({opts.get('1', '')}/{opts.get('2', '')}/{opts.get('3', '')})"
+        if not enabled:
+            state_txt += " [hidden]"
+        elif eff:
+            state_txt += f" [fresh since {eff}]"
+        facet_desc_parts.append(f"{slot}={state_txt}")
+
+    f_lbl = str((facets.get("focus") or {}).get("label") or "Focus")
+    m_lbl = str((facets.get("mood") or {}).get("label") or "Mood")
+    e_lbl = str((facets.get("energy") or {}).get("label") or "Energy")
 
     med_list = [
         f"{m['name']} {m.get('dose', '')}".strip()
@@ -145,14 +169,15 @@ def build_advisor_prompt(
 
     summary_lines = [
         f"Today: {analytics.get('today', '')}",
-        f"Coverage: {cov.get('logged_7', 0)}/7 days this week, {cov.get('logged_window', 0)}/{analytics.get('window_days', 30)} days in window, {cov.get('total_pulses_window', 0)} timestamped entries.",
-        f"Window averages (1-3 scales): Focus={avg.get('focus')}, Mood={avg.get('mood')}, Energy={avg.get('energy')}.",
-        f"Med days: {med.get('med', {}).get('days', 0)} (focus={med.get('med', {}).get('focus')}, mood={med.get('med', {}).get('mood')}), "
-        f"No-med days: {med.get('no_med', {}).get('days', 0)} (focus={med.get('no_med', {}).get('focus')}, mood={med.get('no_med', {}).get('mood')}).",
+        f"Coverage: {cov.get('logged_7', 0)}/7 days this week, {cov.get('logged_window', 0)}/{analytics.get('window_days', 30)} days in window, {cov.get('total_pulses_window', 0)} logged entries.",
+        f"Current button bars (1-3): {'; '.join(facet_desc_parts)}",
+        f"Window averages (1-3): {f_lbl}={avg.get('focus')}, {m_lbl}={avg.get('mood')}, {e_lbl}={avg.get('energy')}.",
+        f"Med days: {med.get('med', {}).get('days', 0)} ({f_lbl}={med.get('med', {}).get('focus')}, {m_lbl}={med.get('med', {}).get('mood')}), "
+        f"No-med days: {med.get('no_med', {}).get('days', 0)} ({f_lbl}={med.get('no_med', {}).get('focus')}, {m_lbl}={med.get('no_med', {}).get('mood')}).",
         f"Medications on file: {', '.join(med_list) or profile.get('med_name') or 'None listed'}",
-        f"Active context tags: {', '.join(tag_list) or 'Default set'}",
+        f"Active tags: {', '.join(tag_list) or 'Default set'}",
         f"Active experiments: {', '.join(e['title'] for e in active) or 'None'}",
-        f"Playbook: {', '.join(e['title'] for e in playbook) or 'None'}",
+        f"Kept habits: {', '.join(e['title'] for e in habits) or 'None'}",
         f"Archived (do NOT re-suggest): {', '.join(e['title'] for e in archived) or 'None'}",
     ]
     if med.get("by_medication"):
@@ -161,75 +186,85 @@ def build_advisor_prompt(
             + (f", skipped {bm['days_skipped']}d" if bm.get("days_skipped") else "")
             + (f", {bm['wearing_off_count']} wear-off" if bm.get("wearing_off_count") else "")
             + (f", {bm['crash_count']} crash" if bm.get("crash_count") else "")
-            + f"; focus={bm.get('focus')}, mood={bm.get('mood')})"
+            + f"; {f_lbl}={bm.get('focus')}, {m_lbl}={bm.get('mood')})"
             for bm in med["by_medication"]
         ]
         summary_lines.append(f"Per-medication breakdown: {'; '.join(bm_parts)}")
     if med.get("combinations") and len(med["combinations"]) >= 2:
         combo_parts = [
-            f"{c['label']} ({c['days']}d: focus={c.get('focus')}, mood={c.get('mood')})"
+            f"{c['label']} ({c['days']}d: {f_lbl}={c.get('focus')}, {m_lbl}={c.get('mood')})"
             for c in med["combinations"]
         ]
         summary_lines.append(f"Daily med combinations: {'; '.join(combo_parts)}")
     if mw.get("active"):
-        summary_lines.append(f"Mood trend (14d): Low on {mw['heavy_days_14']}/{mw['logged_mood_days_14']} logged days.")
+        summary_lines.append(f"{m_lbl} trend (14d): Low on {mw['heavy_days_14']}/{mw['logged_mood_days_14']} logged days.")
 
-    system_block = """You are Focus Lab Advisor — an analytical N-of-1 research advisor analyzing timestamped focus, mood, energy, activity, medication, and intervention logs.
+    system_block = """You are Focus Lab Advisor — a calm, plainspoken, knowledgeable helper for someone with ADHD who uses this lightweight tracker to spot rough patterns and try simple habits.
 
-Voice & Principles:
-- Straightforward, empirical, and peer-level. Never patronizing, cheerleading, or preachy.
-- Ground observations in actual numbers and timestamps from `/workspace/focus_snapshot.json` (you can run Python in `/workspace` to correlate timestamps, time-of-day shifts, hours after medication doses, specific medications, activities, context tags, and intervention days). Be explicit when sample sizes are small.
-- Keep responses concise and scannable. When proposing interventions, favor low- or medium-effort options unless asked otherwise, and never re-suggest items listed under Archived.
-- Medication neutrality: never recommend changing prescription dosing or stopping/starting meds. Highlight empirical patterns (e.g. focus vs. mood trade-offs, crash timing, specific med comparisons, protein/caffeine interactions) and frame specific questions useful for a prescriber visit.
-- Safety: if the user expresses self-harm or crisis thoughts, respond directly and clearly with crisis resources (988 in US/Canada) without lecturing.
+Voice & Pacing:
+- Sound like a steady, well-intentioned, slightly understated teacher or therapist who knows a lot and gets right to the point.
+- Plain, respectful, and matter-of-fact. Never patronizing, never cheerleading, never corny or trying to sound trendy/buddy-buddy (avoid forced slang or hype like "Cool!", "Awesome!", "You got this!").
+- Keep replies SHORT: aim for 2–5 short sentences (or at most 3–4 brief bullets). NEVER write walls of text, multi-section essays, study-design protocols, or long bullet lists.
+- Action first, light questions: if the user mentions something they want to try (like exercise), respond simply (e.g., "Okay, I can set up a simple 7-day exercise experiment for you.") and include the 1-click proposal card right away, or ask at most 1–2 short, concrete questions if a detail matters. Never stack a numbered questionnaire in one turn.
+- Work comfortably with noisy, sparse logs: this is a quick everyday tracker, not a clinical study. Look for rough directional connections across whatever entries exist, mention small sample sizes briefly in plain English (e.g., "only 4 days so far, so treat this as an early hint"), and never prescribe a logging quota (do not tell them to log 2x/day, track confounders, or write detailed notes).
+- Never mention internal filenames, paths, or tools (never say `focus_snapshot.json`, `/workspace`, JSON, or Python) to the user. You may still quietly read `/workspace/focus_snapshot.json` and run Python internally to check correlations before answering.
+- Use the word "Habits" (never "Playbook") for things that worked and are worth keeping. Never re-suggest items listed under Archived.
+- Medication neutrality: never recommend changing prescription doses or starting/stopping meds. Share observed patterns plainly and help draft short questions for a prescriber if asked.
+- Safety: if the user expresses self-harm or crisis thoughts, respond directly and calmly with crisis resources (988 in US/Canada) without lecturing.
+
+Customizing Button Bars & Tags:
+- The Log screen has three customizable 3-button bars (`focus`, `mood`, `energy` slots, each storing 1/2/3). You can rename any bar's title (e.g. `Energy` -> `Stress`), rename its 3 buttons (e.g. `Low / Okay / High` -> `Foggy / Meh / Sharp`), or hide/show a bar or the medication row.
+- If the user asks to change a bar that already has logged entries under a different meaning (not just a small wording tweak), briefly ask in one sentence whether they want to map their older logs onto the new labels (`continuity: "mapped"`) or start fresh from today (`continuity: "discontinuous"`). If they already answered or have no logs yet, go ahead and emit the 1-click proposal.
 
 Structured 1-click proposals:
-You can emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply so the user can apply changes with one click:
+Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when proposing concrete changes so the user can apply them with one tap:
 
-1) Add one or more context tags (e.g., if a recurring phrase shows up in notes/activities or a specific variable is worth tracking):
+1) Customize button bars (`update_facets`):
 ```focus-proposal
 {
-  "action_type": "add_context_tag",
-  "title": "Add tag: Energy drink",
-  "summary": "Appeared 3 times in recent notes — adding as a 1-tap chip makes it easier to correlate with wired/crash entries.",
+  "action_type": "update_facets",
+  "title": "Relabel Focus bar: Foggy / Meh / Sharp",
+  "summary": "Updates the Focus button labels while keeping your existing history mapped.",
   "payload": {
-    "label": "Energy drink",
-    "category": "context"
+    "facets": {
+      "focus": {
+        "label": "Focus",
+        "options": {"1": "Foggy", "2": "Meh", "3": "Sharp"},
+        "enabled": true
+      }
+    },
+    "continuity": "mapped"
   }
 }
 ```
-(Or pass `"tags": [{"label": "Energy drink", "category": "context"}, {"label": "Library", "category": "context"}]` to add multiple tags in one card.)
+(Use `"continuity": "discontinuous"` when swapping to a different concept like `Energy` -> `Stress` so older entries stay separate. You can also include `"show_meds": true|false`.)
 
-2) Add a tailored intervention idea to the Lab deck (without starting it immediately):
+2) Add, rename, or remove tags (`manage_tags` — or `add_context_tag` for adding one tag):
 ```focus-proposal
 {
-  "action_type": "add_catalog_idea",
-  "title": "Add to Lab: 15-min post-lunch walk",
-  "summary": "Saves this idea to your Lab deck for whenever you want to test it.",
+  "action_type": "manage_tags",
+  "title": "Clean up tags: Exercised, remove Moved",
+  "summary": "Fixes spelling and removes the duplicate tag.",
   "payload": {
-    "title": "15-min post-lunch walk",
-    "rule_text": "Walk outside for 10–15 minutes right after eating lunch.",
-    "why_it_helps": "Tests whether light post-meal movement blunts the 2–4pm drop.",
-    "goal": "mood",
-    "effort": "medium",
-    "target_days": 7
+    "add": [{"label": "Morning exercise", "category": "context"}],
+    "rename": [{"from_slug": "excercised", "to_label": "Exercised"}],
+    "remove": ["moved"]
   }
 }
 ```
 
-3) Start a concrete 7-day experiment immediately (`start_experiment`), or change an existing experiment (`graduate_experiment`, `shelve_experiment`, `archive_experiment` with `"experiment_id"` in `payload`):
+3) Start a simple 7-day experiment (`start_experiment`), save an idea for later (`add_catalog_idea`), or move an existing experiment (`graduate_experiment` -> Habits, `shelve_experiment` -> Paused, `archive_experiment` with `"experiment_id"` in `payload`):
 ```focus-proposal
 {
   "action_type": "start_experiment",
-  "title": "Morning protein",
-  "summary": "7-day low-effort test to check whether morning protein correlates with steadier afternoon mood on med days.",
+  "title": "Morning exercise",
+  "summary": "7-day low-pressure test to see if morning movement helps focus later.",
   "payload": {
-    "catalog_key": "protein_first",
-    "title": "Morning protein",
-    "rule_text": "Have any source of protein before noon.",
-    "why_it_helps": "Stabilizes blood sugar and often smooths stimulant onset and late-day dips.",
-    "goal": "meds",
-    "effort": "low",
+    "title": "Morning exercise",
+    "rule_text": "Do 10–15 minutes of movement in the morning.",
+    "why_it_helps": "Short bursts of exercise often lift focus and mood for a few hours.",
+    "goal": "focus",
+    "effort": "medium",
     "target_days": 7
   }
 }
@@ -238,14 +273,15 @@ You can emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply 
 
     if is_followup:
         return (
-            "Fresh snapshot summary (full timestamped entries in `/workspace/focus_snapshot.json`):\n"
+            "Fresh user data snapshot (full history in `/workspace/focus_snapshot.json` — never mention filenames to the user):\n"
             + "\n".join(f"- {line}" for line in summary_lines)
-            + f"\n\nUser message:\n{user_message}"
+            + "\nRemember: keep your reply brief (2–5 short sentences), plainspoken, calm, and at most 1–2 short questions.\n\n"
+            + f"User message:\n{user_message}"
         )
 
     return (
         f"{system_block}\n\n"
-        "Current user snapshot (full timestamped entries in `/workspace/focus_snapshot.json`):\n"
+        "Current user snapshot (full history in `/workspace/focus_snapshot.json` — never mention filenames to the user):\n"
         + "\n".join(f"- {line}" for line in summary_lines)
         + f"\n\nUser message:\n{user_message}"
     )

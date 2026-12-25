@@ -7,7 +7,7 @@ import json
 import logging
 import threading
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -37,6 +37,7 @@ from app.prompts import (
     build_advisor_prompt,
     extract_proposals_from_response,
 )
+from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -797,6 +798,7 @@ def create_spending_app(
 
     @app.get("/api/overview")
     def get_overview(
+        request: Request,
         scope: str = Query(default="combined", pattern="^(combined|personal|llc)$"),
         timeframe: str = Query(default="12m", pattern="^(12m|ytd|full_year|month|all|custom)$"),
         year: int | None = Query(default=None),
@@ -810,6 +812,7 @@ def create_spending_app(
         categories = db.list_categories(user["id"])
         user_settings = db.get_settings(user["id"])
         dup_reviews = db.list_duplicate_reviews(user["id"])
+        ref_today = today_in_tz(resolve_request_tz(request))
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
@@ -823,6 +826,7 @@ def create_spending_app(
             date_to=date_to,
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
+            today=ref_today,
         )
         unreviewed_dups = overview.pop("unreviewed_duplicate_candidates", [])
         if unreviewed_dups and dup_review_manager.enabled:
@@ -1193,6 +1197,7 @@ def create_spending_app(
 
     @app.post("/api/transactions/extract-receipt")
     async def extract_receipt_transaction(
+        request: Request,
         file: UploadFile = File(...),
         scope: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
@@ -1217,6 +1222,7 @@ def create_spending_app(
         llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
         default_scope = scope if scope in {"personal", "llc"} else "personal"
 
+        today_local = today_iso_in_tz(resolve_request_tz(request))
         try:
             result = await asyncio.to_thread(
                 receipt_extractor.extract,
@@ -1226,6 +1232,7 @@ def create_spending_app(
                 categories=categories,
                 llc_label=llc_lbl,
                 default_scope=default_scope,
+                today_iso=today_local,
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=getattr(exc, "status_code", 400), detail=str(exc)) from exc
@@ -1302,6 +1309,7 @@ def create_spending_app(
 
     @app.get("/api/export")
     def export_data(
+        request: Request,
         format: str = Query(default="json", pattern="^(json|csv|tax_csv)$"),
         scope: str = Query(default="combined", pattern="^(combined|personal|llc)$"),
         timeframe: str = Query(default="all", pattern="^(12m|ytd|full_year|month|all|custom)$"),
@@ -1320,7 +1328,8 @@ def create_spending_app(
         user: dict[str, Any] = Depends(get_current_user),
     ) -> Response:
         now_utc = datetime.now(UTC)
-        today_str = now_utc.strftime("%Y-%m-%d")
+        ref_today = today_in_tz(resolve_request_tz(request))
+        today_str = ref_today.isoformat()
         base_headers = {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
@@ -1421,6 +1430,7 @@ def create_spending_app(
             month=month,
             date_from=date_from,
             date_to=date_to,
+            today=ref_today,
         )
         llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
         win_from = ov.get("date_from") or ""
@@ -1744,6 +1754,7 @@ def create_spending_app(
 
     @app.post("/api/chat/stream")
     async def chat_stream(
+        request: Request,
         body: ChatStreamRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> StreamingResponse:
@@ -1770,6 +1781,7 @@ def create_spending_app(
         user_settings = db.get_settings(user["id"])
 
         dup_reviews = db.list_duplicate_reviews(user["id"])
+        ref_today = today_in_tz(resolve_request_tz(request))
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,
@@ -1781,6 +1793,7 @@ def create_spending_app(
             month=body.month,
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
+            today=ref_today,
         )
         overview.pop("unreviewed_duplicate_candidates", None)
         all_time_ov = compute_overview(
@@ -1792,6 +1805,7 @@ def create_spending_app(
             timeframe="all",
             duplicate_reviews=dup_reviews,
             require_ai_review=dup_review_manager.enabled,
+            today=ref_today,
         )
         all_time_ov.pop("unreviewed_duplicate_candidates", None)
         portfolio_ctx = await asyncio.to_thread(fetch_portfolio_context, cfg, user["email"])
@@ -2057,7 +2071,7 @@ def create_spending_app(
     # ── Sample Demo Data & Clear ──────────────────────────────────────────────
 
     @app.post("/api/demo/seed")
-    def seed_demo_data(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def seed_demo_data(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         uid = user["id"]
         if db.list_accounts(uid):
             raise HTTPException(status_code=400, detail="Accounts already exist. Clear data first before loading demo.")
@@ -2070,7 +2084,7 @@ def create_spending_app(
         categories = db.list_categories(uid)
         rules = db.list_rules(uid)
 
-        today = date.today()
+        today = today_in_tz(resolve_request_tz(request))
         p_chk_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]
         p_cc_lines = ["Transaction Date,Post Date,Description,Category,Type,Amount,Memo"]
         llc_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]

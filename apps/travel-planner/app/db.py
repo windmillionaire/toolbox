@@ -9,6 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.tz import infer_destination_tz, validate_tz
+
 STAGES: tuple[str, ...] = ("destinations", "flights", "accommodations", "schedule")
 
 
@@ -98,6 +100,7 @@ CREATE TABLE IF NOT EXISTS trip_legs (
     nights INTEGER NOT NULL DEFAULT 0,
     lat REAL,
     lng REAL,
+    timezone TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -313,6 +316,7 @@ class Database:
         migrations = (
             ("artifact_approvals", "vote", "TEXT NOT NULL DEFAULT 'yes'"),
             ("schedule_item_approvals", "vote", "TEXT NOT NULL DEFAULT 'yes'"),
+            ("trip_legs", "timezone", "TEXT NOT NULL DEFAULT ''"),
         )
         for table, column, col_def in migrations:
             existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -569,11 +573,13 @@ class Database:
         nights: int = 0,
         lat: float | None = None,
         lng: float | None = None,
+        timezone: str = "",
         notes: str = "",
         position: int | None = None,
     ) -> dict[str, Any]:
         leg_id = uuid.uuid4().hex[:12]
         now = utc_now()
+        eff_tz = validate_tz(timezone) or infer_destination_tz(name, region, country)
         with self.connect() as conn:
             if position is None:
                 max_pos = conn.execute(
@@ -585,9 +591,9 @@ class Database:
                 """
                 INSERT INTO trip_legs (
                     id, trip_id, position, name, region, country,
-                    start_date, end_date, nights, lat, lng, notes, created_at, updated_at
+                    start_date, end_date, nights, lat, lng, timezone, notes, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     leg_id,
@@ -601,6 +607,7 @@ class Database:
                     max(0, int(nights or 0)),
                     _safe_float_or_none(lat),
                     _safe_float_or_none(lng),
+                    eff_tz,
                     notes.strip(),
                     now,
                     now,
@@ -617,26 +624,33 @@ class Database:
             conn.execute("DELETE FROM trip_legs WHERE trip_id = ?", (trip_id,))
             for idx, spec in enumerate(legs_specs):
                 leg_id = uuid.uuid4().hex[:12]
+                l_name = str(spec.get("name") or f"Stop {idx + 1}").strip()
+                l_region = str(spec.get("region") or "").strip()
+                l_country = str(spec.get("country") or "").strip()
+                l_tz = validate_tz(str(spec.get("timezone") or "")) or infer_destination_tz(
+                    l_name, l_region, l_country
+                )
                 conn.execute(
                     """
                     INSERT INTO trip_legs (
                         id, trip_id, position, name, region, country,
-                        start_date, end_date, nights, lat, lng, notes, created_at, updated_at
+                        start_date, end_date, nights, lat, lng, timezone, notes, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         leg_id,
                         trip_id,
                         idx,
-                        str(spec.get("name") or f"Stop {idx + 1}").strip(),
-                        str(spec.get("region") or "").strip(),
-                        str(spec.get("country") or "").strip(),
+                        l_name,
+                        l_region,
+                        l_country,
                         str(spec.get("start_date") or "").strip(),
                         str(spec.get("end_date") or "").strip(),
                         max(0, int(spec.get("nights") or 0)),
                         _safe_float_or_none(spec.get("lat")),
                         _safe_float_or_none(spec.get("lng")),
+                        l_tz,
                         str(spec.get("notes") or "").strip(),
                         now,
                         now,
@@ -658,6 +672,7 @@ class Database:
             "nights",
             "lat",
             "lng",
+            "timezone",
             "notes",
         }
         updates: dict[str, Any] = {}
@@ -668,6 +683,9 @@ class Database:
                 updates[k] = _safe_float_or_none(v)
             elif k in {"position", "nights"}:
                 updates[k] = max(0, int(v))
+            elif k == "timezone":
+                raw_tz = str(v).strip()
+                updates[k] = validate_tz(raw_tz) or ""
             else:
                 updates[k] = str(v).strip()
         if not updates:

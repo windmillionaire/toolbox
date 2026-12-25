@@ -1,15 +1,24 @@
-import { diffPlainDays, formatDateRange, formatMoney, formatPlainDate, getTripTimingStatus, parsePlainDate } from "/static/dates.js?v=10";
-import { renderMarkdown } from "/static/markdown.js?v=10";
-import { invalidateMapSize } from "/static/map_view.js?v=10";
-import { renderStageBoard } from "/static/boards.js?v=10";
-import { renderScheduleStage } from "/static/schedule.js?v=10";
+import {
+  detectClientTimezone,
+  diffPlainDays,
+  formatDateRange,
+  formatMoney,
+  formatPlainDate,
+  getTripTimingStatus,
+  parsePlainDate,
+  syncTimezoneCookie,
+} from "/static/dates.js?v=13";
+import { renderMarkdown } from "/static/markdown.js?v=13";
+import { invalidateMapSize } from "/static/map_view.js?v=13";
+import { renderStageBoard } from "/static/boards.js?v=13";
+import { renderScheduleStage } from "/static/schedule.js?v=13";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=10";
+} from "/static/travel_utils.js?v=13";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -433,6 +442,10 @@ function installDialogLightDismissFallback() {
 async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   headers.set("X-Requested-With", "TravelPlanner");
+  const tz = detectClientTimezone();
+  if (tz && !headers.has("X-Timezone")) {
+    headers.set("X-Timezone", tz);
+  }
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -463,8 +476,34 @@ function initSuiteSwitcherFallbacks() {
   wireAnchoredPopoverFallbacks("suite-switcher-btn", "suite-switcher-popover", { alignEnd: false });
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = document.getElementById("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      // ignore
+    }
+  }
+  pop.classList.remove(":popover-open");
   const btn = document.getElementById("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = document.getElementById("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) } = {}) {
+  const btn = document.getElementById("suite-switcher-btn");
+  const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
   const footer = document.getElementById("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -474,12 +513,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -531,14 +574,20 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
 function showAuthView(message = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   closeEventSource();
   clearStreamingControllers();
   const switcherBtn = document.getElementById("suite-switcher-btn");
-  if (switcherBtn) switcherBtn.hidden = true;
+  if (switcherBtn) {
+    switcherBtn.hidden = true;
+    switcherBtn.classList.remove("suite-switcher-mobile-only");
+  }
   appShell.hidden = true;
   authView.hidden = false;
   if (message) {
@@ -600,6 +649,7 @@ function renderGoogleButton() {
 }
 
 async function logout() {
+  closeSuiteSwitcherPopover();
   await flushPendingToastCommit();
   try {
     await apiJson("/api/auth/logout", { method: "POST" });
@@ -733,6 +783,7 @@ async function bootstrapApp() {
   const badgeText = `${u.name || u.email} (${u.role})`;
   userBadge.textContent = badgeText;
   mobileUserBadge.textContent = badgeText;
+  updateSuiteAccountUser(u.email || u.name);
   adminUsageBtn.hidden = !isAdmin;
   mobileUsageBtn.hidden = !isAdmin;
   newTripBtn.hidden = !isAdmin;
@@ -4267,6 +4318,8 @@ function openLegDialog(leg) {
   document.getElementById("leg-dialog-title").textContent = leg ? `Edit Stop: ${leg.name}` : "Add Trip Stop / Leg";
   document.getElementById("leg-name-input").value = leg?.name || "";
   document.getElementById("leg-country-input").value = leg?.country || "";
+  const legTzInput = document.getElementById("leg-tz-input");
+  if (legTzInput) legTzInput.value = leg?.timezone || "";
   legStartInput.value = leg?.start_date || "";
   legEndInput.value = leg?.end_date || "";
   legNightsInput.value = leg?.nights ?? 3;
@@ -4282,6 +4335,7 @@ legDialog.addEventListener("close", async () => {
   const payload = {
     name: document.getElementById("leg-name-input").value.trim(),
     country: document.getElementById("leg-country-input").value.trim(),
+    timezone: (document.getElementById("leg-tz-input")?.value || "").trim(),
     start_date: legStartInput.value,
     end_date: legEndInput.value,
     nights: Number(legNightsInput.value || 0),
@@ -4815,6 +4869,7 @@ function setMobilePanel(panel) {
 
 document.getElementById("logout-btn").addEventListener("click", logout);
 document.getElementById("mobile-logout-btn").addEventListener("click", logout);
+document.getElementById("suite-logout-btn")?.addEventListener("click", logout);
 adminUsageBtn.addEventListener("click", openUsageDialog);
 mobileUsageBtn.addEventListener("click", () => { closeDrawer(); openUsageDialog(); });
 
@@ -5134,6 +5189,10 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+syncTimezoneCookie();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncTimezoneCookie();
+});
 window.addEventListener("hashchange", applyHashState);
 wireAnchoredPopoverFallbacks("shortcuts-btn", "shortcuts-popover", { alignEnd: true });
 installDialogLightDismissFallback();

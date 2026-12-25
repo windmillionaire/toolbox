@@ -1148,6 +1148,49 @@ def test_treasury_curve_endpoint_snapshot_diff_and_whatif_comparison_payloads(tm
     assert listed[0]["last_result"]["allocation_impact"] == res["allocation_impact"]
 
 
+def test_timezone_awareness_on_review_checklists_exports_and_ics(tmp_path: Path, monkeypatch) -> None:
+    """At 01:30 UTC Dec 25, America/Los_Angeles clients get Dec 24 dates for reviews, checklists, exports, and TZID ICS."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    cfg = _make_settings(tmp_path)
+    app = create_portfolio_app(cfg)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    rev = client.post("/api/portfolio/mark-reviewed", headers={"X-Timezone": "America/Los_Angeles"})
+    assert rev.status_code == 200
+    assert rev.json()["policy"]["last_reviewed_at"] == "2026-12-24"
+
+    plan = client.post(
+        "/api/rebalance/plans",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={"empty": True},
+    )
+    assert plan.status_code == 200
+    assert plan.json()["plan"]["title"].startswith("2026-12-24")
+
+    # Cookie fallback works for direct downloads (.ics and /api/export)
+    client.cookies.set("toolbox_tz", "America/Los_Angeles")
+    ics = client.get("/api/reminders/calendar.ics")
+    assert ics.status_code == 200
+    assert "DTSTART;TZID=America/Los_Angeles:" in ics.text
+
+    exp = client.get("/api/export?format=json")
+    assert exp.status_code == 200
+    assert "portfolio-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+
+
 
 
 

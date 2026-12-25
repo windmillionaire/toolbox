@@ -1051,18 +1051,27 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v23 sync
-    assert '/static/styles.css?v=20"' in html
-    assert '/static/app.js?v=16"' in html
+    # Cache busting & SW v25 sync
+    assert '/static/styles.css?v=21"' in html
+    assert '/static/app.js?v=18"' in html
     assert 'from "./charts.js?v=4"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v23"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v25"' in sw_js
     for asset in (
-        '"/static/styles.css?v=20"',
+        '"/static/styles.css?v=21"',
         '"/static/markdown.js?v=3"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=16"',
+        '"/static/app.js?v=18"',
     ):
         assert asset in sw_js
+
+    # Clean mobile menu (Advisor + Sign Out in upper-left popover), no topbar H badge, timeframe in Trends tab
+    assert 'id="suite-advisor-btn"' in html
+    assert 'id="suite-logout-btn"' in html
+    topbar_html = html[html.index('<header class="topbar') : html.index("</header>")]
+    assert "brand-mark" not in topbar_html
+    assert 'id="days-select"' not in topbar_html
+    trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
+    assert 'id="days-select"' in trends_html
 
     # Multi-file Omni-Log, quick-fill boxes, glucose option, inline marker legend
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
@@ -2345,6 +2354,90 @@ def test_ideas_backlog_and_protocols_crud_proposals_and_legacy_migration(tmp_pat
     assert "/workspace/protocols.json" in prompt_txt
     assert "save_experiment_idea" in prompt_txt
     assert "save_protocol" in prompt_txt
+
+
+def test_timezone_header_auto_and_pin_semantics(tmp_path: Path, monkeypatch) -> None:
+    """At 01:30 UTC on Dec 25, America/Los_Angeles is still Dec 24 while Asia/Tokyo is Dec 25."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    # New profile defaults to Auto ("") — not Chicago
+    prof = client.get("/api/profile", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert prof["timezone"] == ""
+    assert prof["effective_timezone"] == "America/Los_Angeles"
+
+    # Log a meal on Thu Dec 24 and start a no_alcohol experiment on Dec 24
+    client.post(
+        "/api/entries",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={"entry_type": "meal", "title": "Salmon bowl", "occurred_at": "2026-12-24T12:30"},
+    )
+    iv = client.post(
+        "/api/interventions",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={
+            "title": "Alcohol-free nights",
+            "rule_text": "No alcohol",
+            "status": "testing",
+            "auto_detect_rule": "no_alcohol",
+        },
+    ).json()
+    assert iv["start_date"] == "2026-12-24"
+
+    # Pacific client at 5:30 PM PST still sees Thu Dec 24 as Today ("on_track", NOT rolled to Dec 25!)
+    dash_la = client.get("/api/dashboard?days=30", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert dash_la["today"] == "2026-12-24"
+    assert dash_la["effective_timezone"] == "America/Los_Angeles"
+    ev_la = next(i for i in dash_la["interventions"] if i["id"] == iv["id"])
+    assert ev_la["today_status"] == "on_track"
+    assert ev_la["recent_dots"][-1]["date"] == "2026-12-24"
+
+    # Traveling to Tokyo (10:30 AM JST on Dec 25): dashboard follows device header automatically
+    dash_tyo = client.get("/api/dashboard?days=30", headers={"X-Timezone": "Asia/Tokyo"}).json()
+    assert dash_tyo["today"] == "2026-12-25"
+    assert dash_tyo["effective_timezone"] == "Asia/Tokyo"
+    ev_tyo = next(i for i in dash_tyo["interventions"] if i["id"] == iv["id"])
+    assert ev_tyo["recent_dots"][-2]["date"] == "2026-12-24"
+    assert ev_tyo["recent_dots"][-2]["status"] == "done"
+    assert ev_tyo["recent_dots"][-1]["date"] == "2026-12-25"
+
+    # Explicit pin overrides X-Timezone; invalid timezone rejected with 400
+    bad = client.put("/api/profile", json={"timezone": "Mars/Olympus"})
+    assert bad.status_code == 400
+    pinned = client.put(
+        "/api/profile",
+        headers={"X-Timezone": "Asia/Tokyo"},
+        json={"timezone": "America/Los_Angeles"},
+    ).json()
+    assert pinned["timezone"] == "America/Los_Angeles"
+    assert pinned["effective_timezone"] == "America/Los_Angeles"
+    dash_pinned = client.get("/api/dashboard?days=30", headers={"X-Timezone": "Asia/Tokyo"}).json()
+    assert dash_pinned["today"] == "2026-12-24"
+
+    # Clearing pin returns to Auto; cookie fallback works for export downloads
+    client.put("/api/profile", json={"timezone": ""})
+    exp = client.get("/api/export?format=json", cookies={"toolbox_tz": "America/Los_Angeles"})
+    assert exp.status_code == 200
+    assert "health-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+    # Invalid X-Timezone header degrades safely without 500
+    safe = client.get("/api/dashboard?days=30", headers={"X-Timezone": "../etc/passwd"})
+    assert safe.status_code == 200
+    assert safe.json()["effective_timezone"] == "UTC"
+
 
 
 

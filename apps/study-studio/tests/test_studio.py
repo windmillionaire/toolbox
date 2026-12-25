@@ -1282,8 +1282,8 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     # Stage 3+ asset version & UI smoke check
     idx = client.get("/")
     assert idx.status_code == 200
-    assert "/static/styles.css?v=8" in idx.text
-    assert "/static/app.js?v=8" in idx.text
+    assert "/static/styles.css?v=10" in idx.text
+    assert "/static/app.js?v=10" in idx.text
     assert 'id="composer" class="composer" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
     assert 'id="sidebar-test-mastery"' in idx.text
@@ -1797,3 +1797,34 @@ def test_st6_full_text_search_and_st7_upload_download_isolation(tmp_path: Path) 
     assert client.get(
         f"/api/topics/{son_topic['id']}/uploads/{son_upload['id']}/download",
     ).status_code == 401
+
+
+def test_export_filenames_honor_client_timezone(tmp_path: Path, monkeypatch) -> None:
+    """At 01:30 UTC Dec 25, America/Los_Angeles export filenames use Dec 24."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    app = create_studio_app(settings, runner=FakeAgentRunner())
+    client = TestClient(app)
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    cookies["toolbox_tz"] = "America/Los_Angeles"
+    client.cookies.update(cookies)
+
+    exp = client.get("/api/export?format=json")
+    assert exp.status_code == 200
+    assert "study-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+

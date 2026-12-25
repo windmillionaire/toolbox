@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.catalog import EFFORTS, GOALS, normalize_effort
-from app.db import MED_TYPE_LABELS, slugify_tag
+from app.db import FACET_SLOTS, MED_TYPE_LABELS, default_facet_config, slugify_tag
+from app.tz import validate_tz
 
 _POSITIVE_MED_EVENTS = frozenset({"took_med", "kicking_in", "peaking", "wearing_off", "crash"})
 
@@ -214,19 +216,26 @@ def _avg(vals: list[float | int]) -> float | None:
     return round(sum(vals) / len(vals), 2)
 
 
-def _time_bucket(time_label: str, occurred_at: str) -> str:
-    hh = -1
+def _local_hour_from_timestamp(time_label: str, occurred_at: str, tz_name: str = "UTC") -> int | None:
     if time_label and ":" in time_label:
         try:
             hh = int(time_label.split(":", 1)[0])
+            if 0 <= hh <= 23:
+                return hh
         except ValueError:
-            hh = -1
-    if hh < 0 and "T" in occurred_at:
-        try:
-            hh = int(occurred_at.split("T", 1)[1][:2])
-        except ValueError:
-            hh = -1
-    if hh < 0:
+            pass
+    dt = _parse_iso(occurred_at)
+    if dt is not None:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        tz = ZoneInfo(validate_tz(tz_name) or "UTC")
+        return dt.astimezone(tz).hour
+    return None
+
+
+def _time_bucket(time_label: str, occurred_at: str, tz_name: str = "UTC") -> str:
+    hh = _local_hour_from_timestamp(time_label, occurred_at, tz_name)
+    if hh is None or hh < 0:
         return "afternoon"
     if hh < 12:
         return "morning"
@@ -244,10 +253,69 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
+def _resolve_facets(facet_config: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    base = default_facet_config()["facets"]
+    if not isinstance(facet_config, dict):
+        return base
+    raw_f = facet_config.get("facets") if isinstance(facet_config.get("facets"), dict) else facet_config
+    if not isinstance(raw_f, dict):
+        return base
+    for slot in FACET_SLOTS:
+        item = raw_f.get(slot)
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("label") or "").strip():
+            base[slot]["label"] = str(item["label"]).strip()
+        opts = item.get("options")
+        if isinstance(opts, dict):
+            for k in ("1", "2", "3"):
+                v = opts.get(k) if opts.get(k) is not None else opts.get(int(k))
+                if v and str(v).strip():
+                    base[slot]["options"][k] = str(v).strip()
+        if "enabled" in item:
+            base[slot]["enabled"] = bool(item.get("enabled"))
+        if item.get("effective_from"):
+            base[slot]["effective_from"] = str(item["effective_from"]).strip()
+    return base
+
+
+def _slot_cutoffs(facets: dict[str, dict[str, Any]]) -> dict[str, tuple[str, datetime | None]]:
+    out: dict[str, tuple[str, datetime | None]] = {}
+    for slot in FACET_SLOTS:
+        eff = str((facets.get(slot) or {}).get("effective_from") or "").strip()
+        out[slot] = (eff, _parse_iso(eff) if eff else None)
+    return out
+
+
+def _pulse_meets_cutoff(pulse: dict[str, Any], cutoff: tuple[str, datetime | None]) -> bool:
+    eff_str, eff_dt = cutoff
+    if not eff_str:
+        return True
+    p_occ = str(pulse.get("occurred_at") or "").strip()
+    if eff_dt is not None and p_occ:
+        p_dt = _parse_iso(p_occ)
+        if p_dt is not None:
+            if p_dt.tzinfo is None and eff_dt.tzinfo is not None:
+                p_dt = p_dt.replace(tzinfo=eff_dt.tzinfo)
+            elif p_dt.tzinfo is not None and eff_dt.tzinfo is None:
+                eff_dt = eff_dt.replace(tzinfo=p_dt.tzinfo)
+            return p_dt >= eff_dt
+    p_day = str(pulse.get("local_date") or "")[:10]
+    return bool(p_day and p_day >= eff_str[:10])
+
+
+def _daily_meets_cutoff(local_date: str, cutoff: tuple[str, datetime | None]) -> bool:
+    eff_str, _ = cutoff
+    if not eff_str:
+        return True
+    return str(local_date)[:10] >= eff_str[:10]
+
+
 def _effective_day_map(
     daily_logs: list[dict[str, Any]],
     pulses: list[dict[str, Any]],
     medications: list[dict[str, Any]] | None = None,
+    cutoffs: dict[str, tuple[str, datetime | None]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
     Aggregates all timestamped entries (`moment_pulses`) per day, while seamlessly
@@ -257,6 +325,7 @@ def _effective_day_map(
     meds_by_name = {
         _med_display(m).lower(): m for m in (medications or []) if _med_display(m)
     }
+    slot_cuts = cutoffs or {s: ("", None) for s in FACET_SLOTS}
 
     by_day: dict[str, dict[str, Any]] = {}
     pulses_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -270,15 +339,15 @@ def _effective_day_map(
         dl = daily_index.get(day) or {}
         ps = pulses_by_day.get(day) or []
 
-        p_focus = [p["focus"] for p in ps if p.get("focus") in {1, 2, 3}]
-        p_mood = [p["mood"] for p in ps if p.get("mood") in {1, 2, 3}]
-        p_energy = [p["energy"] for p in ps if p.get("energy") in {1, 2, 3}]
+        p_focus = [p["focus"] for p in ps if p.get("focus") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["focus"])]
+        p_mood = [p["mood"] for p in ps if p.get("mood") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["mood"])]
+        p_energy = [p["energy"] for p in ps if p.get("energy") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["energy"])]
 
-        if dl.get("focus") in {1, 2, 3}:
+        if dl.get("focus") in {1, 2, 3} and _daily_meets_cutoff(day, slot_cuts["focus"]):
             p_focus.append(dl["focus"])
-        if dl.get("mood") in {1, 2, 3}:
+        if dl.get("mood") in {1, 2, 3} and _daily_meets_cutoff(day, slot_cuts["mood"]):
             p_mood.append(dl["mood"])
-        if dl.get("energy") in {1, 2, 3}:
+        if dl.get("energy") in {1, 2, 3} and _daily_meets_cutoff(day, slot_cuts["energy"]):
             p_energy.append(dl["energy"])
 
         focus = _avg(p_focus)
@@ -383,18 +452,23 @@ def build_analytics_bundle(
     window_days: int = 30,
     user_tags: list[dict[str, Any]] | None = None,
     medications: list[dict[str, Any]] | None = None,
+    facet_config: dict[str, Any] | None = None,
+    tz_name: str = "UTC",
 ) -> dict[str, Any]:
     today = date.fromisoformat(today_str[:10])
     since_7 = (today - timedelta(days=6)).isoformat()
     since_14 = (today - timedelta(days=13)).isoformat()
     since_win = (today - timedelta(days=max(6, window_days - 1))).isoformat()
 
+    resolved_facets = _resolve_facets(facet_config)
+    slot_cuts = _slot_cutoffs(resolved_facets)
+
     meds_list = list(medications or [])
     active_meds = [m for m in meds_list if int(m.get("active", 1)) == 1]
     meds_by_id = {str(m["id"]): m for m in meds_list if m.get("id")}
     meds_by_name = {_med_display(m).lower(): m for m in meds_list if _med_display(m)}
 
-    day_map = _effective_day_map(daily_logs, pulses, medications=meds_list)
+    day_map = _effective_day_map(daily_logs, pulses, medications=meds_list, cutoffs=slot_cuts)
 
     series: list[dict[str, Any]] = []
     for offset in range(window_days - 1, -1, -1):
@@ -472,29 +546,44 @@ def build_analytics_bundle(
     drop_pulses_fp = 0
 
     def _local_hour_from_pulse(p: dict[str, Any]) -> int | None:
-        tl = str(p.get("time_label") or "").strip()
-        if tl and ":" in tl:
-            try:
-                hh = int(tl.split(":", 1)[0])
-                if 0 <= hh <= 23:
-                    return hh
-            except ValueError:
-                pass
-        occ = str(p.get("occurred_at") or "").strip()
-        if "T" in occ:
-            try:
-                hh = int(occ.split("T", 1)[1][:2])
-                if 0 <= hh <= 23:
-                    return hh
-            except ValueError:
-                pass
-        return None
+        return _local_hour_from_timestamp(
+            str(p.get("time_label") or "").strip(),
+            str(p.get("occurred_at") or "").strip(),
+            str(p.get("tz") or tz_name or "UTC"),
+        )
 
     def _format_hour_12(h24: int) -> str:
         h = h24 % 24
         suffix = "PM" if h >= 12 else "AM"
         h12 = h % 12 or 12
         return f"{h12} {suffix}"
+
+    # Global timeline of took_med instants so cross-midnight / eastbound travel pulses still pair accurately
+    global_took_instants: list[tuple[datetime, str, str]] = []
+    for p in pulses_win:
+        dt = _parse_iso(str(p.get("occurred_at") or ""))
+        if not dt:
+            continue
+        for ev in _pulse_med_events(p):
+            if ev["event"] == "took_med":
+                mkey, _mid, _mname, mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+                global_took_instants.append((dt, mkey, mtype))
+    global_took_instants.sort(key=lambda t: t[0])
+
+    def _prior_took_instant(
+        target_dt: datetime, *, mkey: str = "", prefer_stimulant: bool = False
+    ) -> datetime | None:
+        best: datetime | None = None
+        for t_dt, t_key, t_type in global_took_instants:
+            diff_h = (target_dt - t_dt).total_seconds() / 3600.0
+            if diff_h < 0.0 or diff_h > 18.0:
+                continue
+            if mkey and t_key != mkey:
+                continue
+            if prefer_stimulant and t_type != "stimulant":
+                continue
+            best = t_dt
+        return best
 
     for day_str, day_ps in pulses_by_day.items():
         took_by_key: dict[str, list[datetime]] = defaultdict(list)
@@ -544,47 +633,55 @@ def build_analytics_bundle(
             if 0.5 <= diff_h <= 18.0:
                 med_lag_hours.append(round(diff_h, 1))
 
-        # Populate post-dose 2h response curve buckets for this day
+        # Populate post-dose 2h response curve buckets for this day (falling back to prior 18h dose across midnight/travel)
         base_took = min(stim_took) if stim_took else (min(all_took) if all_took else None)
-        if base_took is not None:
-            for p in day_ps:
-                dt = _parse_iso(str(p.get("occurred_at") or ""))
-                if not dt:
-                    continue
-                p_evs = _pulse_med_events(p)
-                ref_took = base_took
-                for ev in p_evs:
-                    if ev["event"] in {"wearing_off", "crash"}:
-                        mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
-                        if mkey and took_by_key.get(mkey):
-                            ref_took = min(took_by_key[mkey])
-                            break
-                diff_h = (dt - ref_took).total_seconds() / 3600.0
-                if diff_h < 0.0 or diff_h > 18.0:
-                    continue
-                target_bkey = ""
-                for bkey, _blabel, lo, hi in post_dose_bucket_defs:
-                    if lo <= diff_h < hi:
-                        target_bkey = bkey
+        for p in day_ps:
+            dt = _parse_iso(str(p.get("occurred_at") or ""))
+            if not dt:
+                continue
+            p_evs = _pulse_med_events(p)
+            ref_took = base_took
+            for ev in p_evs:
+                if ev["event"] in {"wearing_off", "crash"}:
+                    mkey, _mid, _mname, _mtype = _canonical_med_key(ev, meds_by_id, meds_by_name)
+                    if mkey and took_by_key.get(mkey):
+                        ref_took = min(took_by_key[mkey])
                         break
-                if not target_bkey:
-                    continue
-                b = post_dose_buckets_raw[target_bkey]
-                b["count"] += 1
-                if p.get("focus") in {1, 2, 3}:
-                    b["focus_vals"].append(p["focus"])
-                if p.get("mood") in {1, 2, 3}:
-                    b["mood_vals"].append(p["mood"])
-                if p.get("energy") in {1, 2, 3}:
-                    b["energy_vals"].append(p["energy"])
-                p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
-                p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
-                if p_is_crash:
-                    b["crash_count"] += 1
-                if p_is_wear:
-                    b["wear_off_count"] += 1
-                if p_is_crash or p_is_wear:
-                    b["drop_count"] += 1
+                    if mkey:
+                        prior_specific = _prior_took_instant(dt, mkey=mkey)
+                        if prior_specific is not None:
+                            ref_took = prior_specific
+                            break
+            if ref_took is None:
+                ref_took = _prior_took_instant(dt, prefer_stimulant=True) or _prior_took_instant(dt)
+            if ref_took is None:
+                continue
+            diff_h = (dt - ref_took).total_seconds() / 3600.0
+            if diff_h < 0.0 or diff_h > 18.0:
+                continue
+            target_bkey = ""
+            for bkey, _blabel, lo, hi in post_dose_bucket_defs:
+                if lo <= diff_h < hi:
+                    target_bkey = bkey
+                    break
+            if not target_bkey:
+                continue
+            b = post_dose_buckets_raw[target_bkey]
+            b["count"] += 1
+            if p.get("focus") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["focus"]):
+                b["focus_vals"].append(p["focus"])
+            if p.get("mood") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["mood"]):
+                b["mood_vals"].append(p["mood"])
+            if p.get("energy") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["energy"]):
+                b["energy_vals"].append(p["energy"])
+            p_is_crash = any(ev["event"] == "crash" for ev in p_evs) or "crash" in (p.get("tags") or [])
+            p_is_wear = any(ev["event"] == "wearing_off" for ev in p_evs)
+            if p_is_crash:
+                b["crash_count"] += 1
+            if p_is_wear:
+                b["wear_off_count"] += 1
+            if p_is_crash or p_is_wear:
+                b["drop_count"] += 1
 
     def _summary_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -741,7 +838,11 @@ def build_analytics_bundle(
     buckets: dict[str, list[dict[str, Any]]] = {"morning": [], "afternoon": [], "evening": []}
     crash_pulses = 0
     for p in pulses_win:
-        b = _time_bucket(str(p.get("time_label") or ""), str(p.get("occurred_at") or ""))
+        b = _time_bucket(
+            str(p.get("time_label") or ""),
+            str(p.get("occurred_at") or ""),
+            str(p.get("tz") or tz_name or "UTC"),
+        )
         buckets[b].append(p)
         p_med_evs = _pulse_med_events(p)
         if any(e["event"] == "crash" for e in p_med_evs) or "crash" in (p.get("tags") or []):
@@ -750,9 +851,9 @@ def build_analytics_bundle(
     time_of_day = {
         name: {
             "count": len(items),
-            "focus": _avg([p["focus"] for p in items if p.get("focus") in {1, 2, 3}]),
-            "mood": _avg([p["mood"] for p in items if p.get("mood") in {1, 2, 3}]),
-            "energy": _avg([p["energy"] for p in items if p.get("energy") in {1, 2, 3}]),
+            "focus": _avg([p["focus"] for p in items if p.get("focus") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["focus"])]),
+            "mood": _avg([p["mood"] for p in items if p.get("mood") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["mood"])]),
+            "energy": _avg([p["energy"] for p in items if p.get("energy") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["energy"])]),
         }
         for name, items in buckets.items()
     }
@@ -770,9 +871,9 @@ def build_analytics_bundle(
                 {
                     "activity": act,
                     "count": len(items),
-                    "focus": _avg([p["focus"] for p in items if p.get("focus") in {1, 2, 3}]),
-                    "mood": _avg([p["mood"] for p in items if p.get("mood") in {1, 2, 3}]),
-                    "energy": _avg([p["energy"] for p in items if p.get("energy") in {1, 2, 3}]),
+                    "focus": _avg([p["focus"] for p in items if p.get("focus") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["focus"])]),
+                    "mood": _avg([p["mood"] for p in items if p.get("mood") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["mood"])]),
+                    "energy": _avg([p["energy"] for p in items if p.get("energy") in {1, 2, 3} and _pulse_meets_cutoff(p, slot_cuts["energy"])]),
                 }
             )
     activity_signals.sort(key=lambda x: x["count"], reverse=True)
@@ -794,9 +895,19 @@ def build_analytics_bundle(
             f_out = _avg([r["focus"] for r in without_t if r["focus"] is not None])
             m_with = _avg([r["mood"] for r in with_t if r["mood"] is not None])
             m_out = _avg([r["mood"] for r in without_t if r["mood"] is not None])
+            e_with = _avg([r["energy"] for r in with_t if r["energy"] is not None])
+            e_out = _avg([r["energy"] for r in without_t if r["energy"] is not None])
             f_delta = round(f_with - f_out, 2) if f_with is not None and f_out is not None else None
             m_delta = round(m_with - m_out, 2) if m_with is not None and m_out is not None else None
-            best_mag = max(abs(f_delta or 0), abs(m_delta or 0))
+            e_delta = round(e_with - e_out, 2) if e_with is not None and e_out is not None else None
+            mags = []
+            if resolved_facets["focus"]["enabled"]:
+                mags.append(abs(f_delta or 0))
+            if resolved_facets["mood"]["enabled"]:
+                mags.append(abs(m_delta or 0))
+            if resolved_facets["energy"]["enabled"]:
+                mags.append(abs(e_delta or 0))
+            best_mag = max(mags) if mags else max(abs(f_delta or 0), abs(m_delta or 0), abs(e_delta or 0))
             context_signals.append(
                 {
                     "tag": tag,
@@ -809,6 +920,9 @@ def build_analytics_bundle(
                     "mood_with": m_with,
                     "mood_without": m_out,
                     "mood_delta": m_delta,
+                    "energy_with": e_with,
+                    "energy_without": e_out,
+                    "energy_delta": e_delta,
                     "magnitude": round(best_mag, 2),
                 }
             )
@@ -1051,13 +1165,15 @@ def build_analytics_bundle(
     low_mood_14 = sum(1 for m in mood_14_vals if m <= 1.25)
     avg_mood_14 = _avg(mood_14_vals)
     mood_watch_active = len(mood_14_vals) >= 5 and low_mood_14 >= 5 and (avg_mood_14 or 3) <= 1.45
+    mood_lbl = resolved_facets["mood"]["label"]
+    mood_low_lbl = resolved_facets["mood"]["options"]["1"]
     mood_watch = {
         "active": mood_watch_active,
         "heavy_days_14": low_mood_14,
         "logged_mood_days_14": len(mood_14_vals),
         "avg_mood_14": avg_mood_14,
         "message": (
-            f"Mood logged as Low on {low_mood_14} of the last {len(mood_14_vals)} logged days "
+            f"{mood_lbl} logged as {mood_low_lbl} on {low_mood_14} of the last {len(mood_14_vals)} logged days "
             f"(avg {avg_mood_14}/3). Included in the Doctor Summary if you want to review it with a clinician."
             if mood_watch_active
             else ""
@@ -1067,6 +1183,7 @@ def build_analytics_bundle(
     return {
         "today": today_str[:10],
         "window_days": window_days,
+        "facets": resolved_facets,
         "coverage": {
             "logged_7": logged_7,
             "logged_14": logged_14,
@@ -1096,6 +1213,7 @@ def build_prescriber_summary_markdown(
     daily_logs: list[dict[str, Any]],
     pulses: list[dict[str, Any]],
     medications: list[dict[str, Any]] | None = None,
+    facet_config: dict[str, Any] | None = None,
 ) -> str:
     today = analytics["today"]
     win = analytics["window_days"]
@@ -1104,14 +1222,31 @@ def build_prescriber_summary_markdown(
     med = analytics["med_comparison"]
     tod = analytics["time_of_day"]
     exps = analytics["experiments"]
+    facets = _resolve_facets(facet_config or analytics.get("facets"))
+    f_lbl = facets["focus"]["label"]
+    m_lbl = facets["mood"]["label"]
+    e_lbl = facets["energy"]["label"]
+    scale_parts = []
+    for slot in FACET_SLOTS:
+        sp = facets[slot]
+        if sp["enabled"]:
+            o = sp["options"]
+            scale_parts.append(f"{sp['label']} 1={o['1']} / 2={o['2']} / 3={o['3']}")
 
     lines: list[str] = [
-        f"# Focus, Mood & Medication Summary ({win} Days ending {today})",
+        f"# {f_lbl}, {m_lbl} & Medication Summary ({win} Days ending {today})",
         "",
-        "> Self-tracked timestamped log (1–3 scales: Focus 1=Low / 2=Okay / 3=High; "
-        "Mood 1=Low / 2=Flat / 3=Good; Energy 1=Low / 2=Steady / 3=Wired).",
+        f"> Self-tracked timestamped log (1–3 scales: {'; '.join(scale_parts)}).",
         "",
     ]
+    reset_notes = [
+        f"{facets[s]['label']} started fresh on `{facets[s]['effective_from'][:10]}`"
+        for s in FACET_SLOTS
+        if facets[s]["enabled"] and facets[s].get("effective_from")
+    ]
+    if reset_notes:
+        lines.append(f"> Scale note: {'; '.join(reset_notes)}. Earlier entries under previous labels are excluded from those averages.")
+        lines.append("")
 
     active_meds = [m for m in (medications or []) if int(m.get("active", 1)) == 1]
     if active_meds:
@@ -1139,13 +1274,13 @@ def build_prescriber_summary_markdown(
         [
             "## Overview",
             f"- **Days with entries:** {cov['logged_window']} of last {win} days ({cov['total_pulses_window']} timestamped entries)",
-            f"- **Overall averages:** Focus `{avg['focus'] or '—'}/3`, Mood `{avg['mood'] or '—'}/3`, Energy `{avg['energy'] or '—'}/3`",
+            f"- **Overall averages:** {f_lbl} `{avg['focus'] or '—'}/3`, {m_lbl} `{avg['mood'] or '—'}/3`, {e_lbl} `{avg['energy'] or '—'}/3`",
         ]
     )
     if analytics["mood_watch"]["active"]:
         mw = analytics["mood_watch"]
         lines.append(
-            f"- **Mood trend (last 14d):** Rated *Low* on **{mw['heavy_days_14']} of {mw['logged_mood_days_14']}** logged days (avg `{mw['avg_mood_14']}/3`)."
+            f"- **{m_lbl} trend (last 14d):** Rated *{facets['mood']['options']['1']}* on **{mw['heavy_days_14']} of {mw['logged_mood_days_14']}** logged days (avg `{mw['avg_mood_14']}/3`)."
         )
     lines.append("")
 
@@ -1166,10 +1301,10 @@ def build_prescriber_summary_markdown(
         m = med["med"]
         nm = med["no_med"]
         lines.append(
-            f"- **Med days ({m['days']}):** Focus `{m['focus'] or '—'}/3`, Mood `{m['mood'] or '—'}/3`, Energy `{m['energy'] or '—'}/3`"
+            f"- **Med days ({m['days']}):** {f_lbl} `{m['focus'] or '—'}/3`, {m_lbl} `{m['mood'] or '—'}/3`, {e_lbl} `{m['energy'] or '—'}/3`"
         )
         lines.append(
-            f"- **No-med days ({nm['days']}):** Focus `{nm['focus'] or '—'}/3`, Mood `{nm['mood'] or '—'}/3`, Energy `{nm['energy'] or '—'}/3`"
+            f"- **No-med days ({nm['days']}):** {f_lbl} `{nm['focus'] or '—'}/3`, {m_lbl} `{nm['mood'] or '—'}/3`, {e_lbl} `{nm['energy'] or '—'}/3`"
         )
         if med.get("by_medication"):
             for bm in med["by_medication"]:
@@ -1192,7 +1327,7 @@ def build_prescriber_summary_markdown(
                 suffix = f" — feel: {tags_s}" if tags_s else ""
                 lines.append(
                     f"- **{bm['med_name']}** ({type_prefix}{', '.join(count_parts)}): "
-                    f"Focus `{bm['focus'] or '—'}/3`, Mood `{bm['mood'] or '—'}/3`, Energy `{bm['energy'] or '—'}/3`"
+                    f"{f_lbl} `{bm['focus'] or '—'}/3`, {m_lbl} `{bm['mood'] or '—'}/3`, {e_lbl} `{bm['energy'] or '—'}/3`"
                     f"{vs_part}{suffix}"
                 )
         if med.get("combinations") and len(med["combinations"]) >= 2:
@@ -1201,7 +1336,7 @@ def build_prescriber_summary_markdown(
             for combo in med["combinations"]:
                 lines.append(
                     f"- **{combo['label']} ({combo['days']}d):** "
-                    f"Focus `{combo['focus'] or '—'}/3`, Mood `{combo['mood'] or '—'}/3`, Energy `{combo['energy'] or '—'}/3`"
+                    f"{f_lbl} `{combo['focus'] or '—'}/3`, {m_lbl} `{combo['mood'] or '—'}/3`, {e_lbl} `{combo['energy'] or '—'}/3`"
                 )
         if med.get("avg_hours_to_drop") is not None:
             lines.append(f"- **Average time from dose to wearing-off/crash entry:** `{med['avg_hours_to_drop']} hrs`")
@@ -1252,9 +1387,9 @@ def build_prescriber_summary_markdown(
     kept = [e for e in exps if e["status"] in {"playbook", "shelved"}]
     archived = [e for e in exps if e["status"] == "archived"]
     active = [e for e in exps if e["status"] == "active"]
-    lines.append("## Behavioral Interventions Tested")
+    lines.append("## Habits & Experiments")
     if kept:
-        lines.append("**Kept (Playbook / Shelved for rotation):**")
+        lines.append("**Kept (Habits / Paused for later):**")
         for e in kept:
             extra = f" — {e['verdict_note']}" if e.get("verdict_note") else ""
             lines.append(f"- {e['title']} (Effort: {e['effort_label']}, {e['total_done']} days done){extra}")

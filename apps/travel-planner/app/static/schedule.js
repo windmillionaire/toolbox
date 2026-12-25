@@ -6,8 +6,8 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=10";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=10";
+} from "/static/dates.js?v=13";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=13";
 import {
   dayColor,
   formatBookingStatusLabel,
@@ -16,7 +16,7 @@ import {
   formatTimeSlotLabel,
   googleMapsMultiStopRouteUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=10";
+} from "/static/travel_utils.js?v=13";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -26,7 +26,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=10";
+} from "/static/boards.js?v=13";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",

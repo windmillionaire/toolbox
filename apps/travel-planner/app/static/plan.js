@@ -1,5 +1,8 @@
 import {
   currentLocalMinutes,
+  currentMinutesInTz,
+  detectClientTimezone,
+  formatCurrentClockInTz,
   formatDateRange,
   formatMoney,
   formatPlainDate,
@@ -7,7 +10,10 @@ import {
   formatShortDuration,
   getTripTimingStatus,
   parseTimeMinutes,
-} from "/static/dates.js?v=10";
+  resolveActiveTripTimezone,
+  syncTimezoneCookie,
+  tzHeaders,
+} from "/static/dates.js?v=13";
 import {
   buildItineraryDigest,
   copyText,
@@ -20,7 +26,7 @@ import {
   googleMapsMultiStopRouteUrl,
   googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=10";
+} from "/static/travel_utils.js?v=13";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
@@ -628,9 +634,21 @@ function renderTripDossier(plan) {
   const flights = decisions.flights || [];
   const stays = decisions.accommodations || [];
 
-  const timing = getTripTimingStatus({ days, legs });
+  const activeDestTz = resolveActiveTripTimezone({ days, legs });
+  const deviceTz = detectClientTimezone();
+  const timing = activeDestTz?.isActiveDay
+    ? getTripTimingStatus({ days, legs, todayIso: activeDestTz.todayIso })
+    : getTripTimingStatus({ days, legs });
   const todayDay = timing?.mode === "active" ? timing.todayDay : null;
-  const nextUp = todayDay ? findNextUpItem(todayDay, currentLocalMinutes()) : null;
+  const activeDayTz = todayDay
+    ? String(todayDay.arrival_leg_timezone || todayDay.leg_timezone || activeDestTz?.timezone || "").trim()
+    : "";
+  const nowMinutes = activeDayTz ? currentMinutesInTz(activeDayTz) : currentLocalMinutes();
+  const nextUp = todayDay ? findNextUpItem(todayDay, nowMinutes) : null;
+  const clockTz = activeDayTz || activeDestTz?.timezone || "";
+  const clockLabel = clockTz ? formatCurrentClockInTz(clockTz) : "";
+  const clockCity = (todayDay && (todayDay.arrival_leg_name || todayDay.leg_name)) || activeDestTz?.label || "";
+  const tzDiffers = Boolean(clockTz && deviceTz && clockTz !== deviceTz);
 
   // 1. Editorial Hero + On-Trip Spotlight
   const firstStart = legs.find((l) => l.start_date)?.start_date || days.find((d) => d.day_date)?.day_date || "";
@@ -647,6 +665,15 @@ function renderTripDossier(plan) {
       ? el("span", {
           className: `chip num ${timing.mode === "active" ? "booked" : (timing.mode === "upcoming" ? "accent" : "")}`,
           textContent: timing.mode === "active" ? timing.longLabel : timing.label,
+        })
+      : null,
+    clockLabel
+      ? el("span", {
+          className: "chip num",
+          title: tzDiffers
+            ? `Destination time (${clockTz}) — your device is in ${deviceTz}`
+            : `Local destination time (${clockTz})`,
+          textContent: clockCity ? `${clockCity} · ${clockLabel}` : clockLabel,
         })
       : null,
     routeSummary ? el("span", { className: "hero-route-kicker", textContent: routeSummary }) : null,
@@ -1251,12 +1278,36 @@ async function init() {
     if (currentPlan?.trip?.id) flushChecklistQueue(currentPlan.trip.id);
   });
 
+  syncTimezoneCookie();
+  let liveTickTimer = null;
+  const refreshLiveTiming = () => {
+    if (document.visibilityState && document.visibilityState !== "visible") return;
+    syncTimezoneCookie();
+    if (currentPlan) {
+      renderTripDossier(currentPlan);
+    }
+  };
+  document.addEventListener("visibilitychange", refreshLiveTiming);
+  window.addEventListener("pageshow", refreshLiveTiming);
+  liveTickTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible" && currentPlan) {
+      const hasActive = resolveActiveTripTimezone({
+        days: currentPlan.days || [],
+        legs: currentPlan.legs || [],
+      })?.isActiveDay;
+      if (hasActive) renderTripDossier(currentPlan);
+    }
+  }, 60_000);
+  window.addEventListener("pagehide", () => {
+    if (liveTickTimer) window.clearInterval(liveTickTimer);
+  }, { once: true });
+
   const parts = window.location.pathname.split("/").filter(Boolean);
   const tripId = parts.length >= 2 && parts[0] === "plan" ? decodeURIComponent(parts[1]) : "";
 
   if (!tripId) {
     try {
-      const res = await fetch("/api/plan/index", { credentials: "same-origin" });
+      const res = await fetch("/api/plan/index", { credentials: "same-origin", headers: tzHeaders() });
       const fromCache = res.headers.get("X-Travel-Offline-Cache") === "1";
       if (res.status === 401) {
         setStatus("Sign In Required");
@@ -1281,7 +1332,10 @@ async function init() {
   }
 
   try {
-    const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}/plan`, { credentials: "same-origin" });
+    const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}/plan`, {
+      credentials: "same-origin",
+      headers: tzHeaders(),
+    });
     const fromCache = res.headers.get("X-Travel-Offline-Cache") === "1";
     if (res.status === 401) {
       setStatus("Sign In Required");

@@ -52,19 +52,25 @@ export function renderTrendChart(
   container,
   fullSeries,
   windowDays = 30,
-  { showEnergy = false, onSelectDate = null, overlayExperiment = null } = {},
+  { showEnergy = false, onSelectDate = null, overlayExperiment = null, facetLabels = null } = {},
 ) {
   container.replaceChildren();
+  const fLbl = facetLabels?.focus?.label || "Focus";
+  const mLbl = facetLabels?.mood?.label || "Mood";
+  const eLbl = facetLabels?.energy?.label || "Energy";
+  const fOn = facetLabels?.focus?.enabled !== false;
+  const mOn = facetLabels?.mood?.enabled !== false;
+  const eOn = facetLabels?.energy?.enabled !== false;
   const all = fullSeries || [];
   const days = Math.max(7, Number(windowDays) || all.length || 14);
   const series = all.slice(-days);
   const hasAny = series.some(
-    (d) => d.focus != null || d.mood != null || (showEnergy && d.energy != null),
+    (d) => (fOn && d.focus != null) || (mOn && d.mood != null) || (showEnergy && eOn && d.energy != null),
   );
   if (!hasAny) {
     const empty = document.createElement("p");
     empty.className = "muted small-note";
-    empty.textContent = `Log a couple days or quick moments to see your ${days}-day focus & mood curve here.`;
+    empty.textContent = `Log a couple days to see your ${days}-day chart here.`;
     container.append(empty);
     return;
   }
@@ -90,7 +96,7 @@ export function renderTrendChart(
     viewBox: `0 0 ${width} ${height}`,
     class: "trend-svg",
     role: "img",
-    "aria-label": `${series.length}-day focus, mood${showEnergy ? ", and energy" : ""}${hasOverlay ? `, with ${overlayExperiment.title} overlay` : ""} chart`,
+    "aria-label": `${series.length}-day ${fLbl}, ${mLbl}${showEnergy && eOn ? `, and ${eLbl}` : ""}${hasOverlay ? `, with ${overlayExperiment.title} overlay` : ""} chart`,
   });
 
   const yFor = (val) => padT + innerH - ((val - 1) / 2) * innerH;
@@ -252,11 +258,11 @@ export function renderTrendChart(
     });
   };
 
-  if (showEnergy) {
+  if (showEnergy && eOn) {
     drawLine("energy", "line-energy", "dot-energy");
   }
-  drawLine("focus", "line-focus", "dot-focus");
-  drawLine("mood", "line-mood", "dot-mood");
+  if (fOn) drawLine("focus", "line-focus", "dot-focus");
+  if (mOn) drawLine("mood", "line-mood", "dot-mood");
 
   // Interactive HTML tooltip popover (works on hover, touch tap, and keyboard focus)
   const tooltip = document.createElement("div");
@@ -325,9 +331,9 @@ export function renderTrendChart(
     const metrics = document.createElement("div");
     metrics.className = "chart-tooltip-metrics num";
     const parts = [];
-    if (pt.focus != null) parts.push(`Focus ${fmtMetric(pt.focus)}/3`);
-    if (pt.mood != null) parts.push(`Mood ${fmtMetric(pt.mood)}/3`);
-    if (pt.energy != null) parts.push(`Energy ${fmtMetric(pt.energy)}/3`);
+    if (fOn && pt.focus != null) parts.push(`${fLbl} ${fmtMetric(pt.focus)}/3`);
+    if (mOn && pt.mood != null) parts.push(`${mLbl} ${fmtMetric(pt.mood)}/3`);
+    if (eOn && pt.energy != null) parts.push(`${eLbl} ${fmtMetric(pt.energy)}/3`);
     if (pt.pulse_count) parts.push(`${pt.pulse_count} ${pt.pulse_count === 1 ? "entry" : "entries"}`);
     metrics.textContent = parts.join(" · ") || "Logged day";
     tooltip.append(metrics);
@@ -378,9 +384,9 @@ export function renderTrendChart(
     const rectW = Math.min(width - padR + 4 - rectX, half * 2);
 
     const labelParts = [prettyDate(pt.date)];
-    if (pt.focus != null) labelParts.push(`Focus ${pt.focus} of 3`);
-    if (pt.mood != null) labelParts.push(`Mood ${pt.mood} of 3`);
-    if (pt.energy != null) labelParts.push(`Energy ${pt.energy} of 3`);
+    if (fOn && pt.focus != null) labelParts.push(`${fLbl} ${pt.focus} of 3`);
+    if (mOn && pt.mood != null) labelParts.push(`${mLbl} ${pt.mood} of 3`);
+    if (eOn && pt.energy != null) labelParts.push(`${eLbl} ${pt.energy} of 3`);
     if (pt.med_status === "taken" || pt.med_status === "half") labelParts.push("Med day");
     if (pt.has_crash) labelParts.push("Crash logged");
     else if (pt.has_wear_off) labelParts.push("Wearing off logged");
@@ -457,11 +463,10 @@ export function renderTrendChart(
 
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  const legendItems = [
-    ["swatch-focus", "Focus"],
-    ["swatch-mood", "Mood"],
-  ];
-  if (showEnergy) legendItems.push(["swatch-energy", "Energy"]);
+  const legendItems = [];
+  if (fOn) legendItems.push(["swatch-focus", fLbl]);
+  if (mOn) legendItems.push(["swatch-mood", mLbl]);
+  if (showEnergy && eOn) legendItems.push(["swatch-energy", eLbl]);
   legendItems.push(["swatch-med", "Med day"]);
   if (hasAnyDrops) legendItems.push(["swatch-crash", "Crash / wear-off"]);
   if (hasOverlay) {
@@ -495,9 +500,15 @@ export function renderTrendChart(
 export function renderPostDoseChart(
   container,
   curveData,
-  { showEnergy = false, onSelectCrash = null } = {},
+  { showEnergy = false, onSelectCrash = null, facetLabels = null } = {},
 ) {
   container.replaceChildren();
+  const fLbl = facetLabels?.focus?.label || "Focus";
+  const mLbl = facetLabels?.mood?.label || "Mood";
+  const eLbl = facetLabels?.energy?.label || "Energy";
+  const fOn = facetLabels?.focus?.enabled !== false;
+  const mOn = facetLabels?.mood?.enabled !== false;
+  const eOn = facetLabels?.energy?.enabled !== false;
   const buckets = Array.isArray(curveData?.buckets) ? curveData.buckets : [];
   const hasAny = buckets.some(
     (b) => b.focus != null || b.mood != null || (showEnergy && b.energy != null) || b.drop_count > 0,
@@ -527,7 +538,7 @@ export function renderPostDoseChart(
     viewBox: `0 0 ${width} ${height}`,
     class: "trend-svg",
     role: "img",
-    "aria-label": `Post-dose focus, mood${showEnergy ? ", and energy" : ""} response curve across hours after dose`,
+    "aria-label": `Post-dose ${fLbl}, ${mLbl}${showEnergy && eOn ? `, and ${eLbl}` : ""} response curve across hours after dose`,
   });
 
   const yFor = (val) => padT + innerH - ((val - 1) / 2) * innerH;
@@ -655,11 +666,11 @@ export function renderPostDoseChart(
     });
   };
 
-  if (showEnergy) {
+  if (showEnergy && eOn) {
     drawCurve("energy", "line-energy", "dot-energy");
   }
-  drawCurve("focus", "line-focus", "dot-focus");
-  drawCurve("mood", "line-mood", "dot-mood");
+  if (fOn) drawCurve("focus", "line-focus", "dot-focus");
+  if (mOn) drawCurve("mood", "line-mood", "dot-mood");
 
   const tooltip = document.createElement("div");
   tooltip.className = "chart-tooltip";
@@ -702,10 +713,10 @@ export function renderPostDoseChart(
     const metrics = document.createElement("div");
     metrics.className = "chart-tooltip-metrics num";
     const parts = [];
-    if (b.focus != null) parts.push(`Focus ${fmtMetric(b.focus)}/3`);
-    if (b.mood != null) parts.push(`Mood ${fmtMetric(b.mood)}/3`);
-    if (b.energy != null) parts.push(`Energy ${fmtMetric(b.energy)}/3`);
-    metrics.textContent = parts.join(" · ") || "No facet ratings";
+    if (fOn && b.focus != null) parts.push(`${fLbl} ${fmtMetric(b.focus)}/3`);
+    if (mOn && b.mood != null) parts.push(`${mLbl} ${fmtMetric(b.mood)}/3`);
+    if (eOn && b.energy != null) parts.push(`${eLbl} ${fmtMetric(b.energy)}/3`);
+    metrics.textContent = parts.join(" · ") || "No ratings";
     tooltip.append(metrics);
 
     if (b.drop_count > 0) {
@@ -744,9 +755,9 @@ export function renderPostDoseChart(
     const x = xFor(idx);
     const rectX = Math.max(padL, x - slotW / 2);
     const labelParts = [`${b.label} post-dose`, `${b.count} entries`];
-    if (b.focus != null) labelParts.push(`Focus ${b.focus} of 3`);
-    if (b.mood != null) labelParts.push(`Mood ${b.mood} of 3`);
-    if (b.energy != null) labelParts.push(`Energy ${b.energy} of 3`);
+    if (fOn && b.focus != null) labelParts.push(`${fLbl} ${b.focus} of 3`);
+    if (mOn && b.mood != null) labelParts.push(`${mLbl} ${b.mood} of 3`);
+    if (eOn && b.energy != null) labelParts.push(`${eLbl} ${b.energy} of 3`);
     if (b.drop_count > 0) labelParts.push(`${b.drop_count} crash or wear-off entries`);
 
     const hit = el("rect", {
@@ -820,11 +831,10 @@ export function renderPostDoseChart(
 
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  const legendItems = [
-    ["swatch-focus", "Focus"],
-    ["swatch-mood", "Mood"],
-  ];
-  if (showEnergy) legendItems.push(["swatch-energy", "Energy"]);
+  const legendItems = [];
+  if (fOn) legendItems.push(["swatch-focus", fLbl]);
+  if (mOn) legendItems.push(["swatch-mood", mLbl]);
+  if (showEnergy && eOn) legendItems.push(["swatch-energy", eLbl]);
   if (hasAnyDrops) legendItems.push(["swatch-crash", "Crash / wear-off"]);
 
   for (const [cls, label] of legendItems) {
@@ -839,7 +849,7 @@ export function renderPostDoseChart(
     const pk = document.createElement("span");
     pk.className = "muted tiny";
     pk.style.marginInlineStart = "auto";
-    pk.textContent = `Peak focus: ${curveData.peak_focus_window} post-dose`;
+    pk.textContent = `Peak ${fLbl.toLowerCase()}: ${curveData.peak_focus_window} post-dose`;
     legend.append(pk);
   }
   container.append(legend);

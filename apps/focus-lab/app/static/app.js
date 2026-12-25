@@ -1,12 +1,12 @@
-import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=13";
-import { renderMarkdown } from "/static/markdown.js?v=13";
+import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=15";
+import { renderMarkdown } from "/static/markdown.js?v=15";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=13";
+} from "/static/offline_queue.js?v=15";
 
 const $ = (id) => document.getElementById(id);
 
@@ -37,12 +37,6 @@ function isTypingTarget(el) {
 }
 
 const FALLBACK_TAGS = [
-  { slug: "smooth", label: "Smooth", category: "feel" },
-  { slug: "flat", label: "Flat", category: "feel" },
-  { slug: "wired", label: "Wired", category: "feel" },
-  { slug: "anxious", label: "Anxious", category: "feel" },
-  { slug: "no_appetite", label: "No appetite", category: "feel" },
-  { slug: "headache", label: "Headache", category: "feel" },
   { slug: "bad_sleep", label: "Rough sleep", category: "context" },
   { slug: "good_sleep", label: "Good sleep", category: "context" },
   { slug: "ate_protein", label: "Ate protein", category: "context" },
@@ -53,7 +47,54 @@ const FALLBACK_TAGS = [
   { slug: "phone_spiral", label: "Screen spiral", category: "context" },
   { slug: "in_flow", label: "In flow", category: "context" },
   { slug: "stuck", label: "Stuck", category: "context" },
+  { slug: "smooth", label: "Smooth", category: "feel" },
+  { slug: "flat", label: "Flat", category: "feel" },
+  { slug: "wired", label: "Wired", category: "feel" },
+  { slug: "anxious", label: "Anxious", category: "feel" },
+  { slug: "no_appetite", label: "No appetite", category: "feel" },
+  { slug: "headache", label: "Headache", category: "feel" },
 ];
+
+const FACET_SLOTS = ["focus", "mood", "energy"];
+
+function defaultFacetConfig() {
+  return {
+    facets: {
+      focus: { label: "Focus", options: { 1: "Low", 2: "Okay", 3: "High" }, enabled: true, effective_from: "" },
+      mood: { label: "Mood", options: { 1: "Low", 2: "Flat", 3: "Good" }, enabled: true, effective_from: "" },
+      energy: { label: "Energy", options: { 1: "Low", 2: "Steady", 3: "Wired" }, enabled: true, effective_from: "" },
+    },
+    show_meds: null,
+    history: [],
+  };
+}
+
+function normalizeFacetConfig(raw) {
+  const base = defaultFacetConfig();
+  if (!raw || typeof raw !== "object") return base;
+  const src = raw.facets && typeof raw.facets === "object" ? raw.facets : raw;
+  for (const slot of FACET_SLOTS) {
+    const item = src?.[slot];
+    if (!item || typeof item !== "object") continue;
+    const cur = base.facets[slot];
+    if (typeof item.label === "string" && item.label.trim()) cur.label = item.label.trim().slice(0, 24);
+    if (item.options && typeof item.options === "object") {
+      for (const k of ["1", "2", "3"]) {
+        const v = item.options[k] ?? item.options[Number(k)];
+        if (typeof v === "string" && v.trim()) cur.options[k] = v.trim().slice(0, 20);
+      }
+    }
+    if ("enabled" in item) cur.enabled = Boolean(item.enabled);
+    if (typeof item.effective_from === "string") cur.effective_from = item.effective_from.trim();
+  }
+  if ("show_meds" in raw) {
+    base.show_meds = raw.show_meds === null || raw.show_meds === undefined ? null : Boolean(raw.show_meds);
+  }
+  if (Array.isArray(raw.history)) {
+    base.history = raw.history.filter((h) => h && typeof h === "object");
+  }
+  return base;
+}
 
 const GOAL_FILTERS = [
   ["all", "All"],
@@ -75,8 +116,8 @@ const GOAL_SHORT_TEXT = {
 
 const EXPERIMENT_STATUS_TEXT = {
   active: "Active",
-  playbook: "Playbook",
-  shelved: "Shelved",
+  playbook: "Habit",
+  shelved: "Paused",
   archived: "Archived",
 };
 
@@ -99,9 +140,6 @@ function experimentStatusBadgeClass(status) {
   return "badge";
 }
 
-const FOCUS_TEXT = { 1: "Low", 2: "Okay", 3: "High" };
-const MOOD_TEXT = { 1: "Low", 2: "Flat", 3: "Good" };
-const ENERGY_TEXT = { 1: "Low", 2: "Steady", 3: "Wired" };
 const MED_EVENT_TEXT = {
   no_med: "No Med",
   took_med: "Took Med",
@@ -220,7 +258,58 @@ function buildMedPayloadFromDraft(draft, medsList) {
   };
 }
 
+function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+  } catch {
+    /* ignore cookie restrictions */
+  }
+  return tz;
+}
+
+function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
+function shortTzAbbr(tzName, occurredAt = "") {
+  if (!tzName) return "";
+  try {
+    const dt = occurredAt ? new Date(occurredAt) : new Date();
+    const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tzName,
+      timeZoneName: "short",
+    }).formatToParts(safeDt);
+    return parts.find((p) => p.type === "timeZoneName")?.value || tzName;
+  } catch {
+    return tzName;
+  }
+}
+
 function localDateIso(d = new Date()) {
+  if (
+    arguments.length === 0 &&
+    typeof globalThis.Temporal !== "undefined" &&
+    globalThis.Temporal.Now?.plainDateISO
+  ) {
+    try {
+      return globalThis.Temporal.Now.plainDateISO().toString();
+    } catch {
+      /* fall through */
+    }
+  }
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
@@ -367,7 +456,8 @@ function pulseTimeOfDayBucket(pulse) {
   return "evening";
 }
 
-const TAB_ORDER = ["log", "lab", "patterns", "setup", "doctor"];
+const TAB_ORDER = ["log", "lab", "habits", "patterns", "setup"];
+const ALL_PANELS = ["log", "lab", "habits", "patterns", "setup", "doctor"];
 const VALID_WINDOWS = new Set([14, 30, 60, 90]);
 
 const state = {
@@ -378,6 +468,7 @@ const state = {
   windowDays: 30,
   selectedDate: localDateIso(),
   dashboard: null,
+  facetConfig: defaultFacetConfig(),
   userTags: [...FALLBACK_TAGS],
   tagSuggestions: [],
   recentActivities: [],
@@ -392,6 +483,7 @@ const state = {
     med_event: "",
     med_events: {},
     tags: [],
+    noteOpen: false,
     customTimeOpen: false,
   },
   editPulseId: "",
@@ -406,12 +498,14 @@ const state = {
   },
   editMedId: "",
   editExpId: "",
+  createAsHabit: false,
+  renameTagSlug: "",
   labGoal: "all",
   labEffort: "low_medium",
   labExcluded: [],
   labDealt: [],
   fullCatalogLoaded: false,
-  playbookFilter: "all",
+  experimentsFilter: "all",
   verdictExpId: "",
   verdictDraft: { helped: "", effort: "", status: "playbook" },
   summaryMarkdown: "",
@@ -674,6 +768,15 @@ function syncViewHash({ replace = true } = {}) {
   writeHashState({ tab: state.activeTab, days: state.windowDays }, { replace });
 }
 
+function syncWindowSelects(daysVal) {
+  const str = String(daysVal);
+  const topSel = $("days-select");
+  if (topSel) topSel.value = str;
+  for (const el of document.querySelectorAll(".window-days-mirror")) {
+    el.value = str;
+  }
+}
+
 function restoreInitialViewPrefs() {
   const hash = readHashState();
   const hashDays = Number(hash.days);
@@ -689,10 +792,9 @@ function restoreInitialViewPrefs() {
       ? savedDays
       : 30;
   state.windowDays = chosenDays;
-  const sel = $("days-select");
-  if (sel) sel.value = String(chosenDays);
+  syncWindowSelects(chosenDays);
 
-  if (hash.tab && TAB_ORDER.includes(hash.tab)) {
+  if (hash.tab && ALL_PANELS.includes(hash.tab)) {
     state.activeTab = hash.tab;
   }
 }
@@ -703,11 +805,11 @@ function applyFromHash() {
   let daysChanged = false;
   if (VALID_WINDOWS.has(nextDays) && nextDays !== state.windowDays) {
     state.windowDays = nextDays;
-    $("days-select").value = String(nextDays);
+    syncWindowSelects(nextDays);
     try { localStorage.setItem("focus.windowDays", String(nextDays)); } catch { /* ignore */ }
     daysChanged = true;
   }
-  const nextTab = hash.tab && TAB_ORDER.includes(hash.tab) ? hash.tab : "log";
+  const nextTab = hash.tab && ALL_PANELS.includes(hash.tab) ? hash.tab : "log";
   if (nextTab !== state.activeTab) {
     switchTab(nextTab, "", { syncHash: false });
   }
@@ -719,8 +821,8 @@ function applyFromHash() {
 async function apiJson(url, options = {}) {
   const opts = {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers: tzHeaders({ "Content-Type": "application/json", ...(options.headers || {}) }),
   };
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
@@ -736,6 +838,97 @@ function activeMedications() {
   return (state.medications || []).filter(
     (m) => Number(m.active) === 1 && !state.pendingDeletes.meds.has(m.id),
   );
+}
+
+function facetSpec(slot) {
+  const base = defaultFacetConfig().facets[slot];
+  return state.facetConfig?.facets?.[slot] || base;
+}
+
+function facetSpecAt(slot, occurredAtIso = "") {
+  const cur = facetSpec(slot);
+  if (!occurredAtIso) return cur;
+  const pMs = Date.parse(occurredAtIso);
+  if (!Number.isFinite(pMs)) return cur;
+  const hist = Array.isArray(state.facetConfig?.history) ? state.facetConfig.history : [];
+  // Find earliest discontinuous change for this slot after the entry's timestamp
+  let earliest = null;
+  let earliestMs = Infinity;
+  for (const h of hist) {
+    if (h?.slot !== slot || h?.continuity !== "discontinuous" || !h?.changed_at) continue;
+    const cMs = Date.parse(h.changed_at);
+    if (Number.isFinite(cMs) && cMs > pMs && cMs < earliestMs) {
+      earliestMs = cMs;
+      earliest = h;
+    }
+  }
+  if (earliest && earliest.old_label && earliest.old_options) {
+    return {
+      label: earliest.old_label,
+      options: earliest.old_options,
+      enabled: true,
+      effective_from: "",
+    };
+  }
+  return cur;
+}
+
+function facetOptionText(slot, val, occurredAtIso = "") {
+  const spec = facetSpecAt(slot, occurredAtIso);
+  return spec?.options?.[String(val)] || String(val);
+}
+
+function shouldShowMedsOnLog() {
+  const pref = state.facetConfig?.show_meds;
+  if (pref === true) return true;
+  if (pref === false) return false;
+  return activeMedications().length > 0;
+}
+
+function hasAnyMedActivity() {
+  if (shouldShowMedsOnLog()) return true;
+  if ((state.medications || []).length > 0) return true;
+  const mc = state.dashboard?.analytics?.med_comparison;
+  if (!mc) return false;
+  return Boolean(mc.med?.days > 0 || mc.no_med?.days > 0 || (mc.by_medication?.length || 0) > 0);
+}
+
+function applyFacetConfigToDom() {
+  for (const slot of FACET_SLOTS) {
+    const spec = facetSpec(slot);
+    const group = $(`facet-group-${slot}`);
+    const legend = $(`facet-legend-${slot}`);
+    if (group) group.hidden = !spec.enabled;
+    if (legend) legend.textContent = spec.label;
+    const row = document.querySelector(`#pulse-form [data-pfield="${slot}"]`);
+    if (row) {
+      for (const btn of row.querySelectorAll(".seg-btn")) {
+        const val = btn.dataset.value;
+        btn.textContent = spec.options?.[val] || val;
+      }
+    }
+  }
+
+  const medFieldset = $("pulse-med-fieldset");
+  if (medFieldset) medFieldset.hidden = !shouldShowMedsOnLog();
+
+  const medChip = $("advisor-chip-meds");
+  if (medChip) medChip.hidden = !hasAnyMedActivity();
+
+  const fSpec = facetSpec("focus");
+  const mSpec = facetSpec("mood");
+  const eSpec = facetSpec("energy");
+  const lowF = $("tfilter-low-focus");
+  if (lowF) lowF.textContent = `${fSpec.options["1"]} ${fSpec.label}`;
+  const lowM = $("tfilter-low-mood");
+  if (lowM) lowM.textContent = `${mSpec.options["1"]} ${mSpec.label}`;
+  const mwHead = $("mood-watch-heading");
+  if (mwHead) mwHead.textContent = `${mSpec.label} trend (14 days)`;
+  const energyToggle = $("chart-energy-toggle");
+  if (energyToggle) {
+    energyToggle.hidden = !eSpec.enabled;
+    energyToggle.textContent = state.showEnergySeries ? `✓ ${eSpec.label} line` : `+ ${eSpec.label} line`;
+  }
 }
 
 function tagLabelFor(slug) {
@@ -919,8 +1112,34 @@ function wireChatComposer(form, textarea) {
   return { resetHeight: syncHeight };
 }
 
-function renderSuiteSwitcher(suite) {
+function closeSuiteSwitcherPopover() {
+  const pop = document.getElementById("suite-switcher-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch {
+      /* ignore */
+    }
+  }
+  pop.classList.remove(":popover-open");
   const btn = document.getElementById("suite-switcher-btn");
+  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateSuiteAccountUser(label = "") {
+  const el = document.getElementById("suite-account-user");
+  if (!el) return;
+  const text = String(label || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user || state.offlineMode) } = {}) {
+  const btn = document.getElementById("suite-switcher-btn");
+  const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
   const footer = document.getElementById("suite-popover-footer");
   if (!btn || !list || !footer) return;
@@ -930,12 +1149,16 @@ function renderSuiteSwitcher(suite) {
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
+  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
-  if (!apps.length && !wakeOrigin) {
+  if (appsSection) appsSection.hidden = apps.length === 0;
+
+  if (!hasSuiteLinks && !allowMobileMenu) {
     btn.hidden = true;
+    btn.classList.remove("suite-switcher-mobile-only");
     return;
   }
 
@@ -987,6 +1210,7 @@ function renderSuiteSwitcher(suite) {
     footer.hidden = true;
   }
 
+  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
@@ -995,6 +1219,7 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
+  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -1029,7 +1254,9 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   };
 
   const syncScrim = (open) => {
-    if (scrim) scrim.hidden = !(open && isMobile());
+    const mobileOverlayOpen = Boolean(open && isMobile());
+    if (scrim) scrim.hidden = !mobileOverlayOpen;
+    document.documentElement.classList.toggle("advisor-drawer-open", mobileOverlayOpen);
   };
 
   const setAdvisorOpen = (open, { persist = true } = {}) => {
@@ -1038,6 +1265,7 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
     syncScrim(next);
     if (persist && !isMobile()) {
       try { localStorage.setItem(OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
@@ -1118,6 +1346,10 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   toggleBtn?.addEventListener("click", () => {
     setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
   });
+  menuAdvisorBtn?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
+  });
   scrim?.addEventListener("click", () => setAdvisorOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -1130,7 +1362,8 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setAdvisorOpen(false, { persist: false });
-      toggleBtn?.focus();
+      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : document.getElementById("suite-switcher-btn");
+      returnFocusEl?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -1140,6 +1373,41 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   });
 
   return { setAdvisorOpen, applyWidth, resetWidth };
+}
+
+// ── iOS VisualViewport & Keyboard Sync (prevents black-void clipping) ────────
+function initIosViewportSync() {
+  if (!window.visualViewport) return;
+  const sync = () => {
+    const vv = window.visualViewport;
+    const kbOpen = vv.height < window.innerHeight - 80;
+    const isMobile = window.innerWidth <= 960;
+    document.documentElement.style.setProperty(
+      "--app-height",
+      kbOpen ? `${Math.round(vv.height)}px` : "100dvh",
+    );
+    document.documentElement.style.setProperty(
+      "--vv-offset-top",
+      kbOpen && isMobile ? `${Math.max(0, Math.round(vv.offsetTop))}px` : "0px",
+    );
+    if (!kbOpen && !isMobile && window.scrollY !== 0) {
+      window.scrollTo(0, 0);
+    }
+    if (kbOpen && state.advisorOpen && document.activeElement === $("advisor-input")) {
+      const box = $("advisor-messages");
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+  };
+  window.visualViewport.addEventListener("resize", sync, { passive: true });
+  window.visualViewport.addEventListener("scroll", sync, { passive: true });
+  document.addEventListener("focusout", () => {
+    window.setTimeout(() => {
+      if (window.innerWidth > 960 && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      sync();
+    }, 120);
+  });
 }
 
 // ── Offline Queue ────────────────────────────────────────────────────────────
@@ -1201,6 +1469,8 @@ const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 let googleButtonInitialized = false;
 
 function showAuthGate(errMsg = "") {
+  closeSuiteSwitcherPopover();
+  updateSuiteAccountUser("");
   stopDoseRefreshTimer();
   state.user = null;
   state.suite = null;
@@ -1284,8 +1554,9 @@ function initGoogleSignIn() {
 }
 
 async function checkAuthAndBoot() {
+  syncTimezoneCookie();
   try {
-    const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
+    const resp = await fetch("/api/auth/me", { credentials: "same-origin", headers: tzHeaders() });
     if (!resp.ok) throw new Error("offline");
     const data = await resp.json();
     state.config = data.config || {};
@@ -1304,6 +1575,8 @@ async function checkAuthAndBoot() {
     state.offlineMode = true;
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
+    updateSuiteAccountUser("Offline Capture");
+    renderSuiteSwitcher(null, { allowMobileMenu: true });
     startDoseRefreshTimer();
     renderPulseTagsRow();
     await updateOfflineBadge();
@@ -1317,10 +1590,14 @@ async function bootstrapAuthenticated() {
   startDoseRefreshTimer();
   const advisorEnabled = state.config.advisor_enabled !== false;
   $("toggle-advisor-btn").hidden = !advisorEnabled;
+  const mobileActions = $("suite-mobile-actions");
+  if (mobileActions) mobileActions.hidden = !advisorEnabled;
   for (const el of document.querySelectorAll(".advisor-only")) {
     el.hidden = !advisorEnabled;
   }
-  $("user-pill").textContent = state.user ? state.user.email : "";
+  const userLabel = state.user ? state.user.email : "";
+  $("user-pill").textContent = userLabel;
+  updateSuiteAccountUser(userLabel);
   renderSuiteSwitcher(state.suite);
 
   if (!advisorEnabled) {
@@ -1336,17 +1613,18 @@ async function bootstrapAuthenticated() {
   switchTab(state.activeTab, "", { syncHash: false });
 }
 
-// ── Health-Tracker Style Tab Navigation ──────────────────────────────────────
+// ── 5-Tab Navigation (+ Doctor Summary sub-view under Settings) ──────────────
 function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) {
-  const next = TAB_ORDER.includes(tabName) ? tabName : "log";
+  const next = ALL_PANELS.includes(tabName) ? tabName : "log";
   const changed = next !== state.activeTab;
   state.activeTab = next;
   if (syncHash) {
     syncViewHash({ replace: !changed });
   }
+  const highlightedTab = next === "doctor" ? "setup" : next;
   const tabs = [...document.querySelectorAll('.tabs-bar [role="tab"]')];
   for (const tab of tabs) {
-    const selected = tab.dataset.tab === next;
+    const selected = tab.dataset.tab === highlightedTab;
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
     if (selected) {
@@ -1357,9 +1635,12 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     panel.hidden = panel.id !== `panel-${next}`;
   }
   if (next === "lab") {
-    renderPlaybookList();
+    renderLabActiveExperiments();
+    renderExperimentsList();
     renderRotateReady();
     if (!state.labDealt.length) dealLabCards(false);
+  } else if (next === "habits") {
+    renderHabitsTab();
   } else if (next === "patterns") {
     renderPatternsTab();
   } else if (next === "setup") {
@@ -1382,6 +1663,7 @@ async function loadDashboard() {
     );
     state.dashboard = data;
     state.offlineMode = false;
+    if (data.facet_config) state.facetConfig = normalizeFacetConfig(data.facet_config);
     if (Array.isArray(data.user_tags)) state.userTags = data.user_tags;
     state.tagSuggestions = Array.isArray(data.tag_suggestions) ? data.tag_suggestions : [];
     state.recentActivities = Array.isArray(data.recent_activities) ? data.recent_activities : [];
@@ -1395,7 +1677,7 @@ async function loadDashboard() {
 
     await updateOfflineBadge();
     updateTabBadges();
-    renderRecentActivitiesAutocomplete();
+    applyFacetConfigToDom();
     renderQuickPresetsBar();
     renderPulseTagsRow();
     renderPulseMedControls();
@@ -1406,8 +1688,11 @@ async function loadDashboard() {
     renderLogTab();
     renderSetupTab();
     if (state.activeTab === "lab") {
-      renderPlaybookList();
+      renderLabActiveExperiments();
+      renderExperimentsList();
       renderRotateReady();
+    } else if (state.activeTab === "habits") {
+      renderHabitsTab();
     } else if (state.activeTab === "patterns") {
       renderPatternsTab();
     } else if (state.activeTab === "doctor") {
@@ -1415,10 +1700,12 @@ async function loadDashboard() {
     }
     if (data.profile) {
       state.profileNotesSaved = data.profile.notes || "";
+      state.profileTzSaved = (data.profile.timezone || "").trim();
       const notesEl = $("profile-notes");
       if (notesEl && !state.profileNotesDirty && document.activeElement !== notesEl) {
         notesEl.value = state.profileNotesSaved;
       }
+      syncProfileTzUi(state.profileTzSaved);
     }
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
@@ -1428,43 +1715,9 @@ async function loadDashboard() {
     }
     state.offlineMode = true;
     await updateOfflineBadge();
+    applyFacetConfigToDom();
     renderLogTab();
     showToast("Offline — entries will queue locally and sync later.", { tone: "warm" });
-  }
-}
-
-function renderRecentActivitiesAutocomplete() {
-  const dl = $("recent-activities-list");
-  const chips = $("recent-activity-chips");
-  if (!dl || !chips) return;
-  const seen = new Set();
-  const list = [];
-  for (const raw of state.recentActivities || []) {
-    const clean = String(raw || "").trim();
-    const key = clean.toLowerCase();
-    if (!clean || seen.has(key)) continue;
-    seen.add(key);
-    list.push(clean);
-  }
-  dl.replaceChildren();
-  for (const act of list) {
-    const opt = document.createElement("option");
-    opt.value = act;
-    dl.append(opt);
-  }
-  chips.replaceChildren();
-  const topChips = list.slice(0, 5);
-  chips.hidden = topChips.length === 0;
-  for (const act of topChips) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chip-btn";
-    b.textContent = act;
-    b.addEventListener("click", () => {
-      $("pulse-activity").value = act;
-      syncPulseFormUi();
-    });
-    chips.append(b);
   }
 }
 
@@ -1472,20 +1725,38 @@ function updateTabBadges() {
   const exps = state.dashboard?.analytics?.experiments || [];
   const reviewCount = exps.filter((e) => e.ready_for_verdict || e.rotate_ready).length;
   const revEl = $("badge-review");
-  revEl.textContent = String(reviewCount);
-  revEl.hidden = reviewCount === 0;
+  if (revEl) {
+    revEl.textContent = String(reviewCount);
+    revEl.hidden = reviewCount === 0;
+  }
 
   const sugCount = state.tagSuggestions.length;
   const sugEl = $("badge-suggestions");
-  sugEl.textContent = String(sugCount);
-  sugEl.hidden = sugCount === 0;
+  if (sugEl) {
+    sugEl.textContent = String(sugCount);
+    sugEl.hidden = sugCount === 0;
+  }
 }
 
 function renderPulseTagsRow() {
   const tagBox = $("pulse-tags-row");
+  if (!tagBox) return;
   tagBox.replaceChildren();
-  const visibleTags = (state.userTags || []).filter((t) => !state.pendingDeletes.tags.has(t.slug));
-  const activeSlugs = new Set(visibleTags.map((t) => t.slug));
+  const showMedFeels = shouldShowMedsOnLog();
+  const visibleTags = (state.userTags || []).filter((t) => {
+    if (state.pendingDeletes.tags.has(t.slug)) return false;
+    if (!showMedFeels && t.category === "feel" && !state.pulseDraft.tags.includes(t.slug)) {
+      return false;
+    }
+    return true;
+  });
+  // Context/everyday tags first, med-feel tags after
+  visibleTags.sort((a, b) => {
+    const aFeel = a.category === "feel" ? 1 : 0;
+    const bFeel = b.category === "feel" ? 1 : 0;
+    return aFeel - bFeel;
+  });
+  const activeSlugs = new Set((state.userTags || []).filter((t) => !state.pendingDeletes.tags.has(t.slug)).map((t) => t.slug));
   state.pulseDraft.tags = state.pulseDraft.tags.filter((s) => activeSlugs.has(s));
 
   for (const tag of visibleTags) {
@@ -1504,9 +1775,28 @@ function renderPulseTagsRow() {
     tagBox.append(b);
   }
 
-  $("jump-tags-btn").textContent = state.tagSuggestions.length
-    ? `Edit (${state.tagSuggestions.length} suggested)`
-    : "Edit";
+  // Inline "+ Tag" chip for effortless 1-tap tag creation without leaving Log
+  const addChip = document.createElement("button");
+  addChip.type = "button";
+  addChip.className = "chip-btn chip-btn-add";
+  addChip.textContent = "+ Tag";
+  addChip.title = "Add a new quick tag";
+  addChip.addEventListener("click", () => {
+    const dlg = $("quick-tag-dialog");
+    const inp = $("quick-tag-label");
+    if (!dlg || !inp) return;
+    inp.value = "";
+    dlg.showModal();
+    inp.focus();
+  });
+  tagBox.append(addChip);
+
+  const jumpBtn = $("jump-tags-btn");
+  if (jumpBtn) {
+    jumpBtn.textContent = state.tagSuggestions.length
+      ? `Edit (${state.tagSuggestions.length} suggested)`
+      : "Edit";
+  }
 }
 
 function avgHoursToDropForMed(med, isSingle = false) {
@@ -1847,7 +2137,10 @@ function renderPulseMedControls() {
 function renderLogTab() {
   const today = localDateIso();
   const isToday = state.selectedDate === today;
-  $("timeline-heading").textContent = humanDateLabel(state.selectedDate);
+  const headingText = humanDateLabel(state.selectedDate);
+  $("timeline-heading").textContent = headingText;
+  const sumTitle = $("timeline-summary-title");
+  if (sumTitle) sumTitle.textContent = headingText;
   $("next-day-btn").disabled = state.selectedDate >= today;
   $("today-jump-btn").hidden = isToday;
   const dateJump = $("timeline-date-jump");
@@ -1875,41 +2168,114 @@ function nextDotCheckinStatus(curStatus) {
   return "clear";
 }
 
-function renderActiveExperiments() {
-  const box = $("active-exp-container");
-  box.replaceChildren();
-  const exps = (state.dashboard?.analytics?.experiments || []).filter((e) => e.status === "active");
-  const isToday = state.selectedDate === localDateIso();
-
-  // Merge pending offline check-ins optimistically across all dates
-  const pendingCheckinByKey = new Map();
+function buildPendingCheckinMap() {
+  const map = new Map();
   for (const act of state.pendingOfflineActions || []) {
     if (act.kind === "experiment_checkin" && act.payload?.experiment_id && act.payload?.local_date) {
-      pendingCheckinByKey.set(
-        `${act.payload.experiment_id}:${act.payload.local_date}`,
-        act.payload.status,
-      );
+      map.set(`${act.payload.experiment_id}:${act.payload.local_date}`, act.payload.status);
     }
   }
+  return map;
+}
 
+// Compact active experiment strip on the Log tab (hidden completely when none active)
+function renderActiveExperiments() {
+  const box = $("active-exp-container");
+  if (!box) return;
+  box.replaceChildren();
+  const exps = (state.dashboard?.analytics?.experiments || []).filter((e) => e.status === "active");
   if (!exps.length) {
-    const banner = document.createElement("div");
-    banner.className = "exp-empty-banner";
-    const text = document.createElement("span");
-    text.className = "muted";
-    text.textContent = "No active experiment.";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-secondary btn-compact";
-    btn.textContent = "Pick one in Experiments →";
-    btn.addEventListener("click", () => switchTab("lab"));
-    banner.append(text, btn);
-    box.append(banner);
+    box.hidden = true;
     return;
   }
+  box.hidden = false;
+  const pendingCheckinByKey = buildPendingCheckinMap();
+  const todayIso = localDateIso();
 
   for (const exp of exps) {
-    const queuedToday = pendingCheckinByKey.get(`${exp.id}:${state.selectedDate}`);
+    const queuedToday = pendingCheckinByKey.get(`${exp.id}:${todayIso}`);
+    const effectiveStatus =
+      queuedToday !== undefined
+        ? queuedToday === "clear"
+          ? ""
+          : queuedToday
+        : exp.today_status;
+
+    const strip = document.createElement("div");
+    strip.className = "exp-compact-strip";
+
+    const info = document.createElement("div");
+    info.className = "exp-compact-info";
+    const title = document.createElement("span");
+    title.className = "exp-compact-title";
+    title.textContent = exp.title;
+    const dayBadge = document.createElement("span");
+    dayBadge.className = "badge badge-accent num";
+    dayBadge.textContent = `Day ${exp.elapsed_days}/${exp.target_days}`;
+    info.append(title, dayBadge);
+    if (exp.ready_for_verdict) {
+      const revBadge = document.createElement("span");
+      revBadge.className = "badge badge-warn";
+      revBadge.textContent = "Ready to review";
+      info.append(revBadge);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "exp-compact-actions";
+
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className =
+      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+    doneBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
+    doneBtn.textContent = effectiveStatus === "done" ? "✓ Did it" : "Did it";
+    doneBtn.addEventListener("click", () =>
+      toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
+    );
+
+    const skipBtn = document.createElement("button");
+    skipBtn.type = "button";
+    skipBtn.className =
+      effectiveStatus === "skipped" ? "btn btn-secondary btn-compact" : "btn btn-ghost btn-compact";
+    skipBtn.setAttribute("aria-pressed", String(effectiveStatus === "skipped"));
+    skipBtn.textContent = effectiveStatus === "skipped" ? "Skipped" : "Skip";
+    skipBtn.addEventListener("click", () =>
+      toggleExperimentCheckin(exp.id, effectiveStatus === "skipped" ? "clear" : "skipped", todayIso),
+    );
+
+    actions.append(doneBtn, skipBtn);
+    if (exp.ready_for_verdict) {
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn btn-primary btn-compact";
+      revBtn.textContent = "Review";
+      revBtn.addEventListener("click", () => openVerdictDialog(exp));
+      actions.append(revBtn);
+    }
+
+    strip.append(info, actions);
+    box.append(strip);
+  }
+}
+
+// Full active experiment cards with 7-day backfill dots & live impact on the Experiments tab
+function renderLabActiveExperiments() {
+  const box = $("lab-active-exp-container");
+  if (!box) return;
+  box.replaceChildren();
+  const exps = (state.dashboard?.analytics?.experiments || []).filter((e) => e.status === "active");
+  if (!exps.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const todayIso = localDateIso();
+  const pendingCheckinByKey = buildPendingCheckinMap();
+  const fLbl = facetSpec("focus").label;
+  const mLbl = facetSpec("mood").label;
+
+  for (const exp of exps) {
+    const queuedToday = pendingCheckinByKey.get(`${exp.id}:${todayIso}`);
     const effectiveStatus =
       queuedToday !== undefined
         ? queuedToday === "clear"
@@ -1959,7 +2325,6 @@ function renderActiveExperiments() {
     rule.className = "exp-rule";
     rule.textContent = exp.rule_text;
 
-    // F5: Progress bar + streak & days remaining
     const progWrap = document.createElement("div");
     progWrap.className = "exp-progress-wrap";
     const progHead = document.createElement("div");
@@ -1994,15 +2359,14 @@ function renderActiveExperiments() {
     const pair = document.createElement("div");
     pair.className = "exp-btn-pair";
 
-    const daySuffix = isToday ? "today" : state.selectedDate.slice(5);
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className =
       effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
     doneBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    doneBtn.textContent = effectiveStatus === "done" ? `✓ Done ${daySuffix}` : `Done ${daySuffix}`;
+    doneBtn.textContent = effectiveStatus === "done" ? "✓ Done today" : "Done today";
     doneBtn.addEventListener("click", () =>
-      toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", state.selectedDate),
+      toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
     );
 
     const partialBtn = document.createElement("button");
@@ -2015,7 +2379,7 @@ function renderActiveExperiments() {
       toggleExperimentCheckin(
         exp.id,
         effectiveStatus === "partial" ? "clear" : "partial",
-        state.selectedDate,
+        todayIso,
       ),
     );
 
@@ -2029,7 +2393,7 @@ function renderActiveExperiments() {
       toggleExperimentCheckin(
         exp.id,
         effectiveStatus === "skipped" ? "clear" : "skipped",
-        state.selectedDate,
+        todayIso,
       ),
     );
 
@@ -2044,7 +2408,6 @@ function renderActiveExperiments() {
       pair.append(verdictBtn);
     }
 
-    // F5: Interactive 7-day backfill dots
     const dots = document.createElement("div");
     dots.className = "dot-strip";
     dots.setAttribute("role", "group");
@@ -2056,7 +2419,7 @@ function renderActiveExperiments() {
 
       const dotBtn = document.createElement("button");
       dotBtn.type = "button";
-      dotBtn.className = `day-dot-btn${d.date === state.selectedDate ? " is-selected" : ""}`;
+      dotBtn.className = `day-dot-btn${d.date === todayIso ? " is-selected" : ""}`;
       const statusText = st || "unlogged";
       const nextText = nextSt === "clear" ? "clear" : nextSt;
       dotBtn.title = `${prettyShortDate(d.date)}: ${statusText} (click to set ${nextText})`;
@@ -2080,7 +2443,6 @@ function renderActiveExperiments() {
     checkRow.append(pair, dots);
     card.append(cardHead, rule, progWrap, checkRow);
 
-    // F5: Live Focus on vs off impact preview right on the active card
     if (exp.impact?.sufficient) {
       const impRow = document.createElement("div");
       impRow.className = "exp-impact-preview num";
@@ -2092,7 +2454,7 @@ function renderActiveExperiments() {
       const fGroup = document.createElement("span");
       fGroup.className = "exp-impact-item";
       const fSpan = document.createElement("span");
-      fSpan.textContent = `Focus ${fmtScore(fOn)} on vs ${fmtScore(fOff)} off`;
+      fSpan.textContent = `${fLbl} ${fmtScore(fOn)} on vs ${fmtScore(fOff)} off`;
       fGroup.append(fSpan);
 
       if (fOn != null && fOff != null) {
@@ -2109,7 +2471,7 @@ function renderActiveExperiments() {
       if (mOn != null || mOff != null) {
         const mGroup = document.createElement("span");
         mGroup.className = "exp-impact-item muted";
-        mGroup.textContent = `Mood ${fmtScore(mOn)} vs ${fmtScore(mOff)}`;
+        mGroup.textContent = `${mLbl} ${fmtScore(mOn)} vs ${fmtScore(mOff)}`;
         if (mOn != null && mOff != null) {
           const mDelta = Math.round((mOn - mOff) * 100) / 100;
           if (Math.abs(mDelta) >= 0.1) {
@@ -2125,7 +2487,7 @@ function renderActiveExperiments() {
     } else if ((exp.impact?.on_days || 0) > 0) {
       const hint = document.createElement("div");
       hint.className = "tiny muted num";
-      hint.textContent = `Live impact preview unlocks after 2 on & 2 off logged days (${exp.impact.on_days} on / ${exp.impact.off_days} off so far).`;
+      hint.textContent = `Comparison shows after 2 done & 2 other days (${exp.impact.on_days} on / ${exp.impact.off_days} off so far).`;
       card.append(hint);
     }
 
@@ -2157,13 +2519,10 @@ async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.sel
     state.offlineMode = true;
     await updateOfflineBadge();
     renderActiveExperiments();
+    renderLabActiveExperiments();
+    renderHabitsTab();
     showToast("Saved offline — will sync when online.", { tone: "warm" });
   }
-}
-
-// ── Natural-Language Quick-Log Parser (Offline-Capable) ──────────────────────
-function escapeRegExp(str) {
-  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function flashAutofilled(elements) {
@@ -2176,544 +2535,37 @@ function flashAutofilled(elements) {
   }
 }
 
-const NL_TAG_SYNONYMS = [
-  ["caffeine", /\b(?:coffee|espresso|latte|matcha|cold\s+brew|energy\s+drink|caffeine|caffeinated|tea)\b/i],
-  ["ate_protein", /\b(?:ate\s+protein|had\s+protein|protein\s+shake|protein|eggs)\b/i],
-  ["skipped_meal", /\b(?:skipped\s+(?:a\s+)?(?:meal|lunch|breakfast|dinner)|no\s+lunch|no\s+breakfast|didn'?t\s+eat)\b/i],
-  ["bad_sleep", /\b(?:bad\s+sleep|rough\s+sleep|poor\s+sleep|no\s+sleep|slept\s+badly|insomnia)\b/i],
-  ["good_sleep", /\b(?:good\s+sleep|great\s+sleep|slept\s+well|well\s+rested)\b/i],
-  ["got_outside", /\b(?:got\s+outside|went\s+outside|outside|outdoors|sunlight)\b/i],
-  ["moved", /\b(?:worked\s+out|workout|exercised?|gym|running|ran|walked|walk|moved)\b/i],
-  ["phone_spiral", /\b(?:phone\s+spiral|screen\s+spiral|doomscroll(?:ed|ing)?|scrolling|stuck\s+on\s+phone)\b/i],
-  ["in_flow", /\b(?:in\s+flow|deep\s+flow|hyperfocus(?:ed)?)\b/i],
-  ["stuck", /\b(?:stuck|procrastinating|paralyzed)\b/i],
-  ["smooth", /\b(?:smooth|calm|zen)\b/i],
-  ["flat", /\b(?:flat|blunted|numb|robotic)\b/i],
-  ["wired", /\b(?:wired|jittery|overstimulated)\b/i],
-  ["anxious", /\b(?:anxious|anxiety|on\s+edge|stressed)\b/i],
-  ["no_appetite", /\b(?:no\s+appetite|zero\s+appetite|not\s+hungry)\b/i],
-  ["headache", /\b(?:headache|migraine)\b/i],
-];
-
-const NL_FILLER_RE = /^(?:and|or|at|in|on|with|then|felt|feeling|feel|was|had|took|very|really|a|the|my|just|some)$/i;
-
-function parseNaturalLanguagePulse(
-  raw,
-  { medications = [], userTags = [], recentActivities = [], now = new Date() } = {},
-) {
-  const input = String(raw || "").trim();
-  if (!input) return null;
-
-  const out = {
-    focus: null,
-    mood: null,
-    energy: null,
-    med_event: "",
-    med_id: "",
-    med_events: [],
-    tags: [],
-    local_date: "",
-    time_label: "",
-    activity: "",
-    note: "",
-    matchedCount: 0,
-  };
-
-  const todayIso = localDateIso(now);
-  const tagSlugs = new Set((userTags || []).map((t) => t.slug));
-  const addTag = (slug) => {
-    if (slug && tagSlugs.has(slug) && !out.tags.includes(slug)) {
-      out.tags.push(slug);
-    }
-  };
-
-  // Sort medications active-first, longest display name first
-  const sortedMeds = [...(medications || [])].sort((a, b) => {
-    const aAct = Number(a.active ?? 1) === 1 ? 1 : 0;
-    const bAct = Number(b.active ?? 1) === 1 ? 1 : 0;
-    if (bAct !== aAct) return bAct - aAct;
-    return medDisplayName(b).length - medDisplayName(a).length;
-  });
-  const activeMeds = sortedMeds.filter((m) => Number(m.active ?? 1) === 1);
-  const activeStimulants = activeMeds.filter((m) => isStimulantMed(m));
-
-  const addMedEvent = (med, event) => {
-    if (!med || !event) return;
-    let cleanEv = event;
-    if (!isStimulantMed(med) && (cleanEv === "wearing_off" || cleanEv === "crash")) {
-      cleanEv = "took_med";
-    }
-    const existing = out.med_events.find((e) => e.med_id === med.id);
-    if (existing) {
-      existing.event = cleanEv;
-      return;
-    }
-    out.med_events.push({
-      med_id: med.id,
-      med_name: medDisplayName(med),
-      med_type: String(med.med_type || "").trim().toLowerCase(),
-      event: cleanEv,
-    });
-  };
-
-  // Sort user tags longest label first
-  const sortedTags = [...(userTags || [])].sort((a, b) => String(b.label || "").length - String(a.label || "").length);
-
-  const clauses = input
-    .split(/[;,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const leftovers = [];
-
-  const medPrefixRules = [
-    ["no_med", /\b(?:skipped|skip|missed|miss|forgot|no|off|without|didn'?t\s+take|did\s+not\s+take)\s+(?:my\s+)?$/i],
-    ["crash", /\b(?:crashed|crash)\s+(?:from|off|on)\s+(?:my\s+)?$/i],
-    ["wearing_off", /\b(?:wearing\s+off|wore\s+off)\s+(?:my\s+)?$/i],
-    ["took_med", /\b(?:took|taken|take|had)\s+(?:my\s+)?$/i],
-  ];
-  const medSuffixRules = [
-    ["no_med", /^\s*(?:is\s+|was\s+)?(?:skipped|missed|off|none|not\s+taken)\b/i],
-    ["crash", /^\s*(?:is\s+|was\s+)?(?:crashed|crash|rebound)\b/i],
-    ["wearing_off", /^\s*(?:is\s+|was\s+)?(?:wearing\s+off|wore\s+off|fading|tapering)\b/i],
-    ["took_med", /^\s*(?:is\s+|was\s+)?(?:taken|took)\b/i],
-  ];
-
-  for (const clause of clauses) {
-    let rem = clause;
-
-    // 1. Relative times ("2 hours ago", "30 mins ago")
-    rem = rem.replace(/\b(\d+)\s*(?:hrs?|hours?|h)\s+ago\b/gi, (_, n) => {
-      const dt = new Date(now.getTime() - Number(n) * 3600_000);
-      out.local_date = localDateIso(dt);
-      out.time_label = localTimeHHMM(dt);
-      return " ";
-    });
-    rem = rem.replace(/\b(\d+)\s*(?:mins?|minutes?|m)\s+ago\b/gi, (_, n) => {
-      const dt = new Date(now.getTime() - Number(n) * 60_000);
-      out.local_date = localDateIso(dt);
-      out.time_label = localTimeHHMM(dt);
-      return " ";
-    });
-
-    // 2. Date words
-    if (/\byesterday\b/i.test(rem)) {
-      out.local_date = shiftDate(todayIso, -1);
-      rem = rem.replace(/\byesterday\b/gi, " ");
-    } else if (/\btoday\b/i.test(rem)) {
-      out.local_date = todayIso;
-      rem = rem.replace(/\btoday\b/gi, " ");
-    }
-
-    // 3. Explicit clock times ("at 9am", "2:30 pm", "14:15", "noon", "midnight")
-    rem = rem.replace(/(?:\bat\s+)?\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b/gi, (_, hStr, mStr, ap) => {
-      let h = Number(hStr);
-      const m = Number(mStr || "0");
-      const isPm = ap.toLowerCase() === "pm";
-      if (isPm && h < 12) h += 12;
-      if (!isPm && h === 12) h = 0;
-      out.time_label = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-      return " ";
-    });
-    if (!out.time_label) {
-      rem = rem.replace(/(?:\bat\s+)?\b([01]?\d|2[0-3]):([0-5]\d)\b/g, (_, hStr, mStr) => {
-        out.time_label = `${String(Number(hStr)).padStart(2, "0")}:${mStr}`;
-        return " ";
-      });
-    }
-    if (!out.time_label && /\bnoon\b/i.test(rem)) {
-      out.time_label = "12:00";
-      rem = rem.replace(/(?:\bat\s+)?\bnoon\b/gi, " ");
-    }
-    if (!out.time_label && /\bmidnight\b/i.test(rem)) {
-      out.time_label = "00:00";
-      rem = rem.replace(/(?:\bat\s+)?\bmidnight\b/gi, " ");
-    }
-    if (!out.time_label) {
-      if (/\b(?:this\s+)?morning\b/i.test(rem)) {
-        out.time_label = "09:00";
-        rem = rem.replace(/\b(?:this\s+)?morning\b/gi, " ");
-      } else if (/\b(?:this\s+)?afternoon\b/i.test(rem)) {
-        out.time_label = "14:00";
-        rem = rem.replace(/\b(?:this\s+)?afternoon\b/gi, " ");
-      } else if (/\b(?:this\s+)?evening\b/i.test(rem)) {
-        out.time_label = "19:00";
-        rem = rem.replace(/\b(?:this\s+)?evening\b/gi, " ");
-      }
-    }
-
-    // 4. Explicit Facets (Focus / Mood / Energy)
-    const applyFacetPatterns = (field, patterns) => {
-      for (const [val, re] of patterns) {
-        if (re.test(rem)) {
-          out[field] = val;
-          rem = rem.replace(re, " ");
-          return;
-        }
-      }
-    };
-
-    applyFacetPatterns("focus", [
-      [3, /\b(?:focus|focused)\s*(?:is|:|=)?\s*(?:high|great|sharp|good|locked\s*in|strong|3)\b/i],
-      [2, /\b(?:focus|focused)\s*(?:is|:|=)?\s*(?:okay|ok|mid|medium|meh|decent|average|2)\b/i],
-      [1, /\b(?:focus|focused)\s*(?:is|:|=)?\s*(?:low|poor|bad|scattered|distracted|foggy|rough|1)\b/i],
-      [3, /\b(?:high|great|sharp|good|strong)\s+focus\b/i],
-      [2, /\b(?:okay|ok|mid|medium|decent)\s+focus\b/i],
-      [1, /\b(?:low|poor|bad|scattered|distracted|foggy)\s+focus\b/i],
-    ]);
-
-    applyFacetPatterns("mood", [
-      [3, /\bmood\s*(?:is|:|=)?\s*(?:good|great|high|happy|up|positive|bright|3)\b/i],
-      [2, /\bmood\s*(?:is|:|=)?\s*(?:flat|neutral|okay|ok|mid|medium|meh|calm|2)\b/i],
-      [1, /\bmood\s*(?:is|:|=)?\s*(?:low|down|bad|heavy|sad|rough|irritable|1)\b/i],
-      [3, /\b(?:good|great|high|happy)\s+mood\b/i],
-      [2, /\b(?:flat|neutral|okay|ok|mid)\s+mood\b/i],
-      [1, /\b(?:low|down|bad|heavy|sad)\s+mood\b/i],
-    ]);
-
-    applyFacetPatterns("energy", [
-      [3, /\benergy\s*(?:is|:|=)?\s*(?:wired|high|jittery|buzzing|restless|3)\b/i],
-      [2, /\benergy\s*(?:is|:|=)?\s*(?:steady|mid|medium|okay|ok|normal|calm|balanced|2)\b/i],
-      [1, /\benergy\s*(?:is|:|=)?\s*(?:low|tired|drained|sleepy|exhausted|sluggish|1)\b/i],
-      [3, /\b(?:wired|high|jittery)\s+energy\b/i],
-      [2, /\b(?:steady|mid|medium|okay|ok|calm)\s+energy\b/i],
-      [1, /\b(?:low|tired|drained|sleepy)\s+energy\b/i],
-    ]);
-
-    // 5. Multi-medication events & saved medications
-    rem = rem.replace(/\s+/g, " ").trim();
-    const medHits = [];
-    const overlapsExisting = (s, e) => medHits.some((h) => s < h.end && e > h.start);
-    for (const med of sortedMeds) {
-      const candidates = [...new Set([medDisplayName(med), med.name].filter(Boolean))].sort(
-        (a, b) => b.length - a.length,
-      );
-      for (const cand of candidates) {
-        const re = new RegExp(`\\b${escapeRegExp(cand)}\\b(?:\\s+\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|g))?`, "gi");
-        let m;
-        while ((m = re.exec(rem)) !== null) {
-          const s = m.index;
-          const e = m.index + m[0].length;
-          if (!overlapsExisting(s, e)) {
-            medHits.push({ med, start: s, end: e });
-            break;
-          }
-        }
-        if (medHits.some((h) => h.med.id === med.id)) break;
-      }
-    }
-    medHits.sort((a, b) => a.start - b.start);
-
-    if (medHits.length) {
-      const removeSpans = [];
-      let prevEnd = 0;
-      let prevEvent = "";
-      medHits.forEach((hit, idx) => {
-        const nextHit = medHits[idx + 1];
-        const beforeText = rem.slice(prevEnd, hit.start);
-        const afterLimit = nextHit ? nextHit.start : rem.length;
-        const afterText = rem.slice(hit.end, afterLimit);
-
-        let matchedEv = "";
-        let spanStart = hit.start;
-        let spanEnd = hit.end;
-
-        for (const [evVal, re] of medPrefixRules) {
-          const pm = beforeText.match(re);
-          if (pm && pm.index != null) {
-            matchedEv = evVal;
-            spanStart = prevEnd + pm.index;
-            break;
-          }
-        }
-        if (!matchedEv) {
-          for (const [evVal, re] of medSuffixRules) {
-            const sm = afterText.match(re);
-            if (sm) {
-              matchedEv = evVal;
-              spanEnd = hit.end + sm[0].length;
-              break;
-            }
-          }
-        }
-        if (!matchedEv && prevEvent && /^(?:and|&|\+)$/i.test(beforeText.trim())) {
-          matchedEv = prevEvent;
-        }
-        if (!matchedEv) {
-          matchedEv = "took_med";
-        }
-
-        addMedEvent(hit.med, matchedEv);
-        removeSpans.push([spanStart, spanEnd]);
-        prevEnd = spanEnd;
-        prevEvent = matchedEv;
-      });
-
-      // Blank out matched med spans from right to left so indices stay valid
-      for (let i = removeSpans.length - 1; i >= 0; i -= 1) {
-        const [s, e] = removeSpans[i];
-        rem = `${rem.slice(0, s)} ${rem.slice(e)}`;
-      }
-    }
-
-    // 5b. Generic / class-level med phrases not consumed by a named med
-    if (activeStimulants.length) {
-      if (/\b(?:no|skipped|skip|missed|off)\s+stimulants?\b/i.test(rem)) {
-        for (const st of activeStimulants) {
-          if (!out.med_events.some((e) => e.med_id === st.id)) addMedEvent(st, "no_med");
-        }
-        rem = rem.replace(/\b(?:no|skipped|skip|missed|off)\s+stimulants?\b/gi, " ");
-      } else if (/\b(?:took|taken)\s+stimulants?\b/i.test(rem)) {
-        for (const st of activeStimulants) {
-          if (!out.med_events.some((e) => e.med_id === st.id)) addMedEvent(st, "took_med");
-        }
-        rem = rem.replace(/\b(?:took|taken)\s+stimulants?\b/gi, " ");
-      }
-    }
-
-    const medEventRules = [
-      ["no_med", /\b(?:no\s+meds?|no\s+medication|off\s+meds?|skipped\s+meds?|unmedicated)\b/i],
-      ["crash", /\b(?:crashed|crash|rebound)\b/i],
-      ["wearing_off", /\b(?:wearing\s+off|wore\s+off|fading|tapering)\b/i],
-      ["took_med", /\b(?:took\s+meds?|took\s+medication|med\s+taken)\b/i],
-    ];
-    for (const [evVal, re] of medEventRules) {
-      if (re.test(rem)) {
-        rem = rem.replace(re, " ");
-        if (!activeMeds.length) {
-          out.med_event = evVal;
-        } else if (evVal === "wearing_off" || evVal === "crash") {
-          const targetStim =
-            activeStimulants.find((m) => !out.med_events.some((e) => e.med_id === m.id)) ||
-            activeStimulants[0];
-          if (targetStim) {
-            addMedEvent(targetStim, evVal);
-          } else if (activeMeds.length === 1) {
-            addMedEvent(activeMeds[0], evVal);
-          }
-        } else if (activeMeds.length === 1) {
-          addMedEvent(activeMeds[0], evVal);
-        } else {
-          for (const m of activeMeds) {
-            if (!out.med_events.some((e) => e.med_id === m.id)) addMedEvent(m, evVal);
-          }
-        }
-        break;
-      }
-    }
-
-    // 6. Context & feel tags (exact user tags first, then synonyms)
-    for (const tag of sortedTags) {
-      const variants = [tag.label, String(tag.slug || "").replace(/_/g, " ")].filter(Boolean);
-      for (const v of variants) {
-        const re = new RegExp(`\\b${escapeRegExp(v)}\\b`, "i");
-        if (re.test(rem)) {
-          addTag(tag.slug);
-          rem = rem.replace(re, " ");
-          break;
-        }
-      }
-    }
-    const hadCalmWord = /\bcalm\b/i.test(rem);
-    for (const [slug, re] of NL_TAG_SYNONYMS) {
-      if (re.test(rem)) {
-        addTag(slug);
-        rem = rem.replace(re, " ");
-      }
-    }
-    if (hadCalmWord && out.energy == null) out.energy = 2;
-
-    // 7. Standalone shorthand keywords for facets not yet populated
-    if (out.focus == null) {
-      if (/\b(?:locked\s+in|sharp|hyperfocused)\b/i.test(rem)) {
-        out.focus = 3;
-        rem = rem.replace(/\b(?:locked\s+in|sharp|hyperfocused)\b/gi, " ");
-      } else if (/\b(?:distracted|foggy|scattered|unfocused)\b/i.test(rem)) {
-        out.focus = 1;
-        rem = rem.replace(/\b(?:distracted|foggy|scattered|unfocused)\b/gi, " ");
-      }
-    }
-    if (out.energy == null) {
-      if (/\b(?:tired|drained|sleepy|exhausted|fatigued|sluggish)\b/i.test(rem)) {
-        out.energy = 1;
-        rem = rem.replace(/\b(?:tired|drained|sleepy|exhausted|fatigued|sluggish)\b/gi, " ");
-      } else if (/\bsteady\b/i.test(rem)) {
-        out.energy = 2;
-        rem = rem.replace(/\bsteady\b/gi, " ");
-      } else if (out.tags.includes("wired")) {
-        out.energy = 3;
-      }
-    }
-    if (out.mood == null) {
-      if (/\b(?:irritable|sad|overwhelmed|down)\b/i.test(rem)) {
-        out.mood = 1;
-        rem = rem.replace(/\b(?:irritable|sad|overwhelmed|down)\b/gi, " ");
-      } else if (/\b(?:happy|upbeat|cheerful)\b/i.test(rem)) {
-        out.mood = 3;
-        rem = rem.replace(/\b(?:happy|upbeat|cheerful)\b/gi, " ");
-      } else if (out.tags.includes("flat")) {
-        out.mood = 2;
-      }
-    }
-
-    // 8. Collect meaningful leftover text from this clause
-    const cleaned = rem
-      .replace(/\s+/g, " ")
-      .replace(/^[\s,.;:-]+|[\s,.;:-]+$/g, "")
-      .trim();
-    if (cleaned) {
-      const words = cleaned.split(/\s+/).filter((w) => !NL_FILLER_RE.test(w));
-      if (words.length > 0) {
-        leftovers.push(cleaned);
-      }
-    }
+// ── Tap-First Inline Quick Log ───────────────────────────────────────────────
+function setPulseNoteOpen(open) {
+  state.pulseDraft.noteOpen = Boolean(open);
+  const wrap = $("pulse-note-wrap");
+  const btn = $("pulse-note-toggle-btn");
+  if (wrap) wrap.hidden = !state.pulseDraft.noteOpen;
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(state.pulseDraft.noteOpen));
+    const hasNote = Boolean($("pulse-note")?.value.trim());
+    btn.textContent = state.pulseDraft.noteOpen
+      ? "Hide note"
+      : hasNote
+        ? "Note added ✓"
+        : "+ Add a note";
   }
-
-  // Mirror primary med_event/med_id for backwards compatibility
-  if (out.med_events.length) {
-    const primary = out.med_events.find((e) => e.med_type === "stimulant") || out.med_events[0];
-    out.med_event = primary.event;
-    out.med_id = primary.med_id;
-  }
-
-  // Assign leftovers to activity (preferring recent activities or concise phrases) and note
-  if (leftovers.length) {
-    const recentMap = new Map(
-      (recentActivities || [])
-        .map((a) => String(a || "").trim())
-        .filter(Boolean)
-        .map((a) => [a.toLowerCase(), a]),
-    );
-    const remainingForNote = [];
-    for (const seg of leftovers) {
-      const exactRecent = recentMap.get(seg.toLowerCase());
-      if (!out.activity && exactRecent) {
-        out.activity = exactRecent;
-      } else if (!out.activity && seg.length <= 28 && seg.split(/\s+/).length <= 4) {
-        out.activity = seg;
-      } else {
-        remainingForNote.push(seg);
-      }
-    }
-    if (remainingForNote.length) {
-      out.note = remainingForNote.join("; ");
-    }
-  }
-
-  out.matchedCount =
-    (out.focus != null ? 1 : 0) +
-    (out.mood != null ? 1 : 0) +
-    (out.energy != null ? 1 : 0) +
-    (out.med_events.length ? out.med_events.length : out.med_event ? 1 : 0) +
-    (out.tags.length ? 1 : 0) +
-    (out.local_date || out.time_label ? 1 : 0) +
-    (out.activity ? 1 : 0) +
-    (out.note ? 1 : 0);
-
-  return out;
 }
 
-function applyNaturalLanguageQuickLog(raw) {
-  const parsed = parseNaturalLanguagePulse(raw, {
-    medications: activeMedications(),
-    userTags: state.userTags,
-    recentActivities: state.recentActivities,
-  });
-  if (!parsed || parsed.matchedCount === 0) {
-    showToast("Try something like: 'took lexapro, skipped vyvanse, focus mid, library'", { tone: "warm" });
-    return;
-  }
-
-  const flashed = [];
-  const summaryParts = [];
-  const actives = activeMedications();
-  const matchedMedIds = [];
-
-  if (parsed.focus != null) {
-    state.pulseDraft.focus = parsed.focus;
-    flashed.push(document.querySelector('#pulse-form [data-pfield="focus"]'));
-    summaryParts.push(`Focus ${FOCUS_TEXT[parsed.focus]}`);
-  }
-  if (parsed.mood != null) {
-    state.pulseDraft.mood = parsed.mood;
-    flashed.push(document.querySelector('#pulse-form [data-pfield="mood"]'));
-    summaryParts.push(`Mood ${MOOD_TEXT[parsed.mood]}`);
-  }
-  if (parsed.energy != null) {
-    state.pulseDraft.energy = parsed.energy;
-    flashed.push(document.querySelector('#pulse-form [data-pfield="energy"]'));
-    summaryParts.push(`Energy ${ENERGY_TEXT[parsed.energy]}`);
-  }
-  if (actives.length && parsed.med_events.length) {
-    const activeIds = new Set(actives.map((m) => m.id));
-    for (const me of parsed.med_events) {
-      if (!activeIds.has(me.med_id)) continue;
-      state.pulseDraft.med_events[me.med_id] = me.event;
-      matchedMedIds.push(me.med_id);
-      summaryParts.push(formatMedEventPill(me));
-    }
-  } else if (!actives.length && parsed.med_event) {
-    state.pulseDraft.med_event = parsed.med_event;
-    flashed.push($("pulse-med-fallback"));
-    summaryParts.push(MED_EVENT_TEXT[parsed.med_event] || "Med");
-  }
-  if (parsed.tags.length) {
-    for (const slug of parsed.tags) {
-      if (!state.pulseDraft.tags.includes(slug)) state.pulseDraft.tags.push(slug);
-    }
-    summaryParts.push(`${parsed.tags.length} ${parsed.tags.length === 1 ? "tag" : "tags"}`);
-  }
-  if (parsed.local_date || parsed.time_label) {
-    setPulseCustomTimeOpen(true);
-    $("pulse-custom-date").value = parsed.local_date || state.selectedDate || localDateIso();
-    $("pulse-custom-time").value = parsed.time_label || localTimeHHMM();
-    flashed.push($("pulse-time-fields"), $("pulse-time-toggle-btn"));
-    summaryParts.push(parsed.time_label ? formatClock(parsed.time_label) : parsed.local_date);
-  }
-  if (parsed.activity) {
-    $("pulse-activity").value = parsed.activity;
-    flashed.push($("pulse-activity"));
-    summaryParts.push(parsed.activity);
-  }
-  if (parsed.note) {
-    const existingNote = $("pulse-note").value.trim();
-    $("pulse-note").value = existingNote ? `${existingNote}; ${parsed.note}` : parsed.note;
-    flashed.push($("pulse-note"));
-    summaryParts.push("note");
-  }
-
-  syncPulseFormUi();
-  for (const mid of matchedMedIds) {
-    const medRow = document.querySelector(`#pulse-med-rows [data-med-id="${CSS.escape(mid)}"]`);
-    if (medRow) flashed.push(medRow);
-  }
-  if (parsed.tags.length) {
-    for (const slug of parsed.tags) {
-      const chip = document.querySelector(`#pulse-tags-row .chip-btn[data-value="${CSS.escape(slug)}"]`);
-      if (chip) flashed.push(chip);
-    }
-  }
-  flashAutofilled(flashed);
-
-  $("nl-quicklog-input").value = "";
-  $("pulse-submit-btn")?.focus();
-  showToast(`Filled ${summaryParts.join(" · ")} — tap Log entry to save`, { tone: "ok", durationMs: 3600 });
-}
-
-// ── First-Class Inline Quick Log ─────────────────────────────────────────────
 function setPulseCustomTimeOpen(open) {
   state.pulseDraft.customTimeOpen = Boolean(open);
   const fields = $("pulse-time-fields");
   const btn = $("pulse-time-toggle-btn");
-  fields.hidden = !state.pulseDraft.customTimeOpen;
-  btn.setAttribute("aria-expanded", String(state.pulseDraft.customTimeOpen));
+  if (fields) fields.hidden = !state.pulseDraft.customTimeOpen;
+  if (btn) btn.setAttribute("aria-expanded", String(state.pulseDraft.customTimeOpen));
   if (state.pulseDraft.customTimeOpen) {
     if (!$("pulse-custom-date").value) $("pulse-custom-date").value = state.selectedDate || localDateIso();
     if (!$("pulse-custom-time").value) $("pulse-custom-time").value = localTimeHHMM();
-    btn.textContent = `Time: ${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""} ▴`.trim();
+    if (btn) btn.textContent = `${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""} ▴`.trim();
   } else {
-    $("pulse-custom-date").value = "";
-    $("pulse-custom-time").value = "";
-    btn.textContent = "Time: Now ▾";
+    if ($("pulse-custom-date")) $("pulse-custom-date").value = "";
+    if ($("pulse-custom-time")) $("pulse-custom-time").value = "";
+    if (btn) btn.textContent = "Different time?";
   }
 }
 
@@ -2728,8 +2580,7 @@ function hasPulseContentInput() {
     state.pulseDraft.energy != null ||
     hasMedInput ||
     state.pulseDraft.tags.length > 0 ||
-    Boolean($("pulse-activity").value.trim()) ||
-    Boolean($("pulse-note").value.trim())
+    Boolean($("pulse-note")?.value.trim())
   );
 }
 
@@ -2746,26 +2597,27 @@ function syncPulseFormUi() {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
     }
   }
-  for (const btn of document.querySelectorAll("#pulse-tags-row .chip-btn")) {
+  for (const btn of document.querySelectorAll("#pulse-tags-row .chip-btn[data-value]")) {
     btn.setAttribute("aria-pressed", String(state.pulseDraft.tags.includes(btn.dataset.value)));
   }
   renderPulseMedControls();
   if (state.pulseDraft.customTimeOpen) {
     const dVal = $("pulse-custom-date").value || localDateIso();
     const tVal = $("pulse-custom-time").value || localTimeHHMM();
-    $("pulse-time-toggle-btn").textContent = `Time: ${dVal} ${formatClock(tVal)} ▴`;
+    $("pulse-time-toggle-btn").textContent = `${dVal} ${formatClock(tVal)} ▴`;
+  }
+  const noteBtn = $("pulse-note-toggle-btn");
+  if (noteBtn && !state.pulseDraft.noteOpen) {
+    noteBtn.textContent = $("pulse-note")?.value.trim() ? "Note added ✓" : "+ Add a note";
   }
   $("pulse-clear-btn").hidden = !hasPulseInput();
-  const savePresetBtn = $("pulse-save-preset-btn");
-  if (savePresetBtn) savePresetBtn.hidden = !hasPulseContentInput();
 }
 
-// ── F4: 1-Tap "Took All" & Pinned Quick-Log Routine Presets ──────────────────
 function summarizePulsePreset(p) {
   const parts = [];
-  if (p.focus) parts.push(`Focus ${FOCUS_TEXT[p.focus] || p.focus}`);
-  if (p.mood) parts.push(`Mood ${MOOD_TEXT[p.mood] || p.mood}`);
-  if (p.energy) parts.push(`Energy ${ENERGY_TEXT[p.energy] || p.energy}`);
+  if (p.focus) parts.push(`${facetSpec("focus").label} ${facetOptionText("focus", p.focus)}`);
+  if (p.mood) parts.push(`${facetSpec("mood").label} ${facetOptionText("mood", p.mood)}`);
+  if (p.energy) parts.push(`${facetSpec("energy").label} ${facetOptionText("energy", p.energy)}`);
   for (const mev of pulseMedEventsList(p)) {
     parts.push(formatMedEventPill(mev));
   }
@@ -2774,23 +2626,7 @@ function summarizePulsePreset(p) {
     parts.push(tagLabelFor(slug));
   }
   if (p.note) parts.push(`"${p.note.slice(0, 28)}"`);
-  return parts.join(" · ") || "Quick log preset";
-}
-
-function suggestPresetName(p) {
-  const mevs = pulseMedEventsList(p);
-  if (mevs.some((e) => e.event === "crash")) return "Afternoon crash";
-  if (mevs.some((e) => e.event === "wearing_off")) return "Wearing off";
-  if (mevs.length >= 2 && mevs.every((e) => e.event === "took_med")) {
-    return (p.tags || []).includes("ate_protein") ? "Morning meds + protein" : "Morning meds";
-  }
-  if (mevs.length === 1 && mevs[0].event === "took_med") {
-    return `Took ${mevs[0].med_name || "med"}`.slice(0, 36);
-  }
-  if (p.activity) return p.activity.slice(0, 32);
-  if (p.focus === 3) return "High focus check-in";
-  if (p.mood === 1) return "Low mood check-in";
-  return "My routine";
+  return parts.join(" · ") || "Quick log routine";
 }
 
 async function quickSubmitPulseWithUndo(payload, toastLabel) {
@@ -2888,6 +2724,7 @@ async function handleTookAllMeds() {
   const payload = {
     local_date: chosenDate,
     time_label: chosenTime,
+    tz: detectClientTimezone(),
     focus: null,
     mood: null,
     energy: null,
@@ -2959,6 +2796,7 @@ async function runQuickPreset(preset) {
   const payload = {
     local_date: nowDate,
     time_label: nowTime,
+    tz: detectClientTimezone(),
     focus: preset.focus ?? null,
     mood: preset.mood ?? null,
     energy: preset.energy ?? null,
@@ -2974,50 +2812,6 @@ async function runQuickPreset(preset) {
   await quickSubmitPulseWithUndo(payload, `Logged "${preset.name}"`);
 }
 
-function buildPresetSnapshotFromDraft() {
-  const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
-  return {
-    focus: state.pulseDraft.focus,
-    mood: state.pulseDraft.mood,
-    energy: state.pulseDraft.energy,
-    med_event: medPayload.med_event,
-    med_id: medPayload.med_id,
-    med_name: medPayload.med_name,
-    med_events: medPayload.med_events,
-    tags: [...state.pulseDraft.tags],
-    activity: $("pulse-activity").value.trim(),
-    note: $("pulse-note").value.trim(),
-  };
-}
-
-function openSavePresetDialog() {
-  if (!hasPulseContentInput()) return;
-  const snap = buildPresetSnapshotFromDraft();
-  $("save-preset-preview").textContent = summarizePulsePreset(snap);
-  $("save-preset-name").value = suggestPresetName(snap);
-  $("save-preset-dialog").showModal();
-  $("save-preset-name").focus();
-  $("save-preset-name").select();
-}
-
-function submitSavePreset(e) {
-  e.preventDefault();
-  const name = $("save-preset-name").value.trim().slice(0, 40);
-  if (!name) return;
-  const snap = buildPresetSnapshotFromDraft();
-  const entry = {
-    id: `pre_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    name,
-    ...snap,
-  };
-  const next = [entry, ...(state.quickPresets || []).filter((p) => p.name.toLowerCase() !== name.toLowerCase())].slice(0, 8);
-  state.quickPresets = next;
-  saveQuickPresetsToStorage(next);
-  renderQuickPresetsBar();
-  $("save-preset-dialog").close("");
-  showToast(`Saved routine "${name}"`, { tone: "ok" });
-}
-
 function resetPulseForm() {
   state.pulseDraft = {
     focus: null,
@@ -3026,10 +2820,11 @@ function resetPulseForm() {
     med_event: "",
     med_events: {},
     tags: [],
+    noteOpen: false,
     customTimeOpen: false,
   };
-  $("pulse-activity").value = "";
-  $("pulse-note").value = "";
+  if ($("pulse-note")) $("pulse-note").value = "";
+  setPulseNoteOpen(false);
   setPulseCustomTimeOpen(false);
   syncPulseFormUi();
 }
@@ -3043,8 +2838,7 @@ function buildOccurredAtIso(localDateStr, hhmmStr) {
 
 async function submitPulse(e) {
   e.preventDefault();
-  const activity = $("pulse-activity").value.trim();
-  const note = $("pulse-note").value.trim();
+  const note = ($("pulse-note")?.value || "").trim();
   const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
 
   const useCustomTime = state.pulseDraft.customTimeOpen;
@@ -3054,6 +2848,7 @@ async function submitPulse(e) {
   const payload = {
     local_date: chosenDate,
     time_label: chosenTime,
+    tz: detectClientTimezone(),
     focus: state.pulseDraft.focus,
     mood: state.pulseDraft.mood,
     energy: state.pulseDraft.energy,
@@ -3062,7 +2857,7 @@ async function submitPulse(e) {
     med_name: medPayload.med_name,
     med_events: medPayload.med_events,
     tags: [...state.pulseDraft.tags],
-    activity,
+    activity: "",
     note,
     client_id: `pls_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
   };
@@ -3077,25 +2872,48 @@ async function submitPulse(e) {
     !payload.med_event &&
     !payload.med_events.length &&
     !payload.tags.length &&
-    !payload.activity &&
     !payload.note
   ) {
-    showToast("Tap at least one facet, medication, tag, activity, or note.", { tone: "warm" });
+    showToast("Tap at least one button, tag, or note.", { tone: "warm" });
     return;
   }
 
-  $("pulse-submit-btn").disabled = true;
+  const submitBtn = $("pulse-submit-btn");
+  submitBtn.disabled = true;
   try {
-    await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const res = await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const createdId = res.pulse?.id || "";
     resetPulseForm();
     state.selectedDate = chosenDate;
     state.timelineRangePulses = null;
     state.labDealt = [];
     $("capture-status").textContent = `Logged at ${formatClock(payload.time_label)}`;
+    submitBtn.textContent = "Saved ✓";
     setTimeout(() => {
+      submitBtn.textContent = "Log";
       if ($("capture-status").textContent.startsWith("Logged")) $("capture-status").textContent = "";
-    }, 2500);
+    }, 1400);
     await loadDashboard();
+    showToast("Logged", {
+      tone: "ok",
+      durationMs: 5000,
+      onUndo: createdId
+        ? async () => {
+            try {
+              await apiJson(`/api/pulses/${createdId}`, {
+                method: "DELETE",
+                keepalive: true,
+              });
+              state.timelineRangePulses = null;
+              state.labDealt = [];
+              await loadDashboard();
+              showToast("Undid entry");
+            } catch (err) {
+              showToast(err.message || "Failed to undo entry", { tone: "danger" });
+            }
+          }
+        : null,
+    });
   } catch (err) {
     if (err.status === 400) {
       showToast(err.message, { tone: "danger" });
@@ -3112,9 +2930,18 @@ async function submitPulse(e) {
     $("capture-status").textContent = "Queued offline";
     await updateOfflineBadge();
     renderLogTab();
-    showToast("Saved offline — queued in timeline until synced.", { tone: "warm" });
+    showToast("Saved offline — will sync later.", {
+      tone: "warm",
+      durationMs: 5000,
+      onUndo: async () => {
+        await removeOfflineActions([payload.client_id]);
+        await updateOfflineBadge();
+        renderLogTab();
+        showToast("Removed queued entry");
+      },
+    });
   } finally {
-    $("pulse-submit-btn").disabled = false;
+    submitBtn.disabled = false;
   }
 }
 
@@ -3311,10 +3138,12 @@ async function drillDownTimelineFromPatterns(patch = {}) {
     state.timelineFilter.query = patch.activity;
   }
   switchTab("log");
+  const disc = $("timeline-disclosure");
+  if (disc) disc.open = true;
   setTimelineFilterOpen(true, { fetch: false });
   populateTimelineFilterOptions();
   syncTimelineFilterUi();
-  $("timeline-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  $("timeline-disclosure")?.scrollIntoView({ behavior: "smooth", block: "start" });
   state.timelineRangePulses = null;
   const fetchPromise = ensureTimelineRangePulses(true);
   renderTodayMoments();
@@ -3492,13 +3321,18 @@ function renderTodayMoments() {
     ),
   );
 
+  const countPill = $("timeline-count-pill");
+  if (countPill) {
+    countPill.textContent = String(pulses.length);
+  }
+
   if (summaryEl) {
     if (isFiltered) {
       const f = state.timelineFilter;
       const filterDesc = [];
       if (f.crash) filterDesc.push("Crash / Wear-off");
-      if (f.lowFocus) filterDesc.push("Low Focus");
-      if (f.lowMood) filterDesc.push("Low Mood");
+      if (f.lowFocus) filterDesc.push(`${facetSpec("focus").options["1"]} ${facetSpec("focus").label}`);
+      if (f.lowMood) filterDesc.push(`${facetSpec("mood").options["1"]} ${facetSpec("mood").label}`);
       if (f.timeOfDay) filterDesc.push(f.timeOfDay);
       if (f.tag) filterDesc.push(`Tag: ${tagLabelFor(f.tag)}`);
       if (f.activity) filterDesc.push(`Activity: ${f.activity}`);
@@ -3547,6 +3381,15 @@ function renderTodayMoments() {
     tm.textContent = formatClock(item.time_label) || "Logged";
     top.append(tm);
 
+    const viewTz = state.dashboard?.effective_timezone || detectClientTimezone();
+    if (item.tz && viewTz && item.tz !== viewTz) {
+      const tzChip = document.createElement("span");
+      tzChip.className = "badge";
+      tzChip.textContent = shortTzAbbr(item.tz, item.occurred_at);
+      tzChip.title = `Logged in ${item.tz} (viewing in ${viewTz})`;
+      top.append(tzChip);
+    }
+
     // F1: Post-dose +Xh stamp relative to earlier took_med on same day
     const postDose = postDoseStampForPulse(item, doseLookup);
     if (postDose) {
@@ -3572,11 +3415,21 @@ function renderTodayMoments() {
     }
     main.append(top);
 
-    // Editorial inline facet metrics (clean, scannable, zero badge clutter)
+    // Editorial inline facet metrics (respects historical labels across discontinuous breaks)
     const facetItems = [];
-    if (item.focus) facetItems.push(["Focus", FOCUS_TEXT[item.focus] || String(item.focus), item.focus]);
-    if (item.mood) facetItems.push(["Mood", MOOD_TEXT[item.mood] || String(item.mood), item.mood]);
-    if (item.energy) facetItems.push(["Energy", ENERGY_TEXT[item.energy] || String(item.energy), item.energy]);
+    const occAt = item.occurred_at || "";
+    if (item.focus) {
+      const sp = facetSpecAt("focus", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.focus)] || String(item.focus), item.focus]);
+    }
+    if (item.mood) {
+      const sp = facetSpecAt("mood", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.mood)] || String(item.mood), item.mood]);
+    }
+    if (item.energy) {
+      const sp = facetSpecAt("energy", occAt);
+      facetItems.push([sp.label, sp.options?.[String(item.energy)] || String(item.energy), item.energy]);
+    }
     if (facetItems.length) {
       const facetsEl = document.createElement("div");
       facetsEl.className = "moment-facets";
@@ -3788,11 +3641,40 @@ function openEditPulseDialog(item) {
     extraMeds,
     tags: [...(item.tags || [])],
   };
+  state.editPulseOriginal = {
+    local_date: item.local_date || "",
+    time_label: item.time_label || "",
+    occurred_at: item.occurred_at || "",
+  };
   $("edit-pulse-date").value = item.local_date || state.selectedDate || localDateIso();
   $("edit-pulse-time").value = item.time_label || "";
+  const actRow = $("edit-pulse-activity-row");
+  const hasExistingActivity = Boolean(String(item.activity || "").trim());
+  if (actRow) actRow.hidden = !hasExistingActivity;
   $("edit-pulse-activity").value = item.activity || "";
   $("edit-pulse-note").value = item.note || "";
   $("edit-pulse-med-rows").dataset.renderSig = "";
+
+  // Populate Edit Entry facet labels matching this entry's timestamp
+  const occAt = item.occurred_at || "";
+  for (const slot of FACET_SLOTS) {
+    const sp = facetSpecAt(slot, occAt);
+    const grp = $(`edit-facet-group-${slot}`);
+    const leg = $(`edit-facet-legend-${slot}`);
+    if (grp) grp.hidden = !sp.enabled && item[slot] == null;
+    if (leg) leg.textContent = sp.label;
+    const row = document.querySelector(`#edit-pulse-form [data-epfield="${slot}"]`);
+    if (row) {
+      for (const btn of row.querySelectorAll(".seg-btn")) {
+        btn.textContent = sp.options?.[btn.dataset.value] || btn.dataset.value;
+      }
+    }
+  }
+  const editMedFieldset = $("edit-pulse-med-fieldset");
+  if (editMedFieldset) {
+    editMedFieldset.hidden = !shouldShowMedsOnLog() && !existingEvents.length;
+  }
+
   renderEditPulseTagsRow();
   syncEditPulseUi();
   $("edit-pulse-dialog").showModal();
@@ -3803,11 +3685,12 @@ async function submitEditPulse(e) {
   if (!state.editPulseId) return;
   const localDate = $("edit-pulse-date").value || state.selectedDate;
   const timeLabel = $("edit-pulse-time").value || "";
+  const orig = state.editPulseOriginal || {};
+  const timingChanged = localDate !== (orig.local_date || "") || timeLabel !== (orig.time_label || "");
   const medPayload = buildMedPayloadFromDraft(state.editPulseDraft, editPulseMedsList());
   const body = {
     local_date: localDate,
     time_label: timeLabel,
-    occurred_at: buildOccurredAtIso(localDate, timeLabel || "12:00"),
     focus: state.editPulseDraft.focus,
     mood: state.editPulseDraft.mood,
     energy: state.editPulseDraft.energy,
@@ -3819,6 +3702,9 @@ async function submitEditPulse(e) {
     activity: $("edit-pulse-activity").value.trim(),
     note: $("edit-pulse-note").value.trim(),
   };
+  if (timingChanged) {
+    body.occurred_at = buildOccurredAtIso(localDate, timeLabel || "12:00");
+  }
   $("edit-pulse-save-btn").disabled = true;
   try {
     await apiJson(`/api/pulses/${state.editPulseId}`, {
@@ -3837,9 +3723,10 @@ async function submitEditPulse(e) {
   }
 }
 
-// ── Tab 2: Experiments & Playbook ────────────────────────────────────────────
+// ── Tab 2: Experiments & Tab 3: Habits ───────────────────────────────────────
 function renderRotateReady() {
   const box = $("rotate-ready-container");
+  if (!box) return;
   box.replaceChildren();
   const ready = state.dashboard?.analytics?.rotate_ready || [];
   if (!ready.length) return;
@@ -3859,7 +3746,7 @@ function renderRotateReady() {
     meta.className = "exp-meta-row";
     const b = document.createElement("span");
     b.className = "badge badge-accent";
-    b.textContent = "Shelved · Ready to Retest";
+    b.textContent = "Paused · Ready to Retest";
     meta.append(b);
 
     head.append(h, meta);
@@ -3891,25 +3778,31 @@ function renderRotateReady() {
   }
 }
 
-function renderPlaybookList() {
-  const listBox = $("playbook-list");
+function renderExperimentsList() {
+  const listBox = $("experiments-list");
+  if (!listBox) return;
   listBox.replaceChildren();
   const analytics = state.dashboard?.analytics;
   if (!analytics) return;
 
-  const exps = (analytics.experiments || []).filter(
-    (e) => state.playbookFilter === "all" || e.status === state.playbookFilter,
+  const nonHabits = (analytics.experiments || []).filter((e) => e.status !== "playbook");
+  const exps = nonHabits.filter(
+    (e) => state.experimentsFilter === "all" || e.status === state.experimentsFilter,
   );
   if (!exps.length) {
     const p = document.createElement("p");
     p.className = "muted small-note";
+    const labelMap = { shelved: "Paused", active: "Active", archived: "Archived" };
     p.textContent =
-      state.playbookFilter === "all"
-        ? "No experiments yet. Pick one from the deck below to start."
-        : `Nothing in "${state.playbookFilter}" yet.`;
+      state.experimentsFilter === "all"
+        ? "No experiments yet. Pick one below to try for a week."
+        : `Nothing in "${labelMap[state.experimentsFilter] || state.experimentsFilter}" yet.`;
     listBox.append(p);
     return;
   }
+
+  const fLbl = facetSpec("focus").label;
+  const mLbl = facetSpec("mood").label;
 
   for (const exp of exps) {
     const card = document.createElement("div");
@@ -3949,7 +3842,7 @@ function renderPlaybookList() {
     if (exp.impact?.sufficient) {
       const imp = document.createElement("div");
       imp.className = "tiny muted num";
-      imp.textContent = `Done ${exp.impact.on_days}d · Focus ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · Mood ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}`;
+      imp.textContent = `Done ${exp.impact.on_days}d · ${fLbl} ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl} ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}`;
       card.append(imp);
     }
 
@@ -3964,14 +3857,6 @@ function renderPlaybookList() {
       vBtn.addEventListener("click", () => openVerdictDialog(exp));
       actions.append(vBtn);
     }
-    if (exp.status === "playbook") {
-      const shelfBtn = document.createElement("button");
-      shelfBtn.type = "button";
-      shelfBtn.className = "btn btn-secondary btn-compact";
-      shelfBtn.textContent = "Shelve for later";
-      shelfBtn.addEventListener("click", () => quickUpdateExperiment(exp.id, { status: "shelved" }));
-      actions.append(shelfBtn);
-    }
     if (exp.status === "shelved" || exp.status === "archived") {
       const reBtn = document.createElement("button");
       reBtn.type = "button";
@@ -3981,6 +3866,13 @@ function renderPlaybookList() {
         quickUpdateExperiment(exp.id, { status: "active", start_date: localDateIso() }),
       );
       actions.append(reBtn);
+
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      keepBtn.className = "btn btn-ghost btn-compact";
+      keepBtn.textContent = "Move to Habits";
+      keepBtn.addEventListener("click", () => quickUpdateExperiment(exp.id, { status: "playbook" }));
+      actions.append(keepBtn);
     }
     if (exp.status !== "active") {
       const editRevBtn = document.createElement("button");
@@ -4035,25 +3927,187 @@ function renderPlaybookList() {
   }
 }
 
+function renderHabitsTab() {
+  const listBox = $("habits-list");
+  if (!listBox) return;
+  listBox.replaceChildren();
+  const analytics = state.dashboard?.analytics;
+  const habits = (analytics?.experiments || []).filter((e) => e.status === "playbook");
+
+  if (!habits.length) {
+    const empty = document.createElement("div");
+    empty.className = "stack-sm";
+    const p = document.createElement("p");
+    p.className = "muted small-note";
+    p.textContent = "Things that worked during an experiment end up here so you remember what helps.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-secondary btn-compact";
+    btn.style.alignSelf = "flex-start";
+    btn.textContent = "Browse experiments →";
+    btn.addEventListener("click", () => switchTab("lab"));
+    empty.append(p, btn);
+    listBox.append(empty);
+    return;
+  }
+
+  const todayIso = localDateIso();
+  const pendingCheckinByKey = buildPendingCheckinMap();
+  const fLbl = facetSpec("focus").label;
+  const mLbl = facetSpec("mood").label;
+
+  for (const habit of habits) {
+    const queuedToday = pendingCheckinByKey.get(`${habit.id}:${todayIso}`);
+    const effectiveStatus =
+      queuedToday !== undefined
+        ? queuedToday === "clear"
+          ? ""
+          : queuedToday
+        : habit.today_status;
+
+    const card = document.createElement("div");
+    card.className = "playbook-item";
+
+    const head = document.createElement("div");
+    head.className = "playbook-item-head";
+    const title = document.createElement("strong");
+    title.textContent = habit.title;
+    const badges = document.createElement("div");
+    badges.className = "exp-meta-row";
+    const hb = document.createElement("span");
+    hb.className = "badge badge-ok";
+    hb.textContent = "Habit";
+    const eb = document.createElement("span");
+    eb.className = "badge";
+    eb.textContent = effortDisplay(habit.effort || habit.lift);
+    badges.append(hb, eb);
+    if ((habit.total_done || 0) > 0) {
+      const db = document.createElement("span");
+      db.className = "badge num";
+      db.textContent = `${habit.total_done}d done`;
+      badges.append(db);
+    }
+    head.append(title, badges);
+
+    const rule = document.createElement("div");
+    rule.className = "muted tiny";
+    rule.textContent = habit.rule_text;
+    card.append(head, rule);
+
+    if (habit.verdict_note) {
+      const vn = document.createElement("div");
+      vn.className = "tiny";
+      vn.textContent = `Notes: ${habit.verdict_note}`;
+      card.append(vn);
+    }
+
+    if (habit.impact?.sufficient) {
+      const imp = document.createElement("div");
+      imp.className = "tiny muted num";
+      imp.textContent = `${fLbl} ${fmtScore(habit.impact.focus_on)} vs ${fmtScore(habit.impact.focus_off)} · ${mLbl} ${fmtScore(habit.impact.mood_on)} vs ${fmtScore(habit.impact.mood_off)}`;
+      card.append(imp);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "playbook-actions";
+
+    const didBtn = document.createElement("button");
+    didBtn.type = "button";
+    didBtn.className =
+      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+    didBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
+    didBtn.textContent = effectiveStatus === "done" ? "✓ Did today" : "Did today";
+    didBtn.addEventListener("click", () =>
+      toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
+    );
+    actions.append(didBtn);
+
+    const pauseBtn = document.createElement("button");
+    pauseBtn.type = "button";
+    pauseBtn.className = "btn btn-ghost btn-compact";
+    pauseBtn.textContent = "Pause";
+    pauseBtn.addEventListener("click", () => quickUpdateExperiment(habit.id, { status: "shelved" }));
+    actions.append(pauseBtn);
+
+    const retestBtn = document.createElement("button");
+    retestBtn.type = "button";
+    retestBtn.className = "btn btn-ghost btn-compact";
+    retestBtn.textContent = "Re-test";
+    retestBtn.addEventListener("click", () =>
+      quickUpdateExperiment(habit.id, { status: "active", start_date: todayIso }),
+    );
+    actions.append(retestBtn);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-compact";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openEditExperimentDialog(habit));
+    actions.append(editBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger-ghost btn-compact";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", async () => {
+      const ok = await confirmAction({
+        title: "Delete habit?",
+        body: `Permanently delete "${habit.title}" and its check-ins?`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await apiJson(`/api/experiments/${habit.id}`, { method: "DELETE" });
+        state.fullCatalogLoaded = false;
+        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
+        await loadDashboard();
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+    actions.append(delBtn);
+
+    card.append(actions);
+    listBox.append(card);
+  }
+}
+
 function openCreateExperimentDialog() {
   state.editExpId = "";
+  state.createAsHabit = false;
   $("custom-exp-title").textContent = "Custom experiment";
   $("custom-exp-form").reset();
   $("custom-exp-days").value = "7";
+  $("custom-exp-days-row").hidden = false;
   $("save-idea-only-btn").hidden = false;
   $("custom-exp-submit-btn").textContent = "Start 7-day test";
   $("custom-exp-dialog").showModal();
 }
 
+function openCreateHabitDialog() {
+  state.editExpId = "";
+  state.createAsHabit = true;
+  $("custom-exp-title").textContent = "Add habit";
+  $("custom-exp-form").reset();
+  $("custom-exp-days").value = "7";
+  $("custom-exp-days-row").hidden = true;
+  $("save-idea-only-btn").hidden = true;
+  $("custom-exp-submit-btn").textContent = "Save habit";
+  $("custom-exp-dialog").showModal();
+}
+
 function openEditExperimentDialog(exp) {
   state.editExpId = exp.id;
-  $("custom-exp-title").textContent = "Edit experiment";
+  state.createAsHabit = exp.status === "playbook";
+  $("custom-exp-title").textContent = exp.status === "playbook" ? "Edit habit" : "Edit experiment";
   $("custom-exp-name").value = exp.title || "";
   $("custom-exp-rule").value = exp.rule_text || "";
   $("custom-exp-goal").value = exp.goal || "custom";
   $("custom-exp-effort").value = exp.effort || exp.lift || "low";
   const td = String(exp.target_days || 7);
   $("custom-exp-days").value = [...$("custom-exp-days").options].some((o) => o.value === td) ? td : "7";
+  $("custom-exp-days-row").hidden = exp.status === "playbook";
   $("save-idea-only-btn").hidden = true;
   $("custom-exp-submit-btn").textContent = "Save changes";
   $("custom-exp-dialog").showModal();
@@ -4293,7 +4347,9 @@ function openVerdictDialog(exp) {
   if (exp.impact?.sufficient) {
     const line2 = document.createElement("div");
     line2.className = "tiny muted num";
-    line2.textContent = `Done days vs. other days — Focus: ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · Mood: ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}.`;
+    const fLbl = facetSpec("focus").label;
+    const mLbl = facetSpec("mood").label;
+    line2.textContent = `Done days vs. other days — ${fLbl}: ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl}: ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}.`;
     statsBox.append(line2);
   }
 
@@ -4353,8 +4409,10 @@ async function jumpToDateOnLog(isoDate) {
     clearTimelineFilters({ closeBar: false });
   }
   switchTab("log");
+  const disc = $("timeline-disclosure");
+  if (disc) disc.open = true;
   await loadDashboard();
-  $("timeline-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  $("timeline-disclosure")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function renderCrashFingerprint(cfp) {
@@ -4465,7 +4523,17 @@ function renderPatternsTab() {
   const analytics = state.dashboard?.analytics;
   if (!analytics) return;
 
-  $("med-window-sub").textContent = `Last ${state.windowDays} days — comparing focus vs. mood and reported effects.`;
+  const fSpec = facetSpec("focus");
+  const mSpec = facetSpec("mood");
+  const eSpec = facetSpec("energy");
+  const fLbl = fSpec.label;
+  const mLbl = mSpec.label;
+  const eLbl = eSpec.label;
+  const fShort = fLbl.slice(0, 1).toUpperCase();
+  const mShort = mLbl.slice(0, 1).toUpperCase();
+  const eShort = eLbl.slice(0, 1).toUpperCase();
+
+  $("med-window-sub").textContent = `Last ${state.windowDays} days — comparing days with vs. without medication.`;
   $("trend-heading").textContent = `Last ${state.windowDays} Days`;
 
   const mw = analytics.mood_watch;
@@ -4474,20 +4542,27 @@ function renderPatternsTab() {
 
   const energyToggle = $("chart-energy-toggle");
   if (energyToggle) {
+    energyToggle.hidden = !eSpec.enabled;
     energyToggle.setAttribute("aria-pressed", String(state.showEnergySeries));
-    energyToggle.textContent = state.showEnergySeries ? "✓ Energy line" : "+ Energy line";
+    energyToggle.textContent = state.showEnergySeries ? `✓ ${eLbl} line` : `+ ${eLbl} line`;
   }
 
-  renderMedComparison(analytics.med_comparison, analytics.series);
+  const showMedsSection = hasAnyMedActivity();
+  const medCard = $("med-compare-card");
+  const postDoseCard = $("post-dose-card");
+  if (medCard) medCard.hidden = !showMedsSection;
+  if (postDoseCard) postDoseCard.hidden = !showMedsSection;
 
-  // F2: Post-Dose Response Curve & Crash-Window Fingerprint
-  renderCrashFingerprint(analytics.crash_fingerprint);
-  renderPostDoseChart($("post-dose-chart-wrap"), analytics.post_dose_curve, {
-    showEnergy: state.showEnergySeries,
-    onSelectCrash: () => drillDownTimelineFromPatterns({ crash: true }),
-  });
+  if (showMedsSection) {
+    renderMedComparison(analytics.med_comparison, analytics.series);
+    renderCrashFingerprint(analytics.crash_fingerprint);
+    renderPostDoseChart($("post-dose-chart-wrap"), analytics.post_dose_curve, {
+      showEnergy: state.showEnergySeries,
+      onSelectCrash: () => drillDownTimelineFromPatterns({ crash: true }),
+      facetLabels: state.facetConfig?.facets,
+    });
+  }
 
-  // F6: Experiment overlay selector & crash markers on Trend chart
   populateTrendOverlaySelect(analytics.experiments);
   const overlayExp = state.overlayExperimentId
     ? (analytics.experiments || []).find((e) => e.id === state.overlayExperimentId) || null
@@ -4496,6 +4571,7 @@ function renderPatternsTab() {
     showEnergy: state.showEnergySeries,
     onSelectDate: jumpToDateOnLog,
     overlayExperiment: overlayExp,
+    facetLabels: state.facetConfig?.facets,
   });
 
   // Time of Day (F3 click-through)
@@ -4527,7 +4603,11 @@ function renderPatternsTab() {
       rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
       right.className = "muted num signal-metrics";
-      right.textContent = `F ${fmtScore(b.focus)} · M ${fmtScore(b.mood)} · E ${fmtScore(b.energy)}`;
+      const metricBits = [];
+      if (fSpec.enabled) metricBits.push(`${fShort} ${fmtScore(b.focus)}`);
+      if (mSpec.enabled) metricBits.push(`${mShort} ${fmtScore(b.mood)}`);
+      if (eSpec.enabled) metricBits.push(`${eShort} ${fmtScore(b.energy)}`);
+      right.textContent = metricBits.join(" · ");
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
@@ -4538,16 +4618,13 @@ function renderPatternsTab() {
     }
   }
 
-  // Activity breakdown (top 8 with "Show all (N)" expand toggle + F3 click-through)
+  // Activity breakdown — hidden automatically when no legacy activity logs exist
+  const actCard = $("activity-card");
   const actBox = $("activity-body");
   actBox.replaceChildren();
   const acts = analytics.activity_signals || [];
-  if (!acts.length) {
-    const p = document.createElement("p");
-    p.className = "muted small-note";
-    p.textContent = "Fill in 'Doing right now' when logging to compare focus and mood by activity.";
-    actBox.append(p);
-  } else {
+  if (actCard) actCard.hidden = acts.length === 0;
+  if (acts.length > 0) {
     const visibleActs = state.showAllActivities ? acts : acts.slice(0, 8);
     for (const a of visibleActs) {
       const row = document.createElement("button");
@@ -4561,7 +4638,11 @@ function renderPatternsTab() {
       rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
       right.className = "muted num signal-metrics";
-      right.textContent = `F ${fmtScore(a.focus)} · M ${fmtScore(a.mood)} · E ${fmtScore(a.energy)}`;
+      const metricBits = [];
+      if (fSpec.enabled) metricBits.push(`${fShort} ${fmtScore(a.focus)}`);
+      if (mSpec.enabled) metricBits.push(`${mShort} ${fmtScore(a.mood)}`);
+      if (eSpec.enabled) metricBits.push(`${eShort} ${fmtScore(a.energy)}`);
+      right.textContent = metricBits.join(" · ");
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
@@ -4607,14 +4688,17 @@ function renderPatternsTab() {
       rightWrap.className = "signal-row-right";
       const right = document.createElement("span");
       const parts = [];
-      if (s.focus_delta != null && Math.abs(s.focus_delta) >= 0.1) {
-        parts.push(`Focus ${fmtDelta(s.focus_delta)}`);
+      if (fSpec.enabled && s.focus_delta != null && Math.abs(s.focus_delta) >= 0.1) {
+        parts.push(`${fLbl} ${fmtDelta(s.focus_delta)}`);
       }
-      if (s.mood_delta != null && Math.abs(s.mood_delta) >= 0.1) {
-        parts.push(`Mood ${fmtDelta(s.mood_delta)}`);
+      if (mSpec.enabled && s.mood_delta != null && Math.abs(s.mood_delta) >= 0.1) {
+        parts.push(`${mLbl} ${fmtDelta(s.mood_delta)}`);
+      }
+      if (eSpec.enabled && s.energy_delta != null && Math.abs(s.energy_delta) >= 0.1) {
+        parts.push(`${eLbl} ${fmtDelta(s.energy_delta)}`);
       }
       right.textContent = parts.join(" · ") || "Neutral";
-      const mainDelta = (s.mood_delta || 0) + (s.focus_delta || 0);
+      const mainDelta = (mSpec.enabled ? s.mood_delta || 0 : 0) + (fSpec.enabled ? s.focus_delta || 0 : 0);
       if (mainDelta > 0.15) right.className = "delta-pos num signal-metrics";
       else if (mainDelta < -0.15) right.className = "delta-neg num signal-metrics";
       else right.className = "muted num signal-metrics";
@@ -4752,11 +4836,10 @@ function renderMedComparison(mc, series = []) {
       const withoutB = bm.without || { days: 0 };
       const hasCompare = (withoutB.days || 0) > 0;
 
-      for (const [mLabel, key] of [
-        ["Focus", "focus"],
-        ["Mood", "mood"],
-        ["Energy", "energy"],
-      ]) {
+      const activeSlots = FACET_SLOTS.filter((slot) => facetSpec(slot).enabled !== false);
+      const slotsToShow = activeSlots.length ? activeSlots : FACET_SLOTS;
+      for (const key of slotsToShow) {
+        const mLabel = facetSpec(key).label;
         const wVal = withB[key];
         const oVal = withoutB[key];
         const r = document.createElement("div");
@@ -4810,7 +4893,10 @@ function renderMedComparison(mc, series = []) {
         left.textContent = `${combo.label} (${combo.days}d)`;
         const right = document.createElement("span");
         right.className = "muted num signal-metrics";
-        right.textContent = `F ${fmtScore(combo.focus)} · M ${fmtScore(combo.mood)} · E ${fmtScore(combo.energy)}`;
+        const comboSlots = FACET_SLOTS.filter((slot) => facetSpec(slot).enabled !== false);
+        right.textContent = (comboSlots.length ? comboSlots : FACET_SLOTS)
+          .map((slot) => `${facetSpec(slot).label} ${fmtScore(combo[slot])}`)
+          .join(" · ");
         row.append(left, right);
         comboWrap.append(row);
       }
@@ -4829,11 +4915,11 @@ function renderMedComparison(mc, series = []) {
       const h = document.createElement("h3");
       h.textContent = label;
       card.append(h);
-      for (const [mLabel, val] of [
-        ["Focus", bucket.focus],
-        ["Mood", bucket.mood],
-        ["Energy", bucket.energy],
-      ]) {
+      const activeSlots = FACET_SLOTS.filter((slot) => facetSpec(slot).enabled !== false);
+      const slotsToShow = activeSlots.length ? activeSlots : FACET_SLOTS;
+      for (const slot of slotsToShow) {
+        const mLabel = facetSpec(slot).label;
+        const val = bucket[slot];
         const r = document.createElement("div");
         r.className = "metric-row";
         const k = document.createElement("span");
@@ -4861,7 +4947,10 @@ function renderMedComparison(mc, series = []) {
         left.textContent = `${bm.med_name} (${countBits.join(", ")})`;
         const right = document.createElement("span");
         right.className = "muted num signal-metrics";
-        right.textContent = `F ${fmtScore(bm.focus)} · M ${fmtScore(bm.mood)} · E ${fmtScore(bm.energy)}`;
+        const medSlots = FACET_SLOTS.filter((slot) => facetSpec(slot).enabled !== false);
+        right.textContent = (medSlots.length ? medSlots : FACET_SLOTS)
+          .map((slot) => `${facetSpec(slot).label} ${fmtScore(bm[slot])}`)
+          .join(" · ");
         row.append(left, right);
         perMed.append(row);
       }
@@ -4908,9 +4997,11 @@ function renderMedComparison(mc, series = []) {
     const np = mc.med_protein_split.without_protein;
     const fDiff = wp.focus != null && np.focus != null ? wp.focus - np.focus : 0;
     const mDiff = wp.mood != null && np.mood != null ? wp.mood - np.mood : 0;
+    const fLbl = facetSpec("focus").label;
+    const mLbl = facetSpec("mood").label;
     insightRows.push({
       label: `Med + protein (${wp.days}d vs ${np.days}d)`,
-      value: `Focus ${fmtScore(wp.focus)} vs ${fmtScore(np.focus)} · Mood ${fmtScore(wp.mood)} vs ${fmtScore(np.mood)}`,
+      value: `${fLbl} ${fmtScore(wp.focus)} vs ${fmtScore(np.focus)} · ${mLbl} ${fmtScore(wp.mood)} vs ${fmtScore(np.mood)}`,
       tone: fDiff + mDiff > 0.2 ? "pos" : fDiff + mDiff < -0.2 ? "neg" : "",
     });
   }
@@ -4918,9 +5009,11 @@ function renderMedComparison(mc, series = []) {
     const wc = mc.med_caffeine_split.with_caffeine;
     const nc = mc.med_caffeine_split.without_caffeine;
     const mDiff = wc.mood != null && nc.mood != null ? wc.mood - nc.mood : 0;
+    const mLbl = facetSpec("mood").label;
+    const eLbl = facetSpec("energy").label;
     insightRows.push({
       label: `Med + caffeine (${wc.days}d vs ${nc.days}d)`,
-      value: `Mood ${fmtScore(wc.mood)} vs ${fmtScore(nc.mood)} · Energy ${fmtScore(wc.energy)} vs ${fmtScore(nc.energy)}`,
+      value: `${mLbl} ${fmtScore(wc.mood)} vs ${fmtScore(nc.mood)} · ${eLbl} ${fmtScore(wc.energy)} vs ${fmtScore(nc.energy)}`,
       tone: mDiff < -0.15 ? "neg" : mDiff > 0.15 ? "pos" : "",
     });
   }
@@ -4953,8 +5046,77 @@ function renderMedComparison(mc, series = []) {
   }
 }
 
-// ── Tab 4: Meds, Tags & Profile ──────────────────────────────────────────────
+// ── Tab 5: Settings (Button Bars, Tags, Meds, Profile, Doctor Summary, Export)
+function renderFacetsEditor() {
+  const container = $("facets-editor-rows");
+  if (!container) return;
+  container.replaceChildren();
+  const defaults = defaultFacetConfig().facets;
+
+  for (const slot of FACET_SLOTS) {
+    const spec = facetSpec(slot);
+    const dflt = defaults[slot];
+    const row = document.createElement("div");
+    row.className = "facet-editor-row";
+    row.dataset.facetEditor = slot;
+
+    const top = document.createElement("div");
+    top.className = "facet-editor-top";
+
+    const togLabel = document.createElement("label");
+    togLabel.className = "facet-toggle-label";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(spec.enabled);
+    cb.dataset.fcheck = slot;
+    togLabel.append(cb, document.createTextNode("Show"));
+
+    const titleInp = disableAutofill(document.createElement("input"));
+    titleInp.type = "text";
+    titleInp.maxLength = 24;
+    titleInp.value = spec.label;
+    titleInp.placeholder = dflt.label;
+    titleInp.setAttribute("aria-label", `${dflt.label} bar title`);
+    titleInp.dataset.ftitle = slot;
+
+    top.append(togLabel, titleInp);
+    row.append(top);
+
+    const grid = document.createElement("div");
+    grid.className = "facet-options-grid";
+    for (const k of ["1", "2", "3"]) {
+      const optInp = disableAutofill(document.createElement("input"));
+      optInp.type = "text";
+      optInp.maxLength = 20;
+      optInp.value = spec.options?.[k] || dflt.options[k];
+      optInp.placeholder = dflt.options[k];
+      optInp.setAttribute("aria-label", `${spec.label} button ${k}`);
+      optInp.dataset.foptSlot = slot;
+      optInp.dataset.foptKey = k;
+      grid.append(optInp);
+    }
+    row.append(grid);
+
+    if (spec.effective_from) {
+      const meta = document.createElement("div");
+      meta.className = "facet-slot-meta";
+      meta.textContent = `Fresh history starting ${spec.effective_from.slice(0, 10)}`;
+      row.append(meta);
+    }
+
+    container.append(row);
+  }
+
+  const medsVis = $("facets-meds-vis-select");
+  if (medsVis) {
+    const pref = state.facetConfig?.show_meds;
+    medsVis.value = pref === true ? "show" : pref === false ? "hide" : "auto";
+  }
+}
+
 function renderSetupTab() {
+  renderFacetsEditor();
+
   const sugBox = $("tag-suggestions-box");
   const sugRow = $("tag-suggestions-row");
   sugRow.replaceChildren();
@@ -5020,8 +5182,21 @@ function renderSetupTab() {
     if (state.pendingDeletes.tags.has(tag.slug)) continue;
     const pill = document.createElement("span");
     pill.className = "removable-chip";
-    const lbl = document.createElement("span");
-    lbl.textContent = tag.label;
+    const lblBtn = document.createElement("button");
+    lblBtn.type = "button";
+    lblBtn.className = "chip-rename-btn";
+    lblBtn.title = `Rename "${tag.label}"`;
+    lblBtn.textContent = tag.label;
+    lblBtn.addEventListener("click", () => {
+      state.renameTagSlug = tag.slug;
+      const inp = $("rename-tag-label");
+      const dlg = $("rename-tag-dialog");
+      if (!inp || !dlg) return;
+      inp.value = tag.label;
+      dlg.showModal();
+      inp.focus();
+      inp.select();
+    });
     const x = document.createElement("button");
     x.type = "button";
     x.className = "chip-x";
@@ -5056,7 +5231,7 @@ function renderSetupTab() {
         },
       });
     });
-    pill.append(lbl, x);
+    pill.append(lblBtn, x);
     list.append(pill);
   }
   $("restore-tags-btn").hidden = !state.hasHiddenDefaults;
@@ -5190,6 +5365,7 @@ async function downloadExport(format) {
   try {
     const resp = await fetch(`/api/export?format=${encodeURIComponent(format)}`, {
       credentials: "same-origin",
+      headers: tzHeaders(),
     });
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
@@ -5368,18 +5544,18 @@ function friendlyToolLabel(step) {
   const raw = String(step?.tool || "").toLowerCase();
   const detail = String(step?.detail || "").toLowerCase();
   if (raw.includes("python") || detail.includes("python") || raw.includes("command") || raw.includes("bash") || raw.includes("shell")) {
-    return "Running log analysis...";
+    return "Looking for patterns...";
   }
   if (raw.includes("read") || raw.includes("view") || detail.includes("focus_snapshot")) {
-    return "Reading your log snapshot...";
+    return "Checking your logs...";
   }
   if (raw.includes("grep") || raw.includes("search") || raw.includes("find")) {
-    return "Searching logged entries...";
+    return "Scanning entries...";
   }
   if (raw.includes("write") || raw.includes("edit")) {
-    return "Preparing analysis script...";
+    return "Checking numbers...";
   }
-  return "Inspecting your focus data...";
+  return "Reviewing your logs...";
 }
 
 function buildStepsDetails(steps, { open = false } = {}) {
@@ -5534,13 +5710,51 @@ function buildChatActionBar({ cleanMarkdown = "", model = "", retryPrompt = "" }
 function buildProposalPreview(pr) {
   const p = pr.payload || {};
   const rows = [];
-  if (pr.action_type === "add_context_tag") {
+  if (pr.action_type === "update_facets") {
+    const fObj = p.facets && typeof p.facets === "object" ? p.facets : p;
+    for (const slot of FACET_SLOTS) {
+      const patch = fObj?.[slot];
+      if (!patch || typeof patch !== "object") continue;
+      const cur = facetSpec(slot);
+      const nextLbl = patch.label || cur.label;
+      let optsList = [];
+      if (Array.isArray(patch.options) && patch.options.length === 3) {
+        optsList = patch.options;
+      } else if (patch.options && typeof patch.options === "object") {
+        optsList = ["1", "2", "3"].map((k) => patch.options[k] ?? patch.options[Number(k)] ?? cur.options[k]);
+      } else {
+        optsList = ["1", "2", "3"].map((k) => cur.options[k]);
+      }
+      const visText = patch.enabled === false ? " (hidden)" : "";
+      rows.push([cur.label === nextLbl ? nextLbl : `${cur.label} → ${nextLbl}`, `${optsList.join(" / ")}${visText}`]);
+    }
+    if ("show_meds" in p) {
+      rows.push(["Medication bar", p.show_meds === true ? "Show" : p.show_meds === false ? "Hide" : "Auto"]);
+    }
+    const isFresh = ["discontinuous", "fresh", "reset", "new", "new_metric", "break"].includes(
+      String(p.continuity || "").toLowerCase(),
+    );
+    rows.push(["History", isFresh ? "Start fresh from today (older logs stay separate)" : "Keep mapped onto existing logs"]);
+  } else if (pr.action_type === "manage_tags") {
+    const addList = (Array.isArray(p.add) ? p.add : Array.isArray(p.tags) ? p.tags : [])
+      .map((i) => (typeof i === "string" ? i : i?.label || i?.tag || i?.slug || ""))
+      .filter(Boolean);
+    const renList = (Array.isArray(p.rename) ? p.rename : [])
+      .map((i) => `${i?.from_slug || i?.from || i?.old_slug || ""} → ${i?.to_label || i?.to || i?.label || ""}`)
+      .filter((s) => s.length > 3);
+    const remList = (Array.isArray(p.remove) ? p.remove : [])
+      .map((i) => (typeof i === "string" ? tagLabelFor(i) : i?.label || i?.slug || ""))
+      .filter(Boolean);
+    if (addList.length) rows.push(["Add", addList.join(", ")]);
+    if (renList.length) rows.push(["Rename", renList.join(", ")]);
+    if (remList.length) rows.push(["Remove", remList.join(", ")]);
+  } else if (pr.action_type === "add_context_tag") {
     const list = Array.isArray(p.tags) ? p.tags : [p];
     const labels = list
       .map((item) =>
         typeof item === "string"
           ? item
-          : `${item.label || item.tag || item.slug || pr.title} (${item.category === "feel" ? "Med effect" : "Context"})`,
+          : `${item.label || item.tag || item.slug || pr.title} (${item.category === "feel" ? "Med effect" : "General"})`,
       )
       .filter(Boolean);
     if (labels.length) rows.push(["Tags", labels.join(", ")]);
@@ -5562,9 +5776,9 @@ function buildProposalPreview(pr) {
     rows.push(["Experiment", targetExp ? targetExp.title : p.experiment_id || pr.title]);
     const nextStatus =
       pr.action_type === "graduate_experiment"
-        ? "Playbook"
+        ? "Habits"
         : pr.action_type === "shelve_experiment"
-          ? "Shelved"
+          ? "Paused"
           : "Archived";
     rows.push(["Status", nextStatus]);
     if (p.verdict_note) rows.push(["Note", p.verdict_note]);
@@ -5696,7 +5910,7 @@ async function loadAdvisorThread(threadId) {
     const welcome = document.createElement("div");
     welcome.className = "coach-msg assistant";
     welcome.textContent =
-      "Ask a question about your timestamped entries, medication timing, activities, or experiments. Analysis runs Python on your logs and can propose new context tags or Lab interventions.";
+      "Ask if any patterns show up in your logs, tell me something you want to try for a week, or let me know if you want to rename any buttons or clean up tags.";
     box.append(welcome);
     return;
   }
@@ -5738,11 +5952,13 @@ async function loadAdvisorThread(threadId) {
 }
 
 function proposalActionLabel(actionType) {
+  if (actionType === "update_facets") return "Update buttons";
+  if (actionType === "manage_tags") return "Update tags";
   if (actionType === "add_context_tag") return "Add tag";
-  if (actionType === "add_catalog_idea") return "Add to Lab deck";
+  if (actionType === "add_catalog_idea") return "Save idea";
   if (actionType === "start_experiment") return "Start 7-day test";
-  if (actionType === "graduate_experiment") return "Move to Playbook";
-  if (actionType === "shelve_experiment") return "Shelve for later";
+  if (actionType === "graduate_experiment") return "Move to Habits";
+  if (actionType === "shelve_experiment") return "Pause for later";
   if (actionType === "archive_experiment") return "Archive";
   return "Apply";
 }
@@ -5961,7 +6177,7 @@ async function sendAdvisorMessage(rawText) {
     const resp = await fetch(`/api/advisor/threads/${state.activeThreadId}/chat`, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: tzHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ message: text, today: localDateIso(), model: "auto" }),
       signal: abortCtl.signal,
     });
@@ -6157,80 +6373,24 @@ function openAdvisorWithPrompt(promptText) {
 }
 
 function buildMoodWatchPrompt() {
-  const mw = state.dashboard?.analytics?.mood_watch;
-  const meds = activeMedications().map(medDisplayName).filter(Boolean);
-  const medNote = meds.length ? ` (active meds: ${meds.join(", ")})` : "";
-  const msg = mw?.message ? ` "${mw.message}"` : "";
-  return (
-    `My 14-day mood watch flagged a lower mood stretch:${msg} ` +
-    `Analyze my last ${state.windowDays} days of timestamped entries${medNote} to identify what correlates most with low-mood days ` +
-    `(sleep, medication timing/wear-off, caffeine, meals, or activities) and suggest 1–2 low-effort adjustments worth testing.`
-  );
+  const mLbl = facetSpec("mood").label.toLowerCase();
+  return `My recent ${mLbl} ratings have been lower lately. In a few short sentences, what seems connected to those rougher days over the last ${state.windowDays} days, and is there one small thing worth trying?`;
 }
 
 function buildMedComparePrompt() {
-  const mc = state.dashboard?.analytics?.med_comparison;
-  const medNames = (mc?.by_medication?.length
-    ? mc.by_medication.map((m) => m.med_name)
-    : activeMedications().map(medDisplayName)
-  ).filter(Boolean);
-  const medPart = medNames.length ? ` (${medNames.join(", ")})` : "";
-  const comboPart =
-    mc?.combinations?.length >= 2
-      ? ` Compare my daily medication combinations (${mc.combinations.map((c) => c.label).join(" vs. ")}).`
-      : "";
-  const dropPart =
-    mc?.avg_hours_to_drop != null
-      ? ` Average time from dose to wear-off/crash is currently ${mc.avg_hours_to_drop} hrs.`
-      : "";
-  return (
-    `Compare my medication patterns over the last ${state.windowDays} days${medPart}.${comboPart}${dropPart} ` +
-    `Break down focus, mood, energy, wear-off/crash timing, and whether protein or caffeine shifts how my medications feel.`
-  );
+  return `Briefly compare my med days vs. no-med days over the last ${state.windowDays} days (focus, mood, and any wear-off timing). Keep it short.`;
 }
 
 function buildPostDosePrompt() {
-  const cfp = state.dashboard?.analytics?.crash_fingerprint;
-  const pdc = state.dashboard?.analytics?.post_dose_curve;
-  const bits = [];
-  if (pdc?.peak_focus_window) bits.push(`peak focus at ${pdc.peak_focus_window} post-dose`);
-  if (cfp?.summary) bits.push(cfp.summary);
-  const ctx = bits.length ? ` (${bits.join("; ")})` : "";
-  return (
-    `Analyze my post-dose response curve and crash/wear-off timing over the last ${state.windowDays} days${ctx}. ` +
-    `What separates smooth post-dose afternoons from crashes or wear-off drops, and what 1 practical timing, food, or caffeine experiment should I test next?`
-  );
+  return `Briefly summarize how my ratings shift after taking meds over the last ${state.windowDays} days, and what tends to show up around wear-off or crash times.`;
 }
 
 function buildTagSignalsPrompt() {
-  const sigs = state.dashboard?.analytics?.context_signals || [];
-  const topTags = sigs
-    .slice(0, 5)
-    .map((s) => s.label)
-    .filter(Boolean);
-  const tagPart = topTags.length ? ` (especially ${topTags.join(", ")})` : "";
-  return (
-    `Analyze my context tag correlations over the last ${state.windowDays} days${tagPart}. ` +
-    `Which habits or triggers most strongly separate my best focus/mood days from rough days, and what 1 small experiment or new tag should I try next?`
-  );
+  return `Look at my tag correlations over the last ${state.windowDays} days. In a few short sentences, what tags seem most linked to better or rougher days?`;
 }
 
 function buildPrescriberQuestionsPrompt() {
-  const analytics = state.dashboard?.analytics;
-  const meds = activeMedications().map(medDisplayName).filter(Boolean);
-  const medPart = meds.length ? ` while tracking ${meds.join(", ")}` : "";
-  const hints = [];
-  if (analytics?.mood_watch?.active) {
-    hints.push(`a recent 14-day low-mood stretch (${analytics.mood_watch.heavy_days_14} low days)`);
-  }
-  if (analytics?.med_comparison?.avg_hours_to_drop != null) {
-    hints.push(`avg ~${analytics.med_comparison.avg_hours_to_drop} hrs from dose to wear-off/crash`);
-  }
-  const extra = hints.length ? ` — noting ${hints.join(" and ")}` : "";
-  return (
-    `Based on my last ${state.windowDays} days of logs${medPart}${extra}, draft 5 concise, data-backed questions and observations ` +
-    `I can bring to my next prescriber visit covering effectiveness, duration/wear-off, mood or side effects, and practical timing or dosage topics to discuss.`
-  );
+  return `Based on my last ${state.windowDays} days of logs, draft 4–5 short, practical questions I could bring to a doctor or prescriber visit.`;
 }
 
 // ── Static Chip Builders & Event Wiring ──────────────────────────────────────
@@ -6257,8 +6417,16 @@ function buildStaticChips() {
 }
 
 function wireEvents() {
+  initIosViewportSync();
   restoreInitialViewPrefs();
   wireDialogs();
+
+  // Default Today's entries collapsed on mobile, open on desktop
+  const timelineDisc = $("timeline-disclosure");
+  if (timelineDisc) {
+    timelineDisc.open = window.matchMedia("(min-width: 681px)").matches;
+  }
+
   advisorPaneCtl = wireAdvisorSplitPane("focus", {
     canOpen: () => state.config.advisor_enabled !== false,
     onOpen: () => {
@@ -6268,6 +6436,7 @@ function wireEvents() {
     },
   });
   buildStaticChips();
+  applyFacetConfigToDom();
 
   wireSharedShortcuts({
     onTabIndex: (idx) => {
@@ -6276,12 +6445,14 @@ function wireEvents() {
     },
     focusSearch: () => {
       if (state.activeTab === "log") {
-        ($("nl-quicklog-input") || $("pulse-activity"))?.focus();
+        setPulseNoteOpen(true);
+        $("pulse-note")?.focus();
       } else if (state.advisorOpen && state.config.advisor_enabled !== false) {
         $("advisor-input")?.focus();
       } else {
         switchTab("log");
-        ($("nl-quicklog-input") || $("pulse-activity"))?.focus();
+        setPulseNoteOpen(true);
+        $("pulse-note")?.focus();
       }
     },
   });
@@ -6306,15 +6477,20 @@ function wireEvents() {
     });
   }
 
-  // Timeframe selector
-  $("days-select").addEventListener("change", (e) => {
-    const val = Number(e.target.value) || 30;
+  // Timeframe selectors (desktop topbar + mobile Patterns/Doctor mirrors)
+  const onWindowChange = (rawVal) => {
+    const val = Number(rawVal) || 30;
     state.windowDays = VALID_WINDOWS.has(val) ? val : 30;
+    syncWindowSelects(state.windowDays);
     try { localStorage.setItem("focus.windowDays", String(state.windowDays)); } catch { /* ignore */ }
     syncViewHash({ replace: true });
     loadDashboard();
     dealLabCards(false);
-  });
+  };
+  $("days-select").addEventListener("change", (e) => onWindowChange(e.target.value));
+  for (const mirrorSel of document.querySelectorAll(".window-days-mirror")) {
+    mirrorSel.addEventListener("change", (e) => onWindowChange(e.target.value));
+  }
 
   // Dev login & logout
   $("dev-login-btn").addEventListener("click", async () => {
@@ -6327,7 +6503,8 @@ function wireEvents() {
       showAuthGate(err.message);
     }
   });
-  $("logout-btn").addEventListener("click", async () => {
+  const handleLogout = async () => {
+    closeSuiteSwitcherPopover();
     if (_activeToastDismiss) _activeToastDismiss({ commitPending: true });
     await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
     await clearOfflineActions().catch(() => {});
@@ -6337,6 +6514,7 @@ function wireEvents() {
     state.user = null;
     state.suite = null;
     state.dashboard = null;
+    state.facetConfig = defaultFacetConfig();
     state.activeThreadId = "";
     state.profileNotesDirty = false;
     state.profileNotesSaved = "";
@@ -6351,14 +6529,17 @@ function wireEvents() {
     state.timelineRangeLoadingDays = 0;
     clearTimelineFilters({ closeBar: true });
     for (const s of Object.values(state.pendingDeletes)) s.clear();
-    renderSuiteSwitcher(null);
+    renderSuiteSwitcher(null, { allowMobileMenu: false });
     advisorPaneCtl?.setAdvisorOpen(false, { persist: false });
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     showAuthGate();
     initGoogleSignIn();
-  });
+  };
+  $("logout-btn").addEventListener("click", handleLogout);
+  $("mobile-logout-btn")?.addEventListener("click", handleLogout);
+  $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
-  // Timeline date navigation, date-jump & multi-day search/filter bar (F3)
+  // Timeline date navigation, date-jump & multi-day search/filter bar
   $("prev-day-btn").addEventListener("click", () => {
     state.selectedDate = shiftDate(state.selectedDate, -1);
     loadDashboard();
@@ -6422,13 +6603,11 @@ function wireEvents() {
     clearTimelineFilters({ closeBar: false });
   });
 
-  // F4: 1-tap Took all & Quick-Log Routine Presets
+  // 1-tap Took all & existing saved routines (if any)
   renderQuickPresetsBar();
   $("took-all-meds-btn").addEventListener("click", handleTookAllMeds);
-  $("pulse-save-preset-btn").addEventListener("click", openSavePresetDialog);
-  $("save-preset-form").addEventListener("submit", submitSavePreset);
 
-  // Inline quick-log facet taps + optional custom time/date backdating
+  // Inline quick-log facet taps + collapsible note + collapsible backdating time
   for (const row of document.querySelectorAll("#pulse-form [data-pfield]")) {
     const field = row.dataset.pfield;
     for (const btn of row.querySelectorAll("button")) {
@@ -6444,20 +6623,115 @@ function wireEvents() {
       });
     }
   }
+  $("pulse-note-toggle-btn").addEventListener("click", () => {
+    const next = !state.pulseDraft.noteOpen;
+    setPulseNoteOpen(next);
+    if (next) $("pulse-note")?.focus();
+  });
   $("pulse-time-toggle-btn").addEventListener("click", () => {
     setPulseCustomTimeOpen(!state.pulseDraft.customTimeOpen);
     syncPulseFormUi();
   });
   $("pulse-custom-date").addEventListener("input", syncPulseFormUi);
   $("pulse-custom-time").addEventListener("input", syncPulseFormUi);
-  $("pulse-activity").addEventListener("input", syncPulseFormUi);
   $("pulse-note").addEventListener("input", syncPulseFormUi);
   $("pulse-clear-btn").addEventListener("click", resetPulseForm);
   $("pulse-form").addEventListener("submit", submitPulse);
-  $("nl-quicklog-form").addEventListener("submit", (e) => {
+
+  // Quick add tag from Log tab (immediately selects it!)
+  $("quick-tag-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    applyNaturalLanguageQuickLog($("nl-quicklog-input").value);
+    const label = $("quick-tag-label").value.trim();
+    if (!label) return;
+    try {
+      const res = await apiJson("/api/tags", {
+        method: "POST",
+        body: JSON.stringify({ label, category: "context" }),
+      });
+      const createdSlug = res.tag?.slug;
+      $("quick-tag-dialog").close("");
+      if (createdSlug && !state.pulseDraft.tags.includes(createdSlug)) {
+        state.pulseDraft.tags.push(createdSlug);
+      }
+      await loadDashboard();
+      syncPulseFormUi();
+      showToast(`Added "${label}"`, { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   });
+
+  // Rename tag from Settings
+  $("rename-tag-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = $("rename-tag-label").value.trim();
+    if (!label || !state.renameTagSlug) return;
+    try {
+      await apiJson(`/api/tags/${encodeURIComponent(state.renameTagSlug)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ label }),
+      });
+      $("rename-tag-dialog").close("");
+      state.renameTagSlug = "";
+      showToast(`Renamed to "${label}"`, { tone: "ok" });
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  // Customizable Button Bars form in Settings
+  $("facets-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const facetsPayload = {};
+    for (const slot of FACET_SLOTS) {
+      const cb = document.querySelector(`[data-fcheck="${slot}"]`);
+      const titleEl = document.querySelector(`[data-ftitle="${slot}"]`);
+      const opts = {};
+      for (const k of ["1", "2", "3"]) {
+        const inp = document.querySelector(`[data-fopt-slot="${slot}"][data-fopt-key="${k}"]`);
+        opts[k] = (inp?.value || "").trim();
+      }
+      facetsPayload[slot] = {
+        label: (titleEl?.value || "").trim(),
+        options: opts,
+        enabled: cb ? cb.checked : true,
+      };
+    }
+    const continuity = $("facets-continuity-select")?.value || "mapped";
+    const medsSel = $("facets-meds-vis-select")?.value || "auto";
+    const showMeds = medsSel === "show" ? true : medsSel === "hide" ? false : null;
+    try {
+      await apiJson("/api/facets", {
+        method: "PATCH",
+        body: JSON.stringify({ facets: facetsPayload, show_meds: showMeds, continuity }),
+      });
+      showToast("Buttons updated", { tone: "ok" });
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  $("reset-facets-btn").addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Reset button bars?",
+      body: "Restore default Focus, Mood, and Energy titles and button labels? Past entries are kept.",
+      confirmLabel: "Reset defaults",
+    });
+    if (!ok) return;
+    try {
+      await apiJson("/api/facets/reset", { method: "POST" });
+      showToast("Restored default buttons", { tone: "ok" });
+      await loadDashboard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  // Doctor Summary navigation from Settings
+  $("open-doctor-summary-btn").addEventListener("click", () => switchTab("doctor"));
+  $("doctor-back-btn").addEventListener("click", () => switchTab("setup"));
 
   // Edit logged pulse modal taps
   for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
@@ -6480,11 +6754,11 @@ function wireEvents() {
   // Edit medication modal
   $("edit-med-form").addEventListener("submit", submitEditMed);
 
-  // Quick jump links from Log tab to Meds, Tags & Profile tab (preserves in-progress draft!)
+  // Quick jump links from Log tab to Settings tab (preserves in-progress draft!)
   $("jump-tags-btn").addEventListener("click", () => switchTab("setup", "setup-tags-card"));
   $("jump-meds-btn").addEventListener("click", () => switchTab("setup", "setup-meds-card"));
 
-  // Setup tab: tags, meds, profile, export
+  // Settings tab: tags, meds, profile, export
   $("add-tag-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const label = $("new-tag-label").value.trim();
@@ -6529,22 +6803,72 @@ function wireEvents() {
     }
   });
 
+function syncProfileTzUi(pinnedTz = "") {
+  const tzEl = $("profile-tz");
+  if (!tzEl) return;
+  const deviceTz = detectClientTimezone();
+  if (!state.profileTzDirty && document.activeElement !== tzEl) {
+    tzEl.value = pinnedTz;
+  }
+  tzEl.placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
+  const hint = $("profile-tz-hint");
+  if (!hint) return;
+  if (!pinnedTz) {
+    hint.textContent = deviceTz
+      ? `Following device timezone automatically (${deviceTz}).`
+      : "Following device timezone automatically.";
+  } else if (deviceTz && pinnedTz !== deviceTz) {
+    hint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
+  } else {
+    hint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
+  }
+}
+
   $("profile-notes").addEventListener("input", () => {
     state.profileNotesDirty = $("profile-notes").value !== state.profileNotesSaved;
+  });
+
+  $("profile-tz")?.addEventListener("input", () => {
+    state.profileTzDirty = $("profile-tz").value.trim() !== (state.profileTzSaved || "");
+  });
+
+  $("profile-tz-auto-btn")?.addEventListener("click", () => {
+    const el = $("profile-tz");
+    if (!el) return;
+    el.value = "";
+    state.profileTzDirty = "" !== (state.profileTzSaved || "");
+    const tz = detectClientTimezone();
+    showToast(tz ? `Timezone set to Auto (${tz}) — click Save profile` : "Timezone set to Auto — click Save profile", { tone: "info" });
+  });
+
+  $("profile-tz-pin-btn")?.addEventListener("click", () => {
+    const el = $("profile-tz");
+    const tz = detectClientTimezone();
+    if (!el || !tz) {
+      showToast("Could not detect browser timezone", { tone: "warm" });
+      return;
+    }
+    el.value = tz;
+    state.profileTzDirty = tz !== (state.profileTzSaved || "");
+    showToast(`Set timezone to ${tz} — click Save profile`, { tone: "info" });
   });
 
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       const nextNotes = $("profile-notes").value.trim();
+      const nextTz = ($("profile-tz")?.value || "").trim();
       await apiJson("/api/profile", {
         method: "PATCH",
-        body: JSON.stringify({ notes: nextNotes }),
+        body: JSON.stringify({ notes: nextNotes, timezone: nextTz }),
       });
       state.profileNotesSaved = nextNotes;
       state.profileNotesDirty = false;
+      state.profileTzSaved = nextTz;
+      state.profileTzDirty = false;
       $("profile-notes").value = nextNotes;
-      showToast("Notes saved", { tone: "ok" });
+      syncProfileTzUi(nextTz);
+      showToast("Profile saved", { tone: "ok" });
       await loadDashboard();
     } catch (err) {
       showToast(err.message, { tone: "danger" });
@@ -6556,7 +6880,7 @@ function wireEvents() {
   $("summary-export-json-btn").addEventListener("click", () => downloadExport("json"));
   $("summary-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
 
-  // Lab effort filter & actions
+  // Experiments effort filter, custom experiment, & Habits add
   for (const btn of document.querySelectorAll("#lab-effort-chips .chip-btn")) {
     btn.addEventListener("click", () => {
       state.labEffort = btn.dataset.effort;
@@ -6568,11 +6892,13 @@ function wireEvents() {
   }
   $("deal-more-btn").addEventListener("click", () => dealLabCards(true));
   $("open-custom-exp-btn").addEventListener("click", openCreateExperimentDialog);
+  $("open-add-habit-btn").addEventListener("click", openCreateHabitDialog);
   $("custom-exp-dialog").addEventListener("close", () => {
     state.editExpId = "";
+    state.createAsHabit = false;
   });
   $("custom-exp-days").addEventListener("change", () => {
-    if (!state.editExpId) {
+    if (!state.editExpId && !state.createAsHabit) {
       const days = Number($("custom-exp-days").value) || 7;
       $("custom-exp-submit-btn").textContent = `Start ${days}-day test`;
     }
@@ -6596,7 +6922,7 @@ function wireEvents() {
       });
       $("custom-exp-dialog").close("");
       state.fullCatalogLoaded = false;
-      showToast(`Saved "${title}" to Lab deck`, { tone: "ok" });
+      showToast(`Saved "${title}"`, { tone: "ok" });
       await dealLabCards(false);
       if ($("full-catalog-details").open) await loadFullCatalog();
     } catch (err) {
@@ -6626,6 +6952,7 @@ function wireEvents() {
         await loadDashboard();
         return;
       }
+      const creatingHabit = state.createAsHabit;
       await apiJson("/api/experiments", {
         method: "POST",
         body: JSON.stringify({
@@ -6633,14 +6960,15 @@ function wireEvents() {
           rule_text: $("custom-exp-rule").value.trim() || title,
           goal: $("custom-exp-goal").value,
           effort: $("custom-exp-effort").value,
+          status: creatingHabit ? "playbook" : "active",
           start_date: localDateIso(),
           target_days: targetDays,
         }),
       });
       $("custom-exp-dialog").close("");
-      showToast(`Started "${title}"`, { tone: "ok" });
+      showToast(creatingHabit ? `Added habit "${title}"` : `Started "${title}"`, { tone: "ok" });
       await loadDashboard();
-      switchTab("log");
+      switchTab(creatingHabit ? "habits" : "log");
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }
@@ -6661,14 +6989,14 @@ function wireEvents() {
   }
   $("verdict-form").addEventListener("submit", submitVerdict);
 
-  // Playbook filter chips
-  for (const btn of document.querySelectorAll("#playbook-filter-chips .chip-btn")) {
+  // Experiments filter chips
+  for (const btn of document.querySelectorAll("#experiments-filter-chips .chip-btn")) {
     btn.addEventListener("click", () => {
-      state.playbookFilter = btn.dataset.status;
-      for (const sib of document.querySelectorAll("#playbook-filter-chips .chip-btn")) {
-        sib.setAttribute("aria-pressed", String(sib.dataset.status === state.playbookFilter));
+      state.experimentsFilter = btn.dataset.status;
+      for (const sib of document.querySelectorAll("#experiments-filter-chips .chip-btn")) {
+        sib.setAttribute("aria-pressed", String(sib.dataset.status === state.experimentsFilter));
       }
-      renderPlaybookList();
+      renderExperimentsList();
     });
   }
 
@@ -6795,13 +7123,31 @@ function wireEvents() {
     const flushed = await flushOfflineQueue();
     if (flushed) await loadDashboard();
   });
-  document.addEventListener("visibilitychange", async () => {
-    if (document.visibilityState === "visible" && state.user) {
-      renderPulseMedControls();
-      const flushed = await flushOfflineQueue();
-      if (flushed) await loadDashboard();
+  let lastSeenLocalDate = localDateIso();
+  let lastSeenTz = detectClientTimezone();
+
+  const handleResumeRollover = async () => {
+    if (document.visibilityState && document.visibilityState !== "visible") return;
+    const nowTz = syncTimezoneCookie();
+    const nowDate = localDateIso();
+    const rolledOver = nowDate !== lastSeenLocalDate || nowTz !== lastSeenTz;
+    if (rolledOver) {
+      if (state.selectedDate === lastSeenLocalDate) {
+        state.selectedDate = nowDate;
+      }
+      lastSeenLocalDate = nowDate;
+      lastSeenTz = nowTz;
     }
-  });
+    if (!state.user) return;
+    renderPulseMedControls();
+    const flushed = await flushOfflineQueue();
+    if (flushed || rolledOver) {
+      await loadDashboard();
+    }
+  };
+
+  document.addEventListener("visibilitychange", handleResumeRollover);
+  window.addEventListener("pageshow", handleResumeRollover);
 }
 
 if ("serviceWorker" in navigator) {

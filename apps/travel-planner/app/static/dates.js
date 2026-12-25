@@ -16,6 +16,150 @@ export function parsePlainDate(iso) {
   return { year, month, day, iso: s };
 }
 
+export function detectClientTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+export function syncTimezoneCookie() {
+  const tz = detectClientTimezone();
+  if (!tz) return "";
+  try {
+    const sec = typeof window !== "undefined" && window.location?.protocol === "https:" ? "; Secure" : "";
+    if (typeof document !== "undefined") {
+      document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+    }
+  } catch {
+    // ignore cookie restrictions
+  }
+  return tz;
+}
+
+export function tzHeaders(extra = {}) {
+  const tz = detectClientTimezone();
+  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+}
+
+export function todayPlainDateInTz(tzName) {
+  const tz = String(tzName || "").trim();
+  if (!tz) return todayPlainDateIso();
+  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.zonedDateTimeISO) {
+    try {
+      return globalThis.Temporal.Now.zonedDateTimeISO(tz).toPlainDate().toString();
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // invalid tz — fall through
+  }
+  return todayPlainDateIso();
+}
+
+export function currentMinutesInTz(tzName) {
+  const tz = String(tzName || "").trim();
+  if (!tz) return currentLocalMinutes();
+  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.zonedDateTimeISO) {
+    try {
+      const zdt = globalThis.Temporal.Now.zonedDateTimeISO(tz);
+      return zdt.hour * 60 + zdt.minute;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date());
+    const h = Number(parts.find((p) => p.type === "hour")?.value);
+    const m = Number(parts.find((p) => p.type === "minute")?.value);
+    if (Number.isFinite(h) && Number.isFinite(m)) return (h % 24) * 60 + m;
+  } catch {
+    // invalid tz — fall through
+  }
+  return currentLocalMinutes();
+}
+
+export function formatCurrentClockInTz(tzName) {
+  const tz = String(tzName || "").trim();
+  if (!tz) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone: tz,
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date());
+  } catch {
+    return "";
+  }
+}
+
+export function resolveActiveTripTimezone({ days = [], legs = [] } = {}) {
+  for (const day of days || []) {
+    const tz = String(day?.arrival_leg_timezone || day?.leg_timezone || "").trim();
+    if (!tz || !day?.day_date) continue;
+    if (day.day_date === todayPlainDateInTz(tz)) {
+      return {
+        timezone: tz,
+        label: day.arrival_leg_name || day.leg_name || "",
+        isActiveDay: true,
+        todayIso: day.day_date,
+      };
+    }
+  }
+  for (const leg of legs || []) {
+    const tz = String(leg?.timezone || "").trim();
+    if (!tz || !leg?.start_date) continue;
+    const todayDest = todayPlainDateInTz(tz);
+    const endDate = leg.end_date || leg.start_date;
+    if (leg.start_date <= todayDest && todayDest <= endDate) {
+      return {
+        timezone: tz,
+        label: leg.name || "",
+        isActiveDay: true,
+        todayIso: todayDest,
+      };
+    }
+  }
+  const firstLegWithTz = (legs || []).find((l) => String(l?.timezone || "").trim());
+  if (firstLegWithTz) {
+    return {
+      timezone: String(firstLegWithTz.timezone).trim(),
+      label: firstLegWithTz.name || "",
+      isActiveDay: false,
+      todayIso: "",
+    };
+  }
+  const firstDayWithTz = (days || []).find((d) => String(d?.leg_timezone || "").trim());
+  if (firstDayWithTz) {
+    return {
+      timezone: String(firstDayWithTz.leg_timezone).trim(),
+      label: firstDayWithTz.leg_name || "",
+      isActiveDay: false,
+      todayIso: "",
+    };
+  }
+  return null;
+}
+
 export function todayPlainDateIso() {
   if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.plainDateISO) {
     try {
